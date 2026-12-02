@@ -183,7 +183,12 @@ internal static partial class UsbPortMac
     private static partial int IORegistryEntryGetRegistryEntryID(uint entry, out ulong id);
 
     [LibraryImport(IOKit)]
-    private static partial IntPtr IORegistryEntryCreateCFProperty(uint entry, IntPtr key, IntPtr allocator, uint options);
+    private static partial IntPtr IORegistryEntryCreateCFProperty(
+        uint entry,
+        IntPtr key,
+        IntPtr allocator,
+        uint options
+    );
 
     [LibraryImport(CoreFoundation, StringMarshalling = StringMarshalling.Utf8)]
     private static partial IntPtr CFStringCreateWithCString(IntPtr allocator, string value, uint encoding);
