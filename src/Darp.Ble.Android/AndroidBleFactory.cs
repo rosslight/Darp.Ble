@@ -8,8 +8,7 @@ namespace Darp.Ble.Android;
 /// <exception cref="ArgumentNullException"> Thrown if the <paramref name="manager"/> is null </exception>
 public sealed class AndroidBleFactory(BluetoothManager manager) : IBleFactory
 {
-    private readonly BluetoothManager _bluetoothManager =
-        manager
+    private readonly BluetoothManager _bluetoothManager = manager
         ?? throw new ArgumentNullException(nameof(manager), "The android bluetooth manager provided cannot be null.");
 
     /// <inheritdoc />

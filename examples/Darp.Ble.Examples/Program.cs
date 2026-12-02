@@ -279,9 +279,8 @@ async Task AdvertiseApi(IBleDevice device)
         softwareRevision: "2.3.4",
         systemId: new SystemId(0x1234, 0x123456)
     );
-    var heartRateService = device.Peripheral.AddHeartRateService(
-        HeartRateBodySensorLocation.Wrist,
-        () => resetPoint = DateTimeOffset.UtcNow
+    var heartRateService = device.Peripheral.AddHeartRateService(HeartRateBodySensorLocation.Wrist, () =>
+        resetPoint = DateTimeOffset.UtcNow
     );
     if (heartRateService.BodySensorLocation is not null)
         await heartRateService.BodySensorLocation.UpdateValueAsync(HeartRateBodySensorLocation.Chest);

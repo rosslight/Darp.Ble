@@ -42,15 +42,12 @@ internal sealed class WinBlePeripheral(WinBleDevice device, ILogger<WinBlePeriph
             if (value is WinGattClientService service)
                 disposables.Add(service.Advertise(advertisingSet));
         }
-        return AsyncDisposable.Create(
-            disposables,
-            async list =>
+        return AsyncDisposable.Create(disposables, async list =>
+        {
+            foreach (IAsyncDisposable disposable in list)
             {
-                foreach (IAsyncDisposable disposable in list)
-                {
-                    await disposable.DisposeAsync().ConfigureAwait(false);
-                }
+                await disposable.DisposeAsync().ConfigureAwait(false);
             }
-        );
+        });
     }
 }

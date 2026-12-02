@@ -13,8 +13,7 @@ public static class NSubstituteExtensions
 
     public static TProp GetNonPublicProperty<TProp>(this object obj, string propertyName)
     {
-        PropertyInfo info =
-            obj.GetType().GetProperty(propertyName, BindingFlags.NonPublic | BindingFlags.Instance)
+        PropertyInfo info = obj.GetType().GetProperty(propertyName, BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new ArgumentNullException(nameof(propertyName));
         return (TProp)(info.GetValue(obj) ?? throw new ArgumentNullException(propertyName));
     }

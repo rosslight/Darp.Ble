@@ -22,15 +22,11 @@ public static class AsyncDisposable
     /// <summary> Create an async disposable from a sync callback</summary>
     /// <param name="onDispose"> The dispose action </param>
     /// <returns> The async disposable </returns>
-    public static IAsyncDisposable Create(Action onDispose) =>
-        Create(
-            onDispose,
-            x =>
-            {
-                x();
-                return ValueTask.CompletedTask;
-            }
-        );
+    public static IAsyncDisposable Create(Action onDispose) => Create(onDispose, x =>
+        {
+            x();
+            return ValueTask.CompletedTask;
+        });
 
     /// <summary> Create an async disposable with a state</summary>
     /// <param name="state"> The state to be available in the onDispose callback </param>
@@ -43,13 +39,9 @@ public static class AsyncDisposable
     /// <param name="state"> The state to be available in the onDispose callback </param>
     /// <param name="onDispose"> The dispose action </param>
     /// <returns> The async disposable </returns>
-    public static IAsyncDisposable Create<T>(T state, Action<T> onDispose) =>
-        Create(
-            (state, onDispose),
-            x =>
-            {
-                x.onDispose(x.state);
-                return ValueTask.CompletedTask;
-            }
-        );
+    public static IAsyncDisposable Create<T>(T state, Action<T> onDispose) => Create((state, onDispose), x =>
+        {
+            x.onDispose(x.state);
+            return ValueTask.CompletedTask;
+        });
 }

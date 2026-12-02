@@ -73,13 +73,10 @@ internal sealed class WinGattClientService(
             winParameters.ServiceData = memory.ToArray().AsBuffer();
         }
         _serviceProvider.StartAdvertising(winParameters);
-        return AsyncDisposable.Create(
-            _serviceProvider,
-            provider =>
-            {
-                provider.StopAdvertising();
-                return ValueTask.CompletedTask;
-            }
-        );
+        return AsyncDisposable.Create(_serviceProvider, provider =>
+        {
+            provider.StopAdvertising();
+            return ValueTask.CompletedTask;
+        });
     }
 }

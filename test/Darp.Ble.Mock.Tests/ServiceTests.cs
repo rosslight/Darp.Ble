@@ -97,9 +97,8 @@ public sealed class ServiceTests(ILoggerFactory loggerFactory)
                         IsSensorContactDetected = expectedIsSensorContactDetected,
                     })
                     .Subscribe(heartRateSubject);
-                GattClientHeartRateService service = peripheral.AddHeartRateService(
-                    expectedSensorLocation,
-                    () => energy = 0
+                GattClientHeartRateService service = peripheral.AddHeartRateService(expectedSensorLocation, () =>
+                    energy = 0
                 );
                 _ = heartRateSubject
                     .SelectMany(async measurement => await service.HeartRateMeasurement.NotifyAllAsync(measurement))

@@ -36,17 +36,14 @@ public static class Helpers
             builder.AddConsole().SetMinimumLevel(LogLevel.Trace)
         );
         BleManager manager = new BleManagerBuilder()
-            .AddHciHost(
-                transportLayer,
-                factory =>
+            .AddHciHost(transportLayer, factory =>
+            {
+                factory.Settings = factory.Settings with
                 {
-                    factory.Settings = factory.Settings with
-                    {
-                        DefaultHciCommandTimeoutMs = 1000,
-                        DefaultAttTimeoutMs = 1000,
-                    };
-                }
-            )
+                    DefaultHciCommandTimeoutMs = 1000,
+                    DefaultAttTimeoutMs = 1000,
+                };
+            })
             .SetLogger(loggerFactory)
             .CreateManager();
         IBleDevice device = manager.EnumerateDevices().First();

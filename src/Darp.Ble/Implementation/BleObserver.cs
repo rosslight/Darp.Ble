@@ -124,18 +124,15 @@ public abstract class BleObserver(BleDevice device, ILogger<BleObserver> logger)
             Volatile.Write(ref _handlers, newArr);
         }
 
-        return Disposable.Create(
-            (this, subscription),
-            static tuple =>
+        return Disposable.Create((this, subscription), static tuple =>
+        {
+            (BleObserver self, AdvertisementHandlerSubscription handler) = tuple;
+            lock (self._handlersLock)
             {
-                (BleObserver self, AdvertisementHandlerSubscription handler) = tuple;
-                lock (self._handlersLock)
-                {
-                    if (Helpers.TryRemoveImmutable(self._handlers, handler, out var newHandlers))
-                        Volatile.Write(ref self._handlers, newHandlers);
-                }
+                if (Helpers.TryRemoveImmutable(self._handlers, handler, out var newHandlers))
+                    Volatile.Write(ref self._handlers, newHandlers);
             }
-        );
+        });
     }
 
     /// <summary> Notify subscribers of a new advertisement </summary>
