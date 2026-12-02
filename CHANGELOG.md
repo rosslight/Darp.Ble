@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0-preview.1](https://github.com/rosslight/Darp.Ble/compare/v2.0.0-preview...v2.0.0-preview.1) (2026-12-02)
+
+
+### Features
+
+* Add mac port enumeration ([#179](https://github.com/rosslight/Darp.Ble/issues/179)) ([b838aca](https://github.com/rosslight/Darp.Ble/commit/b838aca0aaf8126e6bb63728cb6ef4f3ca716be8))
+
 ## [2.0.0-preview](https://github.com/rosslight/Darp.Ble/compare/v1.10.2...v2.0.0-preview) (2026-10-19)
 
 
