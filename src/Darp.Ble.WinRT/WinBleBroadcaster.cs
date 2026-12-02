@@ -133,16 +133,13 @@ internal sealed class WinBleBroadcaster(WinBleDevice winBleDevice, ILogger<WinBl
                 disposables.Add(disposable);
             }
         }
-        IAsyncDisposable combinedDisposable = AsyncDisposable.Create(
-            disposables,
-            async x =>
+        IAsyncDisposable combinedDisposable = AsyncDisposable.Create(disposables, async x =>
+        {
+            foreach (IAsyncDisposable asyncDisposable in x)
             {
-                foreach (IAsyncDisposable asyncDisposable in x)
-                {
-                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-                }
+                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
             }
-        );
+        });
         return Task.FromResult(combinedDisposable);
     }
 

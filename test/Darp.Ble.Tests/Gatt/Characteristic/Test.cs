@@ -46,9 +46,8 @@ public sealed class Test
         service.AddCharacteristic(ReadChar, _ => 2);
 
         service.AddCharacteristic<Write>(SomeUuid, onWrite: (peer, bytes) => GattProtocolStatus.Success);
-        service.AddCharacteristic<Write>(
-            SomeUuid,
-            onWrite: (peer, bytes) => ValueTask.FromResult(GattProtocolStatus.Success)
+        service.AddCharacteristic<Write>(SomeUuid, onWrite: (peer, bytes) =>
+            ValueTask.FromResult(GattProtocolStatus.Success)
         );
         service.AddCharacteristic(WriteChar);
         service.AddCharacteristic(WriteChar, onWrite: (peer, number) => GattProtocolStatus.Success);
@@ -75,13 +74,10 @@ public sealed class Test
     {
         IGattClientService service = null!;
         var readChar = service.AddCharacteristic<Read>(SomeUuid, onRead: _ => SomeBytes);
-        var writeChar = service.AddCharacteristic<Write>(
-            SomeUuid,
-            onWrite: async (_, bytes) =>
-            {
-                await readChar.UpdateValueAsync(bytes);
-                return GattProtocolStatus.Success;
-            }
-        );
+        var writeChar = service.AddCharacteristic<Write>(SomeUuid, onWrite: async (_, bytes) =>
+        {
+            await readChar.UpdateValueAsync(bytes);
+            return GattProtocolStatus.Success;
+        });
     }
 }

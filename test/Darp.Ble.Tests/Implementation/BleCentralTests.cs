@@ -107,14 +107,11 @@ public sealed class BleCentralTests
             await d.SetRandomAddressAsync(address);
             IGattClientService service = d.Peripheral.AddService(0xABCD);
             var notifyChar = service.AddCharacteristic<Properties.Notify>(0x1234);
-            var writeChar = service.AddCharacteristic<Properties.Write>(
-                0x5678,
-                onWrite: async (peer, bytes) =>
-                {
-                    await notifyChar.NotifyAsync(peer, bytes);
-                    return GattProtocolStatus.Success;
-                }
-            );
+            var writeChar = service.AddCharacteristic<Properties.Write>(0x5678, onWrite: async (peer, bytes) =>
+            {
+                await notifyChar.NotifyAsync(peer, bytes);
+                return GattProtocolStatus.Success;
+            });
         });
 
         IGattServerPeer serverPeer = await device.Central.ConnectToPeripheral(address).FirstAsync();

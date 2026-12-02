@@ -33,10 +33,8 @@ public sealed class BleCharacteristicTests
                 createdCharacteristic = (MockGattClientCharacteristic)
                     service.AddCharacteristic(
                         TProperty.GattProperty,
-                        new FuncCharacteristicValue(
-                            0x1235,
-                            service.Peripheral.GattDatabase,
-                            _ => ValueTask.FromResult<byte[]>([0x00])
+                        new FuncCharacteristicValue(0x1235, service.Peripheral.GattDatabase, _ =>
+                            ValueTask.FromResult<byte[]>([0x00])
                         ),
                         []
                     );

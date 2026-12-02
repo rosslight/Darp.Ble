@@ -42,10 +42,8 @@ public static class DeviceInformationServiceContract
 
     /// <summary> The system id characteristic </summary>
     public static TypedCharacteristicDeclaration<SystemId, Properties.Read> SystemIdCharacteristic { get; } =
-        CharacteristicDeclaration.Create<SystemId, Properties.Read>(
-            0x2A23,
-            SystemId.ReadLittleEndian,
-            id => id.ToByteArrayLittleEndian()
+        CharacteristicDeclaration.Create<SystemId, Properties.Read>(0x2A23, SystemId.ReadLittleEndian, id =>
+            id.ToByteArrayLittleEndian()
         );
 
     /// <summary> The manufacturer name characteristic </summary>
