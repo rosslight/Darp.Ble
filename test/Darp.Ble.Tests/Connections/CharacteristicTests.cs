@@ -112,15 +112,11 @@ public sealed class CharacteristicTests
     {
         var written = new TaskCompletionSource<byte[]>();
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.WriteWithoutResponse,
-                onWrite: (_, value, _) =>
-                {
-                    written.SetResult(value.ToArray());
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.WriteWithoutResponse, onWrite: (_, value, _) =>
+            {
+                written.SetResult(value.ToArray());
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
         int max = adapter.Central.Connections.Single().MaxWritePayloadLength;

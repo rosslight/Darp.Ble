@@ -211,18 +211,14 @@ public sealed class BlePeripheral
     {
         (ConnectedCentral central, IHostedAttribute attribute) = Resolve(connection, definition);
         await central
-            .RunHandlerAsync(
-                operation,
-                definition.Uuid,
-                async ct =>
-                {
-                    GattProtocolStatus status = await attribute.WriteAsync(central, value, ct).ConfigureAwait(false);
-                    // Inside the run, so its span shows the handler's answer
-                    if (status is not GattProtocolStatus.Success)
-                        throw new GattException(status, $"The write handler answered {status}");
-                    return status;
-                }
-            )
+            .RunHandlerAsync(operation, definition.Uuid, async ct =>
+            {
+                GattProtocolStatus status = await attribute.WriteAsync(central, value, ct).ConfigureAwait(false);
+                // Inside the run, so its span shows the handler's answer
+                if (status is not GattProtocolStatus.Success)
+                    throw new GattException(status, $"The write handler answered {status}");
+                return status;
+            })
             .ConfigureAwait(false);
     }
 

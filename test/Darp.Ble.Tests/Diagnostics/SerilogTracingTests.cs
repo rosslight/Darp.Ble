@@ -42,10 +42,8 @@ public sealed class SerilogTracingTests
                         async (peripheral, _) =>
                         {
                             var service = new LocalGattServiceBuilder(ServiceUuid);
-                            service.AddCharacteristic(
-                                0x2A19,
-                                GattProperty.Read,
-                                (_, _) => ValueTask.FromResult<byte[]>([50])
+                            service.AddCharacteristic(0x2A19, GattProperty.Read, (_, _) =>
+                                ValueTask.FromResult<byte[]>([50])
                             );
                             await peripheral.Peripheral.AddServiceAsync(service);
                             host.SetResult(

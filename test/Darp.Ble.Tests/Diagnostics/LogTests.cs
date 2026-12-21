@@ -47,16 +47,12 @@ public sealed class LogTests
         var release = new TaskCompletionSource<GattProtocolStatus>();
         var running = new TaskCompletionSource();
         var host = new TaskCompletionSource<(BleAdapter Host, AdvertisingSet Set)>();
-        await using BleAdapter adapter = await OpenAsync(
-            loggerFactory,
-            host,
-            onWrite: async (_, _, _) =>
-            {
-                running.SetResult();
-                // Ignores its token
-                return await release.Task;
-            }
-        );
+        await using BleAdapter adapter = await OpenAsync(loggerFactory, host, onWrite: async (_, _, _) =>
+        {
+            running.SetResult();
+            // Ignores its token
+            return await release.Task;
+        });
         (BleAdapter peripheral, AdvertisingSet set) = await host.Task;
         ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
             set.RandomAddress,
@@ -87,10 +83,8 @@ public sealed class LogTests
         using var spans = new RecordedSpans();
         var hidden = new RecordingLoggerFactory();
         var hiddenHost = new TaskCompletionSource<(BleAdapter, AdvertisingSet)>();
-        await using BleAdapter hiding = await OpenAsync(
-            hidden,
-            hiddenHost,
-            configure: options => options.IncludeAddresses = false
+        await using BleAdapter hiding = await OpenAsync(hidden, hiddenHost, configure: options =>
+            options.IncludeAddresses = false
         );
         var shown = new RecordingLoggerFactory();
         var shownHost = new TaskCompletionSource<(BleAdapter, AdvertisingSet)>();
