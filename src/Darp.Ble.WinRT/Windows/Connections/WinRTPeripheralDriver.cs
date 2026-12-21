@@ -202,10 +202,8 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         BleAddress address = await AddressOfAsync(deviceId).ConfigureAwait(false);
         lock (_announcing)
         {
-            (WinRTCentralLink? link, bool isNewCentral, bool isNewSession) = _sessions.Resolve(
-                deviceId,
-                session,
-                () => new WinRTCentralLink(deviceId, address)
+            (WinRTCentralLink? link, bool isNewCentral, bool isNewSession) = _sessions.Resolve(deviceId, session, () =>
+                new WinRTCentralLink(deviceId, address)
             );
             if (link is null)
                 return null;

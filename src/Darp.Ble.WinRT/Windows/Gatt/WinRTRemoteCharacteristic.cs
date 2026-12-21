@@ -39,13 +39,8 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
     public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
     {
         GattWriteResult result = await NativeCall
-            .RunAsync(
-                request,
-                () =>
-                    _characteristic.WriteValueWithResultAsync(
-                        value.ToArray().AsBuffer(),
-                        GattWriteOption.WriteWithResponse
-                    )
+            .RunAsync(request, () =>
+                _characteristic.WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithResponse)
             )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write");
@@ -81,14 +76,12 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
     public async Task SetNotificationsAsync(bool enabled, GattRequest request)
     {
         GattWriteResult result = await NativeCall
-            .RunAsync(
-                request,
-                () =>
-                    _characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
-                        enabled
-                            ? GattClientCharacteristicConfigurationDescriptorValue.Notify
-                            : GattClientCharacteristicConfigurationDescriptorValue.None
-                    )
+            .RunAsync(request, () =>
+                _characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
+                    enabled
+                        ? GattClientCharacteristicConfigurationDescriptorValue.Notify
+                        : GattClientCharacteristicConfigurationDescriptorValue.None
+                )
             )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write the CCCD");

@@ -162,9 +162,8 @@ public sealed class HardwareTests
             cancellationToken: Token
         );
         // Windows advertises the added service's UUID
-        IGapAdvertisement heard = await FindAsync(
-            dongle,
-            advertisement => advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
+        IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
+            advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
         );
 
         await using ConnectedPeripheral connection = await dongle.Central.ConnectAsync(

@@ -39,13 +39,11 @@ public sealed class CentralTests
     public async Task AnAddressWithoutItsType_ConnectsWithTheTypeItWasHeardWith()
     {
         await using var controller = new FakeController();
-        controller.Answer(
-            HciOpCode.HCI_LE_Create_Connection_Cancel,
-            _ =>
-                [
-                    HciMessage.CommandCompleteEventToHost("010E2000"),
-                    HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
-                ]
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [
+                HciMessage.CommandCompleteEventToHost("010E2000"),
+                HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
+            ]
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         // A legacy report from the random address EE:66:19:91:C4:15
