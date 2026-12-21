@@ -25,10 +25,8 @@ public sealed class CharacteristicTests
     public async Task ReadAsync_ReturnsWhatThePeripheralsReadHandlerAnswers()
     {
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Read,
-                onRead: (_, _) => ValueTask.FromResult<byte[]>([87])
+            service.AddCharacteristic(LevelUuid, GattProperty.Read, onRead: (_, _) =>
+                ValueTask.FromResult<byte[]>([87])
             )
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
@@ -43,15 +41,11 @@ public sealed class CharacteristicTests
     {
         var written = new TaskCompletionSource<(BleAddress Central, byte[] Value)>();
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Write,
-                onWrite: (central, value, _) =>
-                {
-                    written.SetResult((central.Address, value.ToArray()));
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.Write, onWrite: (central, value, _) =>
+            {
+                written.SetResult((central.Address, value.ToArray()));
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
 
@@ -68,15 +62,11 @@ public sealed class CharacteristicTests
         var written = new TaskCompletionSource<byte[]>();
         var release = new TaskCompletionSource<GattProtocolStatus>();
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.WriteWithoutResponse,
-                onWrite: async (_, value, _) =>
-                {
-                    written.SetResult(value.ToArray());
-                    return await release.Task;
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.WriteWithoutResponse, onWrite: async (_, value, _) =>
+            {
+                written.SetResult(value.ToArray());
+                return await release.Task;
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
 
@@ -92,17 +82,13 @@ public sealed class CharacteristicTests
         using var release = new ManualResetEventSlim();
         var handled = new TaskCompletionSource();
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.WriteWithoutResponse,
-                onWrite: (_, _, _) =>
-                {
-                    // Blocks the thread it runs on, as a careless handler might
-                    release.Wait(TimeSpan.FromSeconds(10));
-                    handled.SetResult();
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.WriteWithoutResponse, onWrite: (_, _, _) =>
+            {
+                // Blocks the thread it runs on, as a careless handler might
+                release.Wait(TimeSpan.FromSeconds(10));
+                handled.SetResult();
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
 
@@ -122,15 +108,11 @@ public sealed class CharacteristicTests
         var release = new TaskCompletionSource<byte[]>();
         var started = new TaskCompletionSource();
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Read,
-                onRead: (_, _) =>
-                {
-                    started.SetResult();
-                    return new ValueTask<byte[]>(release.Task);
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.Read, onRead: (_, _) =>
+            {
+                started.SetResult();
+                return new ValueTask<byte[]>(release.Task);
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
         Task<byte[]> read = level.ReadAsync(Token);
@@ -146,10 +128,8 @@ public sealed class CharacteristicTests
     public async Task AWriteHandlerAnsweringWithAnError_FailsTheWriteWithThatStatus()
     {
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Write,
-                onWrite: (_, _, _) => ValueTask.FromResult(GattProtocolStatus.WriteRequestRejected)
+            service.AddCharacteristic(LevelUuid, GattProperty.Write, onWrite: (_, _, _) =>
+                ValueTask.FromResult(GattProtocolStatus.WriteRequestRejected)
             )
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
@@ -171,13 +151,10 @@ public sealed class CharacteristicTests
     )
     {
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Read,
-                onRead: (_, _) =>
-                    throwsGattException
-                        ? throw new GattException(GattProtocolStatus.InsufficientAuthentication, "Pair first")
-                        : throw new InvalidOperationException("Handler bug")
+            service.AddCharacteristic(LevelUuid, GattProperty.Read, onRead: (_, _) =>
+                throwsGattException
+                    ? throw new GattException(GattProtocolStatus.InsufficientAuthentication, "Pair first")
+                    : throw new InvalidOperationException("Handler bug")
             )
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
@@ -192,15 +169,11 @@ public sealed class CharacteristicTests
     {
         var reads = 0;
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                LevelUuid,
-                GattProperty.Notify,
-                onRead: (_, _) =>
-                {
-                    reads++;
-                    return ValueTask.FromResult<byte[]>([]);
-                }
-            )
+            service.AddCharacteristic(LevelUuid, GattProperty.Notify, onRead: (_, _) =>
+            {
+                reads++;
+                return ValueTask.FromResult<byte[]>([]);
+            })
         );
         RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
 

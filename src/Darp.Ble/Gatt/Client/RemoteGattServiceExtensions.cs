@@ -76,8 +76,7 @@ public static class RemoteGattServiceExtensions
         IReadOnlyList<RemoteGattCharacteristic> characteristics = await service
             .DiscoverCharacteristicsAsync(cancellationToken)
             .ConfigureAwait(false);
-        RemoteGattCharacteristic characteristic =
-            characteristics.FirstOrDefault(c => c.Uuid == declaration.Uuid)
+        RemoteGattCharacteristic characteristic = characteristics.FirstOrDefault(c => c.Uuid == declaration.Uuid)
             ?? throw new GattException(
                 GattErrorKind.NotFound,
                 $"The service {service.Uuid} has no characteristic {declaration.Uuid}"

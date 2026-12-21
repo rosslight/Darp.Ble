@@ -285,9 +285,8 @@ public static class TypedRemoteCharacteristicExtensions
         ArgumentNullException.ThrowIfNull(characteristic);
         ArgumentNullException.ThrowIfNull(declaration);
         RemoteGattCharacteristic untyped = characteristic.Characteristic;
-        return untyped.Subscribe(
-            queue ?? untyped.DefaultNotificationQueue,
-            value => Decode(untyped, declaration, value)
+        return untyped.Subscribe(queue ?? untyped.DefaultNotificationQueue, value =>
+            Decode(untyped, declaration, value)
         );
     }
 
