@@ -51,7 +51,11 @@ internal sealed class MockAir(TimeProvider timeProvider, Func<TxPowerLevel, Rssi
         return Array.Find(advertising, set =>
             !ReferenceEquals(set.Adapter, central)
             && set.Adapter.IsInRange
-            && set.RandomAddress == address
+            // An address without its type, e.g. parsed from text, is looked up by its value
+            && (
+                set.RandomAddress == address
+                || (address.Type is BleAddressType.NotAvailable && set.RandomAddress.Value == address.Value)
+            )
             && set.Type.HasFlag(BleEventType.Connectable)
         );
     }
