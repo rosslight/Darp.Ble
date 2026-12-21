@@ -36,10 +36,8 @@ public static class DeviceInformationServiceContract
 
     /// <summary> The system ID, 0x2A23 </summary>
     public static TypedCharacteristicDeclaration<SystemId, Properties.Read> SystemIdCharacteristic { get; } =
-        CharacteristicDeclaration.Create<SystemId, Properties.Read>(
-            0x2A23,
-            SystemId.ReadLittleEndian,
-            id => id.ToByteArrayLittleEndian()
+        CharacteristicDeclaration.Create<SystemId, Properties.Read>(0x2A23, SystemId.ReadLittleEndian, id =>
+            id.ToByteArrayLittleEndian()
         );
 
     /// <summary> The IEEE 11073-20601 regulatory certification data list, 0x2A2A, as raw bytes </summary>

@@ -105,9 +105,8 @@ public sealed class StateTests
                         async (peripheral, _) =>
                         {
                             var service = new LocalGattServiceBuilder(Service);
-                            service.AddCharacteristic(
-                                Command,
-                                onWrite: (central, value, ct) => _onWrite(central, value, ct)
+                            service.AddCharacteristic(Command, onWrite: (central, value, ct) =>
+                                _onWrite(central, value, ct)
                             );
                             await peripheral.Peripheral.AddServiceAsync(service);
                             _host.SetResult(

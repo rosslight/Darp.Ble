@@ -13,9 +13,8 @@ internal sealed class MockGapService : IRemoteServiceDriver
     {
         _characteristics =
         [
-            new MockReadOnlyCharacteristic(
-                0x2A00,
-                () => System.Text.Encoding.UTF8.GetBytes(peripheral.Identity.DeviceName)
+            new MockReadOnlyCharacteristic(0x2A00, () =>
+                System.Text.Encoding.UTF8.GetBytes(peripheral.Identity.DeviceName)
             ),
             new MockReadOnlyCharacteristic(0x2A01, () => BitConverter.GetBytes((ushort)peripheral.Identity.Appearance)),
         ];

@@ -80,9 +80,8 @@ public sealed class ContractTests
         await using BleAdapter adapter = await OpenAsync(host =>
         {
             var builder = new LocalGattServiceBuilder(BatteryServiceContract.BatteryService);
-            builder.AddCharacteristic(
-                CharacteristicDeclaration.Create<byte, Properties.Read>(0x2A19),
-                onRead: (_, _) => ValueTask.FromResult((byte)30)
+            builder.AddCharacteristic(CharacteristicDeclaration.Create<byte, Properties.Read>(0x2A19), onRead: (_, _) =>
+                ValueTask.FromResult((byte)30)
             );
             return host.Peripheral.AddServiceAsync(builder, Token);
         });
@@ -183,17 +182,12 @@ public sealed class ContractTests
     {
         var answer = true;
         await using BleAdapter adapter = await OpenAsync(host =>
-            host.Peripheral.AddEchoServiceAsync(
-                0xFD4C,
-                0xFF71,
-                0xFF72,
-                async (_, request, ct) =>
-                {
-                    if (!answer)
-                        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-                    return [.. request.ToArray().Reverse()];
-                }
-            )
+            host.Peripheral.AddEchoServiceAsync(0xFD4C, 0xFF71, 0xFF72, async (_, request, ct) =>
+            {
+                if (!answer)
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return [.. request.ToArray().Reverse()];
+            })
         );
         ConnectedPeripheral connection = await ConnectAsync(adapter);
         RemoteEchoService echo = await connection.DiscoverEchoServiceAsync(0xFD4C, 0xFF71, 0xFF72, Token);
@@ -212,17 +206,12 @@ public sealed class ContractTests
     {
         var requested = new TaskCompletionSource();
         await using BleAdapter adapter = await OpenAsync(host =>
-            host.Peripheral.AddEchoServiceAsync(
-                0xFD4C,
-                0xFF71,
-                0xFF72,
-                async (_, request, ct) =>
-                {
-                    requested.TrySetResult();
-                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-                    return request.ToArray();
-                }
-            )
+            host.Peripheral.AddEchoServiceAsync(0xFD4C, 0xFF71, 0xFF72, async (_, request, ct) =>
+            {
+                requested.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return request.ToArray();
+            })
         );
         ConnectedPeripheral connection = await ConnectAsync(adapter);
         RemoteEchoService echo = await connection.DiscoverEchoServiceAsync(0xFD4C, 0xFF71, 0xFF72, Token);

@@ -58,14 +58,11 @@ public sealed class HostingTests
     {
         var calls = 0;
         await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(
-                Setpoint,
-                onWrite: (_, _, _) =>
-                {
-                    calls++;
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            )
+            service.AddCharacteristic(Setpoint, onWrite: (_, _, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            })
         );
         RemoteGattService service = await ConnectAsync(adapter);
         RemoteGattCharacteristic setpoint = (await service.DiscoverCharacteristicsAsync(Token)).Single();
@@ -88,19 +85,11 @@ public sealed class HostingTests
             )>();
         var written = new TaskCompletionSource<byte[]>();
         await using BleAdapter adapter = await OpenAsync(service =>
-            hosted.SetResult(
-                (
-                    service.AddCharacteristic(
-                        Control,
-                        onWrite: (_, value, _) =>
-                        {
-                            written.SetResult(value.ToArray());
-                            return ValueTask.FromResult(GattProtocolStatus.Success);
-                        }
-                    ),
-                    service.AddCharacteristic(Level)
-                )
-            )
+            hosted.SetResult((service.AddCharacteristic(Control, onWrite: (_, value, _) =>
+                    {
+                        written.SetResult(value.ToArray());
+                        return ValueTask.FromResult(GattProtocolStatus.Success);
+                    }), service.AddCharacteristic(Level)))
         );
         RemoteGattService service = await ConnectAsync(adapter);
         RemoteCharacteristic<Properties.Write> control = await service.DiscoverCharacteristicAsync(Control, Token);
@@ -126,10 +115,8 @@ public sealed class HostingTests
         byte[] stored = [0];
         await using BleAdapter adapter = await OpenAsync(service =>
         {
-            LocalGattCharacteristic level = service.AddCharacteristic(
-                0xFFF4,
-                GattProperty.Read,
-                onRead: (_, _) => ValueTask.FromResult<byte[]>([50])
+            LocalGattCharacteristic level = service.AddCharacteristic(0xFFF4, GattProperty.Read, onRead: (_, _) =>
+                ValueTask.FromResult<byte[]>([50])
             );
             level.AddUserDescription("main");
             level.AddDescriptor(

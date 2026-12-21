@@ -61,16 +61,13 @@ public static class HeartRateServiceContract
             : null;
         LocalCharacteristic<Properties.Write>? controlPoint = onResetExpendedEnergy is null
             ? null
-            : builder.AddCharacteristic(
-                HeartRateControlPointCharacteristic,
-                onWrite: (_, command, _) =>
-                {
-                    if (command.Length != 1 || command.Span[0] is not ResetEnergyExpended)
-                        return ValueTask.FromResult(ControlPointNotSupported);
-                    onResetExpendedEnergy();
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            );
+            : builder.AddCharacteristic(HeartRateControlPointCharacteristic, onWrite: (_, command, _) =>
+            {
+                if (command.Length != 1 || command.Span[0] is not ResetEnergyExpended)
+                    return ValueTask.FromResult(ControlPointNotSupported);
+                onResetExpendedEnergy();
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            });
         LocalGattService service = await peripheral.AddServiceAsync(builder, cancellationToken).ConfigureAwait(false);
         return new LocalHeartRateService(service, measurement, location, controlPoint);
     }
