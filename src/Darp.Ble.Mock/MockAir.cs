@@ -45,12 +45,10 @@ internal sealed class MockAir(TimeProvider timeProvider, Func<TxPowerLevel, Rssi
         lock (_lock)
             advertising = [.. _advertising];
         // Outside the air's lock: a set takes its own lock and may register with the air while holding it
-        return Array.Find(
-            advertising,
-            set =>
-                !ReferenceEquals(set.Adapter, central)
-                && set.RandomAddress == address
-                && set.Type.HasFlag(BleEventType.Connectable)
+        return Array.Find(advertising, set =>
+            !ReferenceEquals(set.Adapter, central)
+            && set.RandomAddress == address
+            && set.Type.HasFlag(BleEventType.Connectable)
         );
     }
 
