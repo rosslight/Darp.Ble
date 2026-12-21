@@ -14,13 +14,10 @@ public abstract class HostingScenarios
     public async Task AWriteHandlersStatus_IsTheCentralsAnswer()
     {
         await using IHostScenario scenario = await StartAsync(service =>
-            service.AddCharacteristic(
-                0xFF01,
-                GattProperty.Read | GattProperty.Write,
-                onWrite: (_, value, _) =>
-                    ValueTask.FromResult(
-                        value.Span[0] == 0xFF ? GattProtocolStatus.WriteRequestRejected : GattProtocolStatus.Success
-                    )
+            service.AddCharacteristic(0xFF01, GattProperty.Read | GattProperty.Write, onWrite: (_, value, _) =>
+                ValueTask.FromResult(
+                    value.Span[0] == 0xFF ? GattProtocolStatus.WriteRequestRejected : GattProtocolStatus.Success
+                )
             )
         );
 
@@ -34,24 +31,20 @@ public abstract class HostingScenarios
         var running = new TaskCompletionSource<ConnectedCentral>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using IHostScenario scenario = await StartAsync(service =>
-            service.AddCharacteristic(
-                0xFF01,
-                GattProperty.Read,
-                onRead: async (central, cancellationToken) =>
+            service.AddCharacteristic(0xFF01, GattProperty.Read, onRead: async (central, cancellationToken) =>
+            {
+                running.SetResult(central);
+                try
                 {
-                    running.SetResult(central);
-                    try
-                    {
-                        await Task.Delay(Timeout.Infinite, cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        cancelled.SetResult();
-                        throw;
-                    }
-                    return [];
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
                 }
-            )
+                catch (OperationCanceledException)
+                {
+                    cancelled.SetResult();
+                    throw;
+                }
+                return [];
+            })
         );
         await scenario.StartReadAsync();
         ConnectedCentral central = await running.Task.WithWatchdog();

@@ -45,22 +45,11 @@ internal sealed class AttributeDatabase
     public AttributeDatabase(bool includeGattService)
     {
         List<HostedAttribute> gap = [];
-        AddService(
-            gap,
-            BleUuid.FromUInt16(0x1800),
-            isPrimary: true,
-            build: (list, next) =>
-            {
-                AddStatic(list, next, 0x2A00, GattProperty.Read, () => Encoding.UTF8.GetBytes(Identity.DeviceName));
-                AddStatic(
-                    list,
-                    next,
-                    0x2A01,
-                    GattProperty.Read,
-                    () => BitConverter.GetBytes((ushort)Identity.Appearance)
-                );
-            }
-        );
+        AddService(gap, BleUuid.FromUInt16(0x1800), isPrimary: true, build: (list, next) =>
+        {
+            AddStatic(list, next, 0x2A00, GattProperty.Read, () => Encoding.UTF8.GetBytes(Identity.DeviceName));
+            AddStatic(list, next, 0x2A01, GattProperty.Read, () => BitConverter.GetBytes((ushort)Identity.Appearance));
+        });
         if (includeGattService)
             AddGattService(gap);
         _attributes = [.. gap];
@@ -74,32 +63,27 @@ internal sealed class AttributeDatabase
     /// them check whether what they cached is still current
     /// </summary>
     private void AddGattService(List<HostedAttribute> attributes) =>
-        AddService(
-            attributes,
-            BleUuid.FromUInt16(0x1801),
-            isPrimary: true,
-            build: (list, next) =>
-            {
-                var valueHandle = (ushort)(next() + 1);
-                list.Add(
-                    new HostedAttribute(
-                        (ushort)(valueHandle - 1),
-                        BleUuid.FromUInt16(CharacteristicType),
-                        Declaration(GattProperty.Indicate, valueHandle, BleUuid.FromUInt16(0x2A05))
-                    )
-                );
-                // Only indicated, never read
-                list.Add(new HostedAttribute(next(), BleUuid.FromUInt16(0x2A05), hosted: null, cccdOf: null));
-                ServiceChangedHandle = valueHandle;
-                list.Add(
-                    new HostedAttribute(next(), BleUuid.FromUInt16(CccdType), hosted: null, cccdOf: null)
-                    {
-                        IsServiceChangedCccd = true,
-                    }
-                );
-                AddStatic(list, next, 0x2B2A, GattProperty.Read, Hash);
-            }
-        );
+        AddService(attributes, BleUuid.FromUInt16(0x1801), isPrimary: true, build: (list, next) =>
+        {
+            var valueHandle = (ushort)(next() + 1);
+            list.Add(
+                new HostedAttribute(
+                    (ushort)(valueHandle - 1),
+                    BleUuid.FromUInt16(CharacteristicType),
+                    Declaration(GattProperty.Indicate, valueHandle, BleUuid.FromUInt16(0x2A05))
+                )
+            );
+            // Only indicated, never read
+            list.Add(new HostedAttribute(next(), BleUuid.FromUInt16(0x2A05), hosted: null, cccdOf: null));
+            ServiceChangedHandle = valueHandle;
+            list.Add(
+                new HostedAttribute(next(), BleUuid.FromUInt16(CccdType), hosted: null, cccdOf: null)
+                {
+                    IsServiceChangedCccd = true,
+                }
+            );
+            AddStatic(list, next, 0x2B2A, GattProperty.Read, Hash);
+        });
 
     /// <summary> Every attribute, in handle order: the attribute with handle h is at h - 1 </summary>
     public IReadOnlyList<HostedAttribute> Attributes => Volatile.Read(ref _attributes);
@@ -154,34 +138,28 @@ internal sealed class AttributeDatabase
         lock (_lock)
         {
             List<HostedAttribute> attributes = [.. _attributes];
-            AddService(
-                attributes,
-                service.Uuid,
-                service.IsPrimary,
-                (list, next) =>
+            AddService(attributes, service.Uuid, service.IsPrimary, (list, next) =>
+            {
+                foreach (GattCharacteristicDefinition characteristic in service.Characteristics)
                 {
-                    foreach (GattCharacteristicDefinition characteristic in service.Characteristics)
-                    {
-                        var valueHandle = (ushort)(next() + 1);
-                        list.Add(
-                            new HostedAttribute(
-                                (ushort)(valueHandle - 1),
-                                BleUuid.FromUInt16(CharacteristicType),
-                                Declaration(characteristic.Properties, valueHandle, characteristic.Uuid)
-                            )
-                        );
-                        list.Add(new HostedAttribute(next(), characteristic.Uuid, characteristic, null));
-                        _valueHandles[characteristic] = valueHandle;
-                        if (
-                            (characteristic.Properties & (GattProperty.Notify | GattProperty.Indicate))
-                            != GattProperty.None
+                    var valueHandle = (ushort)(next() + 1);
+                    list.Add(
+                        new HostedAttribute(
+                            (ushort)(valueHandle - 1),
+                            BleUuid.FromUInt16(CharacteristicType),
+                            Declaration(characteristic.Properties, valueHandle, characteristic.Uuid)
                         )
-                            list.Add(new HostedAttribute(next(), BleUuid.FromUInt16(CccdType), null, characteristic));
-                        foreach (GattDescriptorDefinition descriptor in characteristic.Descriptors)
-                            list.Add(new HostedAttribute(next(), descriptor.Uuid, descriptor, null));
-                    }
+                    );
+                    list.Add(new HostedAttribute(next(), characteristic.Uuid, characteristic, null));
+                    _valueHandles[characteristic] = valueHandle;
+                    if (
+                        (characteristic.Properties & (GattProperty.Notify | GattProperty.Indicate)) != GattProperty.None
+                    )
+                        list.Add(new HostedAttribute(next(), BleUuid.FromUInt16(CccdType), null, characteristic));
+                    foreach (GattDescriptorDefinition descriptor in characteristic.Descriptors)
+                        list.Add(new HostedAttribute(next(), descriptor.Uuid, descriptor, null));
                 }
-            );
+            });
             if (attributes.Count > ushort.MaxValue)
                 throw new InvalidOperationException("The services need more handles than ATT has");
             Volatile.Write(ref _attributes, [.. attributes]);

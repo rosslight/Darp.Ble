@@ -133,9 +133,8 @@ public sealed class GattServiceTests
     public async Task AnAdapterWithoutTheGattService_ServesOnlyGap()
     {
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(
-            controller,
-            configure: options => options.IncludeGattService = false
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, configure: options =>
+            options.IncludeGattService = false
         );
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();

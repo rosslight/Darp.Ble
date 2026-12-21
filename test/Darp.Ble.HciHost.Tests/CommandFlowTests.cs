@@ -120,15 +120,12 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        controller.Answer(
-            HciOpCode.HCI_LE_Set_Random_Address,
-            _ =>
-            {
-                // The controller reports no room after the command took it, before the transport refuses the command
-                controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000")).GetAwaiter().GetResult();
-                throw new IOException("The port is busy");
-            }
-        );
+        controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ =>
+        {
+            // The controller reports no room after the command took it, before the transport refuses the command
+            controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000")).GetAwaiter().GetResult();
+            throw new IOException("The port is busy");
+        });
         await Should.ThrowAsync<IOException>(() =>
             adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token)
         );

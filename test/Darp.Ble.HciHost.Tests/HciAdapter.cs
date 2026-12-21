@@ -18,20 +18,12 @@ internal static class HciAdapter
         FakeController controller,
         TimeProvider? time = null,
         Action<HciHostOptions>? configure = null
-    ) =>
-        new(
-            builder =>
-                builder.AddHciHost(
-                    controller,
-                    options =>
-                    {
-                        options.Name = "Fake controller";
-                        options.RandomAddress = Address;
-                        configure?.Invoke(options);
-                    }
-                ),
-            timeProvider: time ?? new FakeTimeProvider()
-        );
+    ) => new(builder => builder.AddHciHost(controller, options =>
+                {
+                    options.Name = "Fake controller";
+                    options.RandomAddress = Address;
+                    configure?.Invoke(options);
+                }), timeProvider: time ?? new FakeTimeProvider());
 
     public static async Task<BleAdapter> OpenAsync(
         FakeController controller,

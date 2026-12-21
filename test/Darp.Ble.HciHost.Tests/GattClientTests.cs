@@ -172,15 +172,12 @@ public sealed class GattClientTests
     // Device information at the default MTU, where an answer carries at most 22 bytes: a characteristic and its
     // descriptor with the given value, and a short characteristic
     private static FakePeripheral LongValues(FakeController controller, byte[] value) =>
-        new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(
-            0x180A,
-            service =>
-            {
-                service.AddCharacteristic(0x2A29, GattProperty.Read, value);
-                service.AddDescriptor(0x2901, value);
-                service.AddCharacteristic(0x2A24, GattProperty.Read, [1]);
-            }
-        );
+        new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(0x180A, service =>
+        {
+            service.AddCharacteristic(0x2A29, GattProperty.Read, value);
+            service.AddDescriptor(0x2901, value);
+            service.AddCharacteristic(0x2A24, GattProperty.Read, [1]);
+        });
 
     private static byte[] Counting(int length) => [.. Enumerable.Range(0, length).Select(i => (byte)i)];
 
@@ -232,9 +229,8 @@ public sealed class GattClientTests
     {
         await using var controller = new FakeController();
         // At MTU 517 one answer carries up to 516 bytes
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 517 }.AddService(
-            0x180A,
-            service => service.AddCharacteristic(0x2A29, GattProperty.Read, Counting(513))
+        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 517 }.AddService(0x180A, service =>
+            service.AddCharacteristic(0x2A29, GattProperty.Read, Counting(513))
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);

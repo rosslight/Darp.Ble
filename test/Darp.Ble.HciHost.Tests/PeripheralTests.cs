@@ -104,16 +104,13 @@ public sealed class PeripheralTests
     {
         await using var controller = new FakeController();
         List<byte[]> written = [];
-        await using BleAdapter adapter = await HostAsync(
-            controller,
-            onWrite: (_, value, _) =>
-            {
-                written.Add(value.ToArray());
-                return ValueTask.FromResult(
-                    value.Span[0] == 0xFF ? GattProtocolStatus.WriteRequestRejected : GattProtocolStatus.Success
-                );
-            }
-        );
+        await using BleAdapter adapter = await HostAsync(controller, onWrite: (_, value, _) =>
+        {
+            written.Add(value.ToArray());
+            return ValueTask.FromResult(
+                value.Span[0] == 0xFF ? GattProtocolStatus.WriteRequestRejected : GattProtocolStatus.Success
+            );
+        });
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
 
@@ -130,14 +127,11 @@ public sealed class PeripheralTests
     {
         await using var controller = new FakeController();
         var written = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using BleAdapter adapter = await HostAsync(
-            controller,
-            onWrite: (_, value, _) =>
-            {
-                written.TrySetResult(value.ToArray());
-                return ValueTask.FromResult(GattProtocolStatus.Success);
-            }
-        );
+        await using BleAdapter adapter = await HostAsync(controller, onWrite: (_, value, _) =>
+        {
+            written.TrySetResult(value.ToArray());
+            return ValueTask.FromResult(GattProtocolStatus.Success);
+        });
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
 
@@ -183,14 +177,11 @@ public sealed class PeripheralTests
         await using var controller = new FakeController();
         byte[] value = [.. Enumerable.Range(0, 40).Select(i => (byte)i)];
         var reads = 0;
-        await using BleAdapter adapter = await HostAsync(
-            controller,
-            onRead: (_, _) =>
-            {
-                reads++;
-                return ValueTask.FromResult(value);
-            }
-        );
+        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
+        {
+            reads++;
+            return ValueTask.FromResult(value);
+        });
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
 
@@ -235,14 +226,11 @@ public sealed class PeripheralTests
         await using var controller = new FakeController();
         byte[] value = [.. Enumerable.Repeat((byte)1, partLength)];
         var reads = 0;
-        await using BleAdapter adapter = await HostAsync(
-            controller,
-            onRead: (_, _) =>
-            {
-                reads++;
-                return ValueTask.FromResult(value);
-            }
-        );
+        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
+        {
+            reads++;
+            return ValueTask.FromResult(value);
+        });
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
         await central.RequestAsync(firstRequest);
@@ -280,9 +268,8 @@ public sealed class PeripheralTests
     {
         await using var controller = new FakeController();
         var reads = 0;
-        await using BleAdapter adapter = await HostAsync(
-            controller,
-            onRead: (_, _) => ValueTask.FromResult<byte[]>([.. Enumerable.Repeat((byte)++reads, 40)])
+        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
+            ValueTask.FromResult<byte[]>([.. Enumerable.Repeat((byte)++reads, 40)])
         );
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
@@ -487,10 +474,8 @@ public sealed class PeripheralTests
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using BleAdapter owned = adapter;
         var service = new LocalGattServiceBuilder(BleUuid.FromUInt32(0x12345678));
-        service.AddCharacteristic(
-            BleUuid.FromUInt32(0x12345679),
-            GattProperty.Read,
-            onRead: (_, _) => ValueTask.FromResult<byte[]>([1])
+        service.AddCharacteristic(BleUuid.FromUInt32(0x12345679), GattProperty.Read, onRead: (_, _) =>
+            ValueTask.FromResult<byte[]>([1])
         );
         await adapter.Peripheral.AddServiceAsync(service, Token);
         var central = new FakeCentral(controller, 0x0001);
