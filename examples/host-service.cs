@@ -79,17 +79,14 @@ Console.CancelKeyPress += (_, e) =>
 // Centrals can discover the service once AddServiceAsync returns
 var chat = new LocalGattServiceBuilder(serviceUuid);
 TypedLocalCharacteristic<string, Properties.Notify> localFeed = chat.AddCharacteristic(feed);
-chat.AddCharacteristic(
-    message,
-    onWrite: async (central, text, cancellationToken) =>
-    {
-        // State per central, disposed after its connection ended; handlers of one central run one at a time
-        ChatSession session = central.GetOrAddState(() => new ChatSession());
-        session.Messages++;
-        await localFeed.NotifyAllAsync($"{central.Address} #{session.Messages}: {text}", cancellationToken);
-        return GattProtocolStatus.Success;
-    }
-);
+chat.AddCharacteristic(message, onWrite: async (central, text, cancellationToken) =>
+{
+    // State per central, disposed after its connection ended; handlers of one central run one at a time
+    ChatSession session = central.GetOrAddState(() => new ChatSession());
+    session.Messages++;
+    await localFeed.NotifyAllAsync($"{central.Address} #{session.Messages}: {text}", cancellationToken);
+    return GattProtocolStatus.Success;
+});
 await adapter.Peripheral.AddServiceAsync(chat, stop.Token);
 
 // A connection stops the set; autoRestart advertises again once that central disconnected

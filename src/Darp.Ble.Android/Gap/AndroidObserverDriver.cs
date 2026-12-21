@@ -25,8 +25,7 @@ internal sealed class AndroidObserverDriver(BluetoothAdapter adapter, TimeProvid
     public Task StartScanAsync(BleScanParameters parameters, IScanSink sink, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        BluetoothLeScanner scanner =
-            _adapter.BluetoothLeScanner
+        BluetoothLeScanner scanner = _adapter.BluetoothLeScanner
             ?? throw new BleException(
                 "Bluetooth is turned off",
                 isTransient: true,
@@ -36,8 +35,8 @@ internal sealed class AndroidObserverDriver(BluetoothAdapter adapter, TimeProvid
         ThrowIfLocationIsOff();
         using var builder = new ScanSettings.Builder();
         builder.SetScanMode(global::Android.Bluetooth.LE.ScanMode.LowLatency);
-        using ScanSettings settings =
-            builder.Build() ?? throw new BleException("Android could not create the scan settings");
+        using ScanSettings settings = builder.Build()
+            ?? throw new BleException("Android could not create the scan settings");
         Run? run = new Run(scanner, sink, _timeProvider);
         try
         {
