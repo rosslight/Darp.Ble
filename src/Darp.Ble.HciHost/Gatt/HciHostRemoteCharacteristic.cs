@@ -48,8 +48,7 @@ internal sealed class HciHostRemoteCharacteristic(
         // The caller gave up while the CCCD was looked up: nothing was written, so this is no success
         if (request.IsAbandoned)
             throw new OperationCanceledException("Notifications were not changed; the request was abandoned");
-        HciHostRemoteDescriptor cccd =
-            descriptors.FirstOrDefault(descriptor => descriptor.Uuid == CccdUuid)
+        HciHostRemoteDescriptor cccd = descriptors.FirstOrDefault(descriptor => descriptor.Uuid == CccdUuid)
             ?? throw new InvalidOperationException(
                 $"The characteristic {Uuid} has no client characteristic configuration descriptor"
             );

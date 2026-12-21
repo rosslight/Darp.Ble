@@ -35,13 +35,11 @@ public sealed class CentralTests
     public async Task CancellingAnAttempt_CancelsItAtTheController()
     {
         await using var controller = new FakeController();
-        controller.Answer(
-            HciOpCode.HCI_LE_Create_Connection_Cancel,
-            _ =>
-                [
-                    HciMessage.CommandCompleteEventToHost("010E2000"),
-                    HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
-                ]
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [
+                HciMessage.CommandCompleteEventToHost("010E2000"),
+                HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
+            ]
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
@@ -65,22 +63,17 @@ public sealed class CentralTests
     {
         await using var controller = new FakeController();
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        controller.Answer(
-            HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-            _ =>
-            {
-                // The controller has the command; its status is not back yet
-                cancel.Cancel();
-                return [FakeController.CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)];
-            }
-        );
-        controller.Answer(
-            HciOpCode.HCI_LE_Create_Connection_Cancel,
-            _ =>
-                [
-                    HciMessage.CommandCompleteEventToHost("010E2000"),
-                    HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
-                ]
+        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
+        {
+            // The controller has the command; its status is not back yet
+            cancel.Cancel();
+            return [FakeController.CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)];
+        });
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [
+                HciMessage.CommandCompleteEventToHost("010E2000"),
+                HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
+            ]
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
@@ -98,9 +91,8 @@ public sealed class CentralTests
     public async Task ALinkThatCameUpWhileCancelling_IsTakenDown()
     {
         await using var controller = new FakeController();
-        controller.Answer(
-            HciOpCode.HCI_LE_Create_Connection_Cancel,
-            _ => [HciAdapter.ConnectionComplete(Handle), HciMessage.CommandCompleteEventToHost("010E20000C")]
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [HciAdapter.ConnectionComplete(Handle), HciMessage.CommandCompleteEventToHost("010E20000C")]
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
@@ -125,15 +117,13 @@ public sealed class CentralTests
     public async Task AControllerBusyConnecting_RefusesTheAttempt()
     {
         await using var controller = new FakeController();
-        controller.Answer(
-            HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-            _ =>
-                [
-                    FakeController.CommandStatus(
-                        HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-                        HciCommandStatus.CommandDisallowed
-                    ),
-                ]
+        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
+            [
+                FakeController.CommandStatus(
+                    HciOpCode.HCI_LE_Extended_Create_Connection_V1,
+                    HciCommandStatus.CommandDisallowed
+                ),
+            ]
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
@@ -241,9 +231,8 @@ public sealed class CentralTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        var peripheral = new FakePeripheral(controller, Handle).AddService(
-            0x180F,
-            service => service.AddCharacteristic(0x2A19, GattProperty.Read, [80])
+        var peripheral = new FakePeripheral(controller, Handle).AddService(0x180F, service =>
+            service.AddCharacteristic(0x2A19, GattProperty.Read, [80])
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);

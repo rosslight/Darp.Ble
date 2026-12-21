@@ -46,17 +46,15 @@ public sealed class MockRangeTests
         var range = new MockRange();
         // Out of range before the mock adapter opens, so it opens out of range
         range.Leave();
-        await using BleAdapter adapter = await OpenAsync(
-            range,
-            options =>
-                options.AddPeripheral(
-                    (other, _) =>
-                        other.Broadcaster.StartAdvertisingAsync(
-                            AdvertisingData.Empty.WithCompleteLocalName("Other"),
-                            Interval * 2
-                        ),
-                    "Other"
-                )
+        await using BleAdapter adapter = await OpenAsync(range, options =>
+            options.AddPeripheral(
+                (other, _) =>
+                    other.Broadcaster.StartAdvertisingAsync(
+                        AdvertisingData.Empty.WithCompleteLocalName("Other"),
+                        Interval * 2
+                    ),
+                "Other"
+            )
         );
         (_, AdvertisingSet set) = await _sensor.Task;
         await using IAsyncEnumerator<IGapAdvertisement> scan = adapter

@@ -22,11 +22,8 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         _device = device;
         _observer = new HciHostObserverDriver(device);
         _central = new HciHostCentralDriver(device);
-        _broadcaster = new HciHostBroadcasterDriver(
-            device,
-            maxAdvertisingDataLength,
-            numberOfAdvertisingSets,
-            () => RandomAddress
+        _broadcaster = new HciHostBroadcasterDriver(device, maxAdvertisingDataLength, numberOfAdvertisingSets, () =>
+            RandomAddress
         );
     }
 

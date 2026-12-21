@@ -18,18 +18,12 @@ public sealed class GattClientTests
 
     private FakePeripheral Battery(FakeController controller, ushort mtu = 65) =>
         new FakePeripheral(controller, 0x0001) { Mtu = mtu }
-            .AddService(
-                0x180F,
-                service =>
-                {
-                    _level = service.AddCharacteristic(0x2A19, GattProperty.Read | GattProperty.Notify, [80]);
-                    _description = service.AddDescriptor(0x2901, "Main"u8.ToArray());
-                    _control = service.AddCharacteristic(
-                        0xFF01,
-                        GattProperty.Write | GattProperty.WriteWithoutResponse
-                    );
-                }
-            )
+            .AddService(0x180F, service =>
+            {
+                _level = service.AddCharacteristic(0x2A19, GattProperty.Read | GattProperty.Notify, [80]);
+                _description = service.AddDescriptor(0x2901, "Main"u8.ToArray());
+                _control = service.AddCharacteristic(0xFF01, GattProperty.Write | GattProperty.WriteWithoutResponse);
+            })
             .AddService(0x180A, service => service.AddCharacteristic(0x2A29, GattProperty.Read, "Darp"u8.ToArray()));
 
     [Fact]
@@ -58,14 +52,11 @@ public sealed class GattClientTests
     public async Task DiscoveryOfManyCharacteristics_TakesSeveralPages()
     {
         await using var controller = new FakeController();
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(
-            0x180F,
-            service =>
-            {
-                for (ushort uuid = 0xFF01; uuid <= 0xFF05; uuid++)
-                    service.AddCharacteristic(uuid, GattProperty.Read);
-            }
-        );
+        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(0x180F, service =>
+        {
+            for (ushort uuid = 0xFF01; uuid <= 0xFF05; uuid++)
+                service.AddCharacteristic(uuid, GattProperty.Read);
+        });
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
 
@@ -82,14 +73,11 @@ public sealed class GattClientTests
     public async Task ACancelledCharacteristicDiscovery_LeavesNoWrongDescriptorRanges()
     {
         await using var controller = new FakeController();
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(
-            0x180F,
-            service =>
-            {
-                for (ushort uuid = 0xFF01; uuid <= 0xFF05; uuid++)
-                    service.AddCharacteristic(uuid, GattProperty.Read);
-            }
-        );
+        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(0x180F, service =>
+        {
+            for (ushort uuid = 0xFF01; uuid <= 0xFF05; uuid++)
+                service.AddCharacteristic(uuid, GattProperty.Read);
+        });
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
         RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);

@@ -36,13 +36,11 @@ public sealed class FakeController : ITransportLayer
             HciMessage answer = HciMessage.CommandCompleteEventToHost(parameters);
             _answers[opCode] = _ => [answer];
         }
-        Answer(
-            HciOpCode.HCI_Disconnect,
-            command => [CommandStatus(HciOpCode.HCI_Disconnect), DisconnectionComplete(command)]
+        Answer(HciOpCode.HCI_Disconnect, command =>
+            [CommandStatus(HciOpCode.HCI_Disconnect), DisconnectionComplete(command)]
         );
-        Answer(
-            HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-            _ => [CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)]
+        Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
+            [CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)]
         );
     }
 

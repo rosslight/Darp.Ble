@@ -15,18 +15,11 @@ internal static class HciAdapter
     public static readonly BleAddress Peer = BleAddress.CreateRandomAddress((UInt48)0x112233445566);
 
     public static BleManager Manager(FakeController controller, TimeProvider? time = null) =>
-        new(
-            builder =>
-                builder.AddHciHost(
-                    controller,
-                    options =>
-                    {
-                        options.Name = "Fake controller";
-                        options.RandomAddress = Address;
-                    }
-                ),
-            timeProvider: time ?? new FakeTimeProvider()
-        );
+        new(builder => builder.AddHciHost(controller, options =>
+                {
+                    options.Name = "Fake controller";
+                    options.RandomAddress = Address;
+                }), timeProvider: time ?? new FakeTimeProvider());
 
     public static async Task<BleAdapter> OpenAsync(FakeController controller, TimeProvider? time = null)
     {

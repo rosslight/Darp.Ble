@@ -15,14 +15,12 @@ internal sealed class MessageSinks
     {
         ArgumentNullException.ThrowIfNull(sink);
         ImmutableInterlocked.Update(ref _sinks, static (sinks, added) => sinks.Add(added), sink);
-        return FuncDisposable.Create(
-            (Self: this, Sink: sink),
-            static state =>
-                ImmutableInterlocked.Update(
-                    ref state.Self._sinks,
-                    static (sinks, removed) => sinks.Remove(removed),
-                    state.Sink
-                )
+        return FuncDisposable.Create((Self: this, Sink: sink), static state =>
+            ImmutableInterlocked.Update(
+                ref state.Self._sinks,
+                static (sinks, removed) => sinks.Remove(removed),
+                state.Sink
+            )
         );
     }
 

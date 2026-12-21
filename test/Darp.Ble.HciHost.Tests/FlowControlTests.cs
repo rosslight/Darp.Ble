@@ -24,9 +24,8 @@ public sealed class FlowControlTests
     )
     {
         adapter ??= await HciAdapter.OpenAsync(controller, time);
-        var peripheral = new FakePeripheral(controller, handle) { Mtu = 517 }.AddService(
-            0x180F,
-            service => service.AddCharacteristic(0xFF01, GattProperty.WriteWithoutResponse | GattProperty.Read)
+        var peripheral = new FakePeripheral(controller, handle) { Mtu = 517 }.AddService(0x180F, service =>
+            service.AddCharacteristic(0xFF01, GattProperty.WriteWithoutResponse | GattProperty.Read)
         );
         _ = FakePeripheral.ServeAsync(controller, peripheral);
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
