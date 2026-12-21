@@ -20,7 +20,7 @@ var manager = new BleManager(builder =>
 ```
 
 `builder.AddSerialHciHost("/dev/ttyACM0")` (or `"COM3"`) adds the controller on that port without looking at its USB ids.
-Listing ports works on Windows and Linux; elsewhere `EnumerateAdaptersAsync` throws a `NotSupportedException`, so pass the port.
+Listing ports works on Windows, Linux and macOS; elsewhere `EnumerateAdaptersAsync` throws a `NotSupportedException`, so pass the port.
 
 The port opens with the defaults of .NET's `SerialPort` (9600 baud, no flow control) and the library sets nothing else. A USB serial port like the dongle's ignores these settings.
 A controller on a physical UART, e.g. `hci_uart` on a development kit at 1 Mbit/s with RTS/CTS, needs a transport of your own: `builder.AddHciHost(transport)` takes any `ITransportLayer`.

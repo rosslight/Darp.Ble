@@ -28,7 +28,7 @@ This package is under heavy development. Huge changes to the API are to be expec
 Add the package of each backend you use; each brings the core package `Darp.Ble`.
 
 ```sh
-dotnet add package Darp.Ble.HciHost   # an HCI controller on a serial port, e.g. an nRF52840 dongle (Windows, Linux)
+dotnet add package Darp.Ble.HciHost   # an HCI controller on a serial port, e.g. an nRF52840 dongle (Windows, Linux, macOS)
 dotnet add package Darp.Ble.WinRT     # Windows' Bluetooth adapter
 dotnet add package Darp.Ble.Android   # Android's Bluetooth adapter
 dotnet add package Darp.Ble.Mock      # an in-process backend with simulated peripherals, for tests and trying things out
