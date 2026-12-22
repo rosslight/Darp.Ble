@@ -16,7 +16,8 @@ namespace Darp.Ble.WinRT.Connections;
 /// those fails. Windows serves a service only while it advertises it, so added services are live while a connectable
 /// advertising set runs. A central becomes known through its first request or subscription; Windows has no event for a
 /// connection alone, and this app cannot take a central's link down, only end its own part. When the radio turns off and
-/// on again, Windows advertises the services again by itself
+/// on again, Windows advertises the services again by itself. Requests reach the core in the order Windows raises them;
+/// Windows itself regularly swaps a write command and the read or write right behind it, and nothing it reports tells
 /// </summary>
 internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeripheralDriver, IDisposable
 {
@@ -48,7 +49,14 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     private readonly List<WinRTHostedService> _services = [];
     private readonly CentralSessions<GattSession, WinRTCentralLink> _sessions = new();
     private readonly SubscriptionSnapshots<GattCharacteristicDefinition, WinRTCentralLink> _subscriptions = new();
-    private readonly Dictionary<string, BleAddress> _addresses = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, Task<BleAddress>> _addresses = new(StringComparer.Ordinal);
+
+    // Requests take their turn under this lock, first thing after Windows raised them
+    private readonly Lock _arriving = new();
+
+    // Per device: Windows hands out a new session object with almost every request
+    private readonly Dictionary<string, RequestOrder> _requests = new(StringComparer.Ordinal);
     private IGattServerSink? _sink;
     private int _connectableSets;
 
@@ -200,6 +208,19 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         return Task.CompletedTask;
     }
 
+    /// <summary> The turn of a request that Windows just raised, behind the earlier ones of its device, across all attributes </summary>
+    public RequestOrder.Turn TakeTurn(Func<GattSession> session)
+    {
+        lock (_arriving)
+        {
+            // Under the lock too: it takes long for the first request of a process, and the next one would pass it
+            string deviceId = session().DeviceId.Id;
+            if (!_requests.TryGetValue(deviceId, out RequestOrder? order))
+                _requests[deviceId] = order = new RequestOrder();
+            return order.Take();
+        }
+    }
+
     /// <summary> The central of a session; announced to the core before its first request. Null for a session that closed </summary>
     public async Task<WinRTCentralLink?> ResolveAsync(GattSession session)
     {
@@ -304,20 +325,33 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         Sink.OnCentralDisconnected(link, info);
     }
 
-    private async Task<BleAddress> AddressOfAsync(string deviceId)
+    /// <summary>
+    /// The address of a device, looked up once: of several lookups at the same time, as the first requests of a central
+    /// would start them, Windows sometimes leaves one hanging for tens of seconds
+    /// </summary>
+    private Task<BleAddress> AddressOfAsync(string deviceId)
     {
         lock (_lock)
         {
-            if (_addresses.TryGetValue(deviceId, out BleAddress? known))
-                return known;
+            // A lookup that failed is tried again
+            if (
+                !_addresses.TryGetValue(deviceId, out Task<BleAddress>? address)
+                || address is { IsCompleted: true, IsCompletedSuccessfully: false }
+            )
+            {
+                // Off this thread: the native call must not run under the lock
+                _addresses[deviceId] = address = Task.Run(() => LookUpAddressAsync(deviceId));
+            }
+            return address;
         }
+    }
+
+    private static async Task<BleAddress> LookUpAddressAsync(string deviceId)
+    {
         using BluetoothLEDevice? device = await BluetoothLEDevice.FromIdAsync(deviceId).AsTask().ConfigureAwait(false);
-        BleAddress address = device is null
+        return device is null
             ? BleAddress.NotAvailable
             : WinRTMapping.ToAddress(device.BluetoothAddress, device.BluetoothAddressType);
-        lock (_lock)
-            _addresses[deviceId] = address;
-        return address;
     }
 
     public void Dispose()

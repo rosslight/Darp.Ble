@@ -5,6 +5,10 @@ using Darp.Ble.Gatt;
 namespace Darp.Ble.Backends;
 
 /// <summary> Receives what centrals do with the adapter's peripheral role. Called on the driver's thread; the core returns at once </summary>
+/// <remarks>
+/// The core handles the reads and writes of a central one at a time, in the order of the calls. So the driver makes the
+/// calls for a central one after another, in the order the requests arrived
+/// </remarks>
 [Experimental(Experiments.Backends)]
 public interface IGattServerSink
 {

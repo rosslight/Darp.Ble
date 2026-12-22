@@ -211,7 +211,7 @@ The library brings contracts for the battery, heart rate, device information and
 
 ### Threads
 
-Hosted read and write handlers run on thread-pool threads: one at a time for each central, at the same time for different centrals.
+Hosted read and write handlers run on thread-pool threads: one at a time for each central, in the order the backend reports its requests, and at the same time for different centrals.
 State that several centrals share needs a lock; state of one central belongs in `central.GetOrAddState(...)`.
 The library never runs app code on a backend's read loop, so a handler may block without stalling the backend.
 Awaited calls and `await foreach` loops over scans and notification streams resume like any `await`: on the caller's context, e.g. a UI thread, unless the caller used `ConfigureAwait(false)`.
@@ -267,6 +267,7 @@ The roles behave the same on every backend; where a platform decides something i
 - **WinRT** needs Windows 10 2004 or later, and an app that targets `net10.0-windows10.0.19041.0`; on other platforms it offers no adapter.
   Windows chooses the advertising addresses and intervals, sends no scan response data of the app's own, and keeps advertising when a central connects.
   It serves a hosted service only while it advertises it, so added services are live while a connectable advertising set runs, and such a set takes no data of the app's own.
+  When requests arrive in quick succession, Windows regularly reports a write without response only after the read or write right behind it, and nothing it reports tells which came first. A central whose writes to a hosted characteristic depend on their order should write with response, or number its values.
   A request counts as sent once its Windows call started, and disposing a connection ends it for this app while Windows may keep the link for others.
   When the Bluetooth radio turns off, scans end with a transient `BleException` and non-connectable advertising sets stop until they are started again; connectable sets advertise again once the radio is back. Starting a scan or a connectable set while the radio is off throws a transient `BleException`.
 - **Android** scans, on Android 12 or later; the other roles are not ported to 2.0 yet. Android chooses the scan type and timing itself, and the backend reports legacy advertisements only.

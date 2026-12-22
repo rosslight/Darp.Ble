@@ -87,10 +87,8 @@ internal sealed class WinRTHostedService : IDisposable
             throw new BleException($"Windows could not create the characteristic {definition.Uuid}: {result.Error}");
         GattLocalCharacteristic characteristic = result.Characteristic;
         _characteristics[definition] = characteristic;
-        characteristic.ReadRequested += (sender, args) =>
-            _ = ReadAsync(args.Session, definition, args.GetDeferral(), args.GetRequestAsync());
-        characteristic.WriteRequested += (sender, args) =>
-            _ = WriteAsync(args.Session, definition, args.GetDeferral(), args.GetRequestAsync());
+        characteristic.ReadRequested += (sender, args) => _ = ReadAsync(definition, args);
+        characteristic.WriteRequested += (sender, args) => _ = WriteAsync(definition, args);
         characteristic.SubscribedClientsChanged += (sender, args) =>
             _ = _peripheral.OnSubscribedClientsChangedAsync(definition, sender);
         foreach (GattDescriptorDefinition descriptor in definition.Descriptors)
@@ -111,10 +109,8 @@ internal sealed class WinRTHostedService : IDisposable
                 .ConfigureAwait(false);
             if (created.Error is not BluetoothError.Success)
                 throw new BleException($"Windows could not create the descriptor {descriptor.Uuid}: {created.Error}");
-            created.Descriptor.ReadRequested += (sender, args) =>
-                _ = ReadAsync(args.Session, descriptor, args.GetDeferral(), args.GetRequestAsync());
-            created.Descriptor.WriteRequested += (sender, args) =>
-                _ = WriteAsync(args.Session, descriptor, args.GetDeferral(), args.GetRequestAsync());
+            created.Descriptor.ReadRequested += (sender, args) => _ = ReadAsync(descriptor, args);
+            created.Descriptor.WriteRequested += (sender, args) => _ = WriteAsync(descriptor, args);
         }
     }
 
@@ -175,89 +171,91 @@ internal sealed class WinRTHostedService : IDisposable
             is GattServiceProviderAdvertisementStatus.Started
                 or GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData;
 
-    private async Task ReadAsync(
-        GattSession session,
-        GattAttributeDefinition attribute,
-        Deferral deferral,
-        IAsyncOperation<GattReadRequest> requested
-    )
+    private async Task ReadAsync(GattAttributeDefinition attribute, GattReadRequestedEventArgs args)
     {
-        using (deferral)
+        try
         {
+            // Before anything else: Windows may raise the next request on another thread meanwhile
+            using RequestOrder.Turn turn = _peripheral.TakeTurn(() => args.Session);
+            using Deferral deferral = args.GetDeferral();
+            IAsyncOperation<GattReadRequest> requested = args.GetRequestAsync();
+            WinRTCentralLink? central = await _peripheral.ResolveAsync(args.Session).ConfigureAwait(false);
+            GattReadRequest? request = await requested.AsTask().ConfigureAwait(false);
+            // A session that closed, or a request Windows withdrew
+            if (central is null || request is null)
+                return;
+            await turn.Earlier.ConfigureAwait(false);
+            byte[] value;
             try
             {
-                WinRTCentralLink? central = await _peripheral.ResolveAsync(session).ConfigureAwait(false);
-                GattReadRequest? request = await requested.AsTask().ConfigureAwait(false);
-                // A session that closed, or a request Windows withdrew
-                if (central is null || request is null)
-                    return;
-                byte[] value;
-                try
-                {
-                    value = await _peripheral.Sink.OnReadRequest(central, attribute).ConfigureAwait(false);
-                }
-                catch (Exception e)
-                {
-                    Fail(request.RespondWithProtocolError, e);
-                    return;
-                }
-                if (request.Offset > (uint)value.Length)
-                {
-                    request.RespondWithProtocolError(InvalidOffset);
-                    return;
-                }
-                request.RespondWithValue(value.AsBuffer((int)request.Offset, value.Length - (int)request.Offset));
+                Task<byte[]> answer = _peripheral.Sink.OnReadRequest(central, attribute);
+                // The core has it now and runs the handlers of a central one at a time itself
+                turn.Dispose();
+                value = await answer.ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                // An event handler must not throw into Windows; the central's request times out
-                _peripheral.Logger.LogHostedRequestFailed(e);
+                Fail(request.RespondWithProtocolError, e);
+                return;
             }
+            if (request.Offset > (uint)value.Length)
+            {
+                request.RespondWithProtocolError(InvalidOffset);
+                return;
+            }
+            request.RespondWithValue(value.AsBuffer((int)request.Offset, value.Length - (int)request.Offset));
+        }
+        catch (Exception e)
+        {
+            // An event handler must not throw into Windows; the central's request times out
+            _peripheral.Logger.LogHostedRequestFailed(e);
         }
     }
 
-    private async Task WriteAsync(
-        GattSession session,
-        GattAttributeDefinition attribute,
-        Deferral deferral,
-        IAsyncOperation<GattWriteRequest> requested
-    )
+    private async Task WriteAsync(GattAttributeDefinition attribute, GattWriteRequestedEventArgs args)
     {
-        using (deferral)
+        try
         {
+            // Before anything else: Windows may raise the next request on another thread meanwhile
+            using RequestOrder.Turn turn = _peripheral.TakeTurn(() => args.Session);
+            using Deferral deferral = args.GetDeferral();
+            IAsyncOperation<GattWriteRequest> requested = args.GetRequestAsync();
+            WinRTCentralLink? central = await _peripheral.ResolveAsync(args.Session).ConfigureAwait(false);
+            GattWriteRequest? request = await requested.AsTask().ConfigureAwait(false);
+            if (central is null || request is null)
+                return;
+            bool isCommand = request.Option is GattWriteOption.WriteWithoutResponse;
+            if (!isCommand && request.Offset != 0)
+            {
+                request.RespondWithProtocolError(InvalidOffset);
+                return;
+            }
+            byte[] value = request.Value.ToArray();
+            await turn.Earlier.ConfigureAwait(false);
+            if (isCommand)
+            {
+                _peripheral.Sink.OnWriteCommand(central, attribute, value);
+                turn.Dispose();
+                return;
+            }
             try
             {
-                WinRTCentralLink? central = await _peripheral.ResolveAsync(session).ConfigureAwait(false);
-                GattWriteRequest? request = await requested.AsTask().ConfigureAwait(false);
-                if (central is null || request is null)
-                    return;
-                byte[] value = request.Value.ToArray();
-                if (request.Option is GattWriteOption.WriteWithoutResponse)
-                {
-                    _peripheral.Sink.OnWriteCommand(central, attribute, value);
-                    return;
-                }
-                if (request.Offset != 0)
-                {
-                    request.RespondWithProtocolError(InvalidOffset);
-                    return;
-                }
-                try
-                {
-                    await _peripheral.Sink.OnWriteRequest(central, attribute, value).ConfigureAwait(false);
-                }
-                catch (Exception e)
-                {
-                    Fail(request.RespondWithProtocolError, e);
-                    return;
-                }
-                request.Respond();
+                Task accepted = _peripheral.Sink.OnWriteRequest(central, attribute, value);
+                // The core has it now and runs the handlers of a central one at a time itself
+                turn.Dispose();
+                await accepted.ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                // An event handler must not throw into Windows; the central's request times out
-                _peripheral.Logger.LogHostedRequestFailed(e);
+                Fail(request.RespondWithProtocolError, e);
+                return;
             }
+            request.Respond();
+        }
+        catch (Exception e)
+        {
+            // An event handler must not throw into Windows; the central's request times out
+            _peripheral.Logger.LogHostedRequestFailed(e);
         }
     }
 
