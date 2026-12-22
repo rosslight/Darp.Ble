@@ -50,6 +50,8 @@ Darp.Ble.Hci.Exceptions.HciConnectionDisconnectedException.ConnectionHandle.get 
 Darp.Ble.Hci.Exceptions.HciConnectionDisconnectedException.DisconnectReason.get -> Darp.Ble.Hci.Payload.HciCommandStatus?
 Darp.Ble.Hci.Exceptions.HciConnectionDisconnectedException.HciConnectionDisconnectedException(ushort connectionHandle, string! operation, Darp.Ble.Hci.Payload.HciCommandStatus? disconnectReason = null, System.Exception? innerException = null) -> void
 Darp.Ble.Hci.Exceptions.HciConnectionDisconnectedException.Operation.get -> string!
+Darp.Ble.Hci.Exceptions.HciCommandFailedException
+Darp.Ble.Hci.Exceptions.HciCommandFailedException.Status.get -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Exceptions.HciEventFailedException
 Darp.Ble.Hci.Exceptions.HciEventFailedException.HciEventFailedException(Darp.Ble.Hci.Package.HciEventPacket<Darp.Ble.Hci.Payload.Event.HciCommandStatusEvent>! packet) -> void
 Darp.Ble.Hci.Exceptions.HciException

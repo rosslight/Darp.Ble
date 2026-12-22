@@ -72,6 +72,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary>Resets the controller and applies the required host configuration.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the host is ready for use.</returns>
+    /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
     public async Task ResetAsync(CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
@@ -80,24 +81,24 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         try
         {
             // Reset the controller
-            await this.QueryCommandCompletionAsync<HciResetCommand, HciResetResult>(token).ConfigureAwait(false);
+            await QueryAcceptedCommandAsync<HciResetCommand, HciResetResult>(default, token).ConfigureAwait(false);
             _isResetDoneAtLeastOnce = true;
 
             // Read information about the controller
-            await this.QueryCommandCompletionAsync<
-                HciReadLocalSupportedCommandsCommand,
-                HciReadLocalSupportedCommandsResult
-            >(token)
+            await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
+                    default,
+                    token
+                )
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            await RunOptionalCommandAsync<
                 HciLeReadLocalSupportedFeaturesCommand,
                 HciLeReadLocalSupportedFeaturesResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
-            HciReadLocalVersionInformationResult version = await this.QueryCommandCompletionAsync<
+            HciReadLocalVersionInformationResult version = await QueryAcceptedCommandAsync<
                 HciReadLocalVersionInformationCommand,
                 HciReadLocalVersionInformationResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
             if (version.HciVersion < CoreVersion.BluetoothCoreSpecification42)
             {
@@ -106,33 +107,34 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 );
             }
 
-            await this.QueryCommandCompletionAsync<
-                HciReadLocalSupportedFeaturesCommand,
-                HciReadLocalSupportedFeaturesResult
-            >(token)
+            await RunOptionalCommandAsync<HciReadLocalSupportedFeaturesCommand, HciReadLocalSupportedFeaturesResult>(
+                    default,
+                    token
+                )
                 .ConfigureAwait(false);
 
-            await this.QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
+            await QueryAcceptedCommandAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
                     new HciSetEventMaskCommand((EventMask)0x3dbff807bffb9fff),
                     token
                 )
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
+            await QueryAcceptedCommandAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
                     new HciLeSetEventMaskCommand((LeEventMask)0x00000007fff7ffff),
                     token
                 )
                 .ConfigureAwait(false);
-            var data = await this.QueryCommandCompletionAsync<
-                HciLeReadBufferSizeCommandV1,
-                HciLeReadBufferSizeResultV1
-            >(token)
+            var data = await QueryAcceptedCommandAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+                    default,
+                    token
+                )
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            // Not every controller has the LE data packet length extension; links work without it, only slower
+            await RunOptionalCommandAsync<
                 HciLeReadSuggestedDefaultDataLengthCommand,
                 HciLeReadSuggestedDefaultDataLengthResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            await RunOptionalCommandAsync<
                 HciLeWriteSuggestedDefaultDataLengthCommand,
                 HciLeWriteSuggestedDefaultDataLengthResult
             >(
@@ -159,6 +161,40 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         finally
         {
             activity?.Dispose();
+        }
+    }
+
+    /// <summary> Runs a command and fails unless the controller accepted it </summary>
+    /// <exception cref="HciCommandFailedException"> The controller rejected the command </exception>
+    internal async Task<TResponse> QueryAcceptedCommandAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
+    >(TCommand command, CancellationToken cancellationToken)
+        where TCommand : IHciCommand
+        where TResponse : unmanaged, ICommandStatusResult, IBinaryReadable<TResponse>
+    {
+        TResponse response = await this.QueryCommandCompletionAsync<TCommand, TResponse>(command, cancellationToken)
+            .ConfigureAwait(false);
+        if (response.Status is not HciCommandStatus.Success)
+            throw new HciCommandFailedException(TCommand.OpCode, response.Status);
+        return response;
+    }
+
+    /// <summary> Runs a setup command nothing depends on, so the controller may reject it; its answer is in the log and the traces </summary>
+    private async Task RunOptionalCommandAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
+    >(TCommand command, CancellationToken cancellationToken)
+        where TCommand : IHciCommand
+        where TResponse : unmanaged, ICommandStatusResult, IBinaryReadable<TResponse>
+    {
+        try
+        {
+            await QueryAcceptedCommandAsync<TCommand, TResponse>(command, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HciCommandFailedException)
+        {
+            // The controller lacks the command, and the setup goes on without it
         }
     }
 
@@ -209,7 +245,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         try
         {
             if (!TResponse.TryReadLittleEndian(response.ReturnParameters.Span, out TResponse? parameters))
+            {
+                // A rejection may carry the status alone
+                if (response.ReturnParameters.Span is [not (byte)HciCommandStatus.Success and var status])
+                    throw new HciCommandFailedException(TCommand.OpCode, (HciCommandStatus)status);
                 throw new HciException("Command failed because response could not be read");
+            }
 
             activity?.SetDeconstructedTags("Response.Parameters", parameters, orderEntries: true, writeRawBytes: false);
             if (parameters.Status is not HciCommandStatus.Success)

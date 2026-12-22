@@ -148,7 +148,7 @@ internal sealed partial class HciPacketInFlightHandler<
         }
         if (message.Status is HciCommandStatus.Success)
             return;
-        _completionSource.TrySetException(new HciException($"Command failed with status {message.Status}"));
+        _completionSource.TrySetException(new HciCommandFailedException(TCommand.OpCode, message.Status));
     }
 
     public void Dispose()

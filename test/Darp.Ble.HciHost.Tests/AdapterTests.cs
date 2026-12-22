@@ -1,5 +1,6 @@
 using Darp.Ble.Data;
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
@@ -74,6 +75,65 @@ public sealed class AdapterTests
 
         adapter.RandomAddress.ShouldBe(address);
         await Verifier.Verify(controller.Messages);
+    }
+
+    [Fact]
+    public async Task ARandomAddressTheControllerRefuses_FailsTheChange_AndKeepsTheAddressInUse()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        // Command Disallowed, e.g. while the controller scans
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "0105200C");
+
+        BleException exception = await Should.ThrowAsync<BleException>(() =>
+            adapter.SetRandomAddressAsync(BleAddress.CreateRandomAddress((UInt48)0xC1C2C3C4C5C6), Token)
+        );
+
+        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+        adapter.RandomAddress.ShouldBe(HciAdapter.Address);
+    }
+
+    [Theory]
+    [InlineData(HciOpCode.HCI_Reset, "01030C0C")]
+    [InlineData(HciOpCode.HCI_Set_Event_Mask, "01010C0C")]
+    [InlineData(HciOpCode.HCI_LE_Set_Event_Mask, "0101200C")]
+    [InlineData(HciOpCode.HCI_LE_Read_Buffer_Size_V1, "0102200CFB0003")]
+    // The status alone, without the sizes
+    [InlineData(HciOpCode.HCI_LE_Read_Buffer_Size_V1, "0102200C")]
+    [InlineData(HciOpCode.HCI_Read_Local_Version_Information, "0101100C")]
+    [InlineData(HciOpCode.HCI_LE_Set_Random_Address, "0105200C")]
+    [InlineData(HciOpCode.HCI_LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH, "013A200C0000")]
+    public async Task ASetupCommandTheControllerRejects_FailsOpening(HciOpCode opCode, string rejection)
+    {
+        await using var controller = new FakeController();
+        controller.AnswerCommandComplete(opCode, rejection);
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => HciAdapter.OpenAsync(controller));
+
+        exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
+        exception.IsTransient.ShouldBeFalse();
+        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+    }
+
+    [Theory]
+    [InlineData(HciOpCode.HCI_Read_Local_Supported_Commands, "01021001")]
+    [InlineData(HciOpCode.HCI_Read_Local_Supported_Features, "01031001")]
+    [InlineData(HciOpCode.HCI_LE_Read_Local_Supported_Features, "01032001")]
+    // Only a controller with the LE data packet length extension has these
+    [InlineData(HciOpCode.HCI_LE_Read_Suggested_Default_Data_Length, "01232001")]
+    [InlineData(HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length, "01242001")]
+    public async Task ASetupCommandNothingDependsOn_MayBeUnknownToTheController(HciOpCode opCode, string rejection)
+    {
+        await using var controller = new FakeController();
+        // Controllers answer an unknown command with either event
+        controller.AnswerCommandComplete(opCode, rejection);
+        await using (await HciAdapter.OpenAsync(controller)) { }
+        await using var other = new FakeController();
+        other.Answer(opCode, _ => [FakeController.CommandStatus(opCode, HciCommandStatus.UnknownHciCommand)]);
+
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(other);
+
+        adapter.RandomAddress.ShouldBe(HciAdapter.Address);
     }
 
     [Fact]

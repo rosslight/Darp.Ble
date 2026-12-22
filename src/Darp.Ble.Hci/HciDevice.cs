@@ -103,6 +103,7 @@ public sealed class HciDevice : IAsyncDisposable
     /// <summary>Initializes the host and prepares the controller for use.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the device has been initialized.</returns>
+    /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
     public async Task InitializeAsync(CancellationToken token)
     {
         if (_isInitializing)
@@ -165,6 +166,7 @@ public sealed class HciDevice : IAsyncDisposable
     /// <param name="randomAddress">The new random address to configure.</param>
     /// <param name="cancellationToken">Cancels the command while waiting for the controller response.</param>
     /// <returns>A task that completes when the address has been applied.</returns>
+    /// <exception cref="HciCommandFailedException">The controller rejected the address, e.g. while it scans or connects; <see cref="Address"/> is unchanged.</exception>
     public async Task SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
@@ -173,9 +175,9 @@ public sealed class HciDevice : IAsyncDisposable
             Address = randomAddress;
             return;
         }
-        await Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
+        await Host.QueryAcceptedCommandAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
                 new HciLeSetRandomAddressCommand(randomAddress),
-                cancellationToken: cancellationToken
+                cancellationToken
             )
             .ConfigureAwait(false);
         Address = randomAddress;

@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Result;
@@ -25,6 +26,9 @@ internal static class HciCommands
         return result;
     }
 
-    public static BleException Failed(HciCommandStatus status, string action) =>
-        new($"The controller could not {action}: {status}", false, (int)status, null);
+    public static BleException Failed(
+        HciCommandStatus status,
+        string action,
+        HciCommandFailedException? innerException = null
+    ) => new($"The controller could not {action}: {status}", false, (int)status, innerException);
 }

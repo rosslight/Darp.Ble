@@ -95,6 +95,7 @@ public sealed class BleAdapter : IAsyncDisposable
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the address applies </returns>
     /// <exception cref="NotSupportedException"> The adapter cannot set random addresses; see <see cref="Capabilities"/> </exception>
+    /// <exception cref="BleException"> The controller refused the address, e.g. while it scans or connects </exception>
     public async Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(address);
