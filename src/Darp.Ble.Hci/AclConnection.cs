@@ -134,4 +134,11 @@ internal sealed partial class AclConnectionSubscription(AclConnection connection
     {
         _connection.GattServer.OnAttExchangeMtuReq(_connection, req);
     }
+
+    [MessageSink]
+    private void OnL2CapPdu(L2CapPdu pdu)
+    {
+        if (pdu.ChannelId is L2CapSignaling.ChannelId)
+            L2CapSignaling.OnFrame(_connection, pdu.Pdu);
+    }
 }
