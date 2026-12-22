@@ -81,7 +81,7 @@
     Direction: HostToController,
     Type: HciCommand,
     OpCode: HCI_LE_Set_Event_Mask,
-    PduBytes: 01012008FFFFF7FF07000000
+    PduBytes: 01012008DFFFF7FF07000000
   },
   {
     Direction: ControllerToHost,

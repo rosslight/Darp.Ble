@@ -20,6 +20,26 @@ public sealed class PeerRequestTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task ParameterRequestsAtTheController_AreMasked_SoTheControllerAnswersThem()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(
+            controller,
+            0,
+            HciSettings.Default,
+            new FakeTimeProvider(),
+            loggerFactory: null
+        );
+
+        await device.Host.ResetAsync(Token);
+
+        // Opcode (2), length (1), mask (8)
+        HciMessage command = await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Event_Mask);
+        ulong mask = BinaryPrimitives.ReadUInt64LittleEndian(command.PduBytes.AsSpan(3));
+        (mask & 0b10_0000).ShouldBe(0UL);
+    }
+
+    [Fact]
     public async Task APeripheralAskingOnTheSignallingChannelForOtherParameters_IsRejected()
     {
         await using var controller = new FakeController();

@@ -117,8 +117,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
+            // Without LE Remote Connection Parameter Request (bit 5): this host does not answer it, and while it is
+            // masked the controller answers the peer's request itself (Core Vol 6 Part B 5.1.7)
             await this.QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
-                    new HciLeSetEventMaskCommand((LeEventMask)0x00000007fff7ffff),
+                    new HciLeSetEventMaskCommand((LeEventMask)0x00000007fff7ffdf),
                     token
                 )
                 .ConfigureAwait(false);
