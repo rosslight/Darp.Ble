@@ -77,7 +77,7 @@ IReadOnlyList<BleAdapterInfo> adapters = await bleManager.EnumerateAdaptersAsync
 await using BleAdapter adapter = await adapters[0].OpenAsync();
 ```
 
-`builder.AddSerialHciHost()` adds an adapter for every HCI controller on a USB serial port whose USB ids are in `DeviceNameMapping`; by default those of an nRF52840 dongle running Zephyr's `hci_uart` sample. A dongle with other USB ids, e.g. with the firmware it is shipped with, is not found; a port that matches still needs HCI firmware to open. `builder.AddSerialHciHost("COM3")` adds the one on that port.
+`builder.AddSerialHciHost()` adds an adapter for every HCI controller on a USB serial port whose USB ids are in `DeviceNameMapping`; by default those of an nRF52840 dongle with the [ZephyrH4HciTransport](https://github.com/rosslight/ZephyrH4HciTransport/releases/latest) firmware. A dongle with other USB ids, e.g. with the firmware it is shipped with, is not found; a port that matches still needs HCI firmware to open. `builder.AddSerialHciHost("COM3")` adds the one on that port.
 [docs/hcihost.md](https://github.com/rosslight/Darp.Ble/blob/main/docs/hcihost.md) says which firmware to flash, how to add other controllers and what Linux needs, e.g. access to the port through the `dialout` group.
 `builder.AddWinRT()` adds Windows' Bluetooth adapter and `builder.AddAndroid()` Android's; see [Backends](#backends) for what each one supports.
 With dependency injection, `services.AddBleManager(builder => builder.AddMock())` registers the same manager and uses the container's `ILoggerFactory` and `TimeProvider`.
@@ -263,7 +263,7 @@ With SerilogTracing, `Instrument.With<DarpBleActivityInstrumentor>()` from `Darp
 
 The roles behave the same on every backend; where a platform decides something itself, the backend says so in its docs.
 
-- **HciHost** drives an HCI controller over a serial port, e.g. an nRF52840 dongle with Zephyr's `hci_uart` sample ([setup](https://github.com/rosslight/Darp.Ble/blob/main/docs/hcihost.md)), and supports all four roles.
+- **HciHost** drives an HCI controller over a serial port, e.g. an nRF52840 dongle with the [ZephyrH4HciTransport](https://github.com/rosslight/ZephyrH4HciTransport/releases/latest) firmware ([setup](https://github.com/rosslight/Darp.Ble/blob/main/docs/hcihost.md)), and supports all four roles.
 - **WinRT** needs Windows 10 2004 or later, and an app that targets `net10.0-windows10.0.19041.0`; on other platforms it offers no adapter.
   Windows chooses the advertising addresses and intervals, sends no scan response data of the app's own, and keeps advertising when a central connects.
   It serves a hosted service only while it advertises it, so added services are live while a connectable advertising set runs, and such a set takes no data of the app's own.
