@@ -255,7 +255,9 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
                     if (await ResolveAsync(client.Session).ConfigureAwait(false) is not { } link)
                         continue;
                     // What Windows applies to notifications, in case the session still reports less
-                    link.GrowMtu(client.MaxNotificationSize + NotificationHeaderLength);
+                    int mtu = client.MaxNotificationSize + NotificationHeaderLength;
+                    lock (_announcing)
+                        link.GrowMtu(mtu);
                     links.Add(link);
                 }
                 (IReadOnlyList<WinRTCentralLink> added, IReadOnlyList<WinRTCentralLink> removed) =

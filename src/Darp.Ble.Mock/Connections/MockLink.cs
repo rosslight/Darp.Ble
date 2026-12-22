@@ -28,9 +28,6 @@ internal sealed class MockLink
     private Action? _failOutstanding;
     private bool _down;
 
-    // The MTU of the link: the default until the central's exchange
-    private int _mtu = 23;
-
     public MockLink(
         MockCentralDriver central,
         IConnectionSink centralSink,
@@ -109,22 +106,8 @@ internal sealed class MockLink
         return descriptor;
     }
 
-    /// <summary> The MTU of the link </summary>
-    public int Mtu
-    {
-        get
-        {
-            lock (_lock)
-                return _mtu;
-        }
-    }
-
-    /// <summary> The central agreed on the MTU of the link </summary>
-    public void AgreeOnMtu(int mtu)
-    {
-        lock (_lock)
-            _mtu = mtu;
-    }
+    /// <summary> The MTU of the link: the default until the central's exchange </summary>
+    public int Mtu { get; set; } = 23;
 
     /// <summary> The central reads; the peripheral's handler answers </summary>
     public Task<byte[]> ReadAsync(GattAttributeDefinition characteristic) =>
