@@ -16,7 +16,7 @@ public interface IConnectionSink
     /// <param name="value"> The value; only valid during the call, the core copies it </param>
     void OnNotification(IRemoteCharacteristicDriver characteristic, ReadOnlySpan<byte> value);
 
-    /// <summary> The MTU grew after the exchange, e.g. Windows exchanges it itself once the link is up </summary>
+    /// <summary> The MTU grew outside the exchange the core asked for, e.g. the peer asked for it, or Windows exchanged it itself once the link was up </summary>
     /// <param name="mtu"> The new MTU; a smaller one than the connection has is ignored </param>
     void OnMtuChanged(int mtu);
 }

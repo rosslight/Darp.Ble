@@ -29,7 +29,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     private readonly object _peer;
     private readonly DiagnosticsSettings _diagnostics;
 
-    // Set once by the MTU exchange, before the connection is handed out
+    // Set by the MTU exchange before the connection is handed out; grows when the backend reports a larger MTU
     private int _maxWritePayloadLength;
 
     // Guards the fields below: the driver's thread delivers notifications and ends the connection while the app uses it
@@ -115,7 +115,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             ?? throw new GattException(GattErrorKind.NotFound, $"The peripheral has no service {uuid}");
     }
 
-    /// <summary> The longest value a write can carry, from the MTU agreed when connecting; it may grow later, e.g. on Windows </summary>
+    /// <summary> The longest value a write can carry, from the MTU agreed when connecting; it may grow later, e.g. when the peripheral asks for a larger one </summary>
     /// <remarks>
     /// At most 512 bytes, the longest value of an attribute. Longer writes are rejected on every backend; a notification
     /// carries no more than this either
@@ -266,7 +266,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         GrowMtu(mtu);
     }
 
-    /// <summary> The backend reports a larger MTU than the exchange returned </summary>
+    /// <summary> The backend reports an MTU agreed outside the exchange of the core </summary>
     internal void OnMtuChanged(int mtu) => GrowMtu(mtu);
 
     /// <summary> Keeps the larger MTU: an MTU never shrinks, and the exchange and a change may arrive in either order </summary>

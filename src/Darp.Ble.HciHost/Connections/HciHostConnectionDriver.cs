@@ -54,7 +54,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 
     public async Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request)
     {
-        // The exchange is optional: a peer that does not support it keeps the default MTU
+        // The exchange is optional: without it the link keeps its MTU, the default one unless the peer exchanged it itself
         AttExchangeMtuRsp? response = await Client
             .QueryUnlessAsync<AttExchangeMtuReq, AttExchangeMtuRsp>(
                 new AttExchangeMtuReq { ClientRxMtu = (ushort)clientMtu },
@@ -62,11 +62,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
                 request
             )
             .ConfigureAwait(false);
-        if (response is not { } agreed)
-            return MinimumMtu;
-        var mtu = (ushort)Math.Max(MinimumMtu, Math.Min(clientMtu, agreed.ServerRxMtu));
-        _connection.AttMtu = mtu;
-        return mtu;
+        if (response is { } agreed)
+            _connection.AttMtu = (ushort)Math.Max(MinimumMtu, Math.Min(clientMtu, agreed.ServerRxMtu));
+        return _connection.AttMtu;
     }
 
     /// <summary> Reads the primary service declarations page by page </summary>
@@ -204,6 +202,10 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         if (characteristic is not null)
             _sink.OnNotification(characteristic, notification.Value.Span);
     }
+
+    /// <summary> The peer exchanged the MTU, which counts for both directions. The connection subscribed first, so it has answered already </summary>
+    [MessageSink]
+    private void OnExchangeMtuRequest(AttExchangeMtuReq request) => _sink.OnMtuChanged(_connection.AttMtu);
 
     [MessageSink]
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
