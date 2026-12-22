@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
@@ -144,13 +145,38 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
     /// <summary> Cancels the attempt at the controller; a link that came up meanwhile is taken down again </summary>
     private async Task CancelAsync(ConnectAttempt attempt)
     {
-        // Command Disallowed: the attempt ended meanwhile, and its event is on the way
-        await _device
-            .Host.QueryCommandCompletionAsync<HciLeCreateConnectionCancelCommand, HciLeCreateConnectionCancelResult>(
-                default,
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            await _device
+                .Host.QueryCommandCompletionAsync<
+                    HciLeCreateConnectionCancelCommand,
+                    HciLeCreateConnectionCancelResult
+                >(default, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (HciCommandFailedException e) when (e.Status is HciCommandStatus.CommandDisallowed)
+        {
+            // The attempt ended meanwhile, and its event is on the way
+        }
+        catch (HciCommandFailedException e)
+        {
+            throw new BleConnectException(
+                BleConnectErrorKind.Rejected,
+                $"The controller could not cancel connecting: {e.Status}",
+                (int)e.Status,
+                e
+            );
+        }
+        finally
+        {
+            // Also after a refusal: the controller may go on connecting
+            await TakeDownRacedLinkAsync(attempt).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary> Waits for the end of a cancelled attempt and takes its link down if it came up </summary>
+    private async Task TakeDownRacedLinkAsync(ConnectAttempt attempt)
+    {
         HciHostConnectionDriver? raced;
         try
         {

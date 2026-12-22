@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
@@ -19,7 +20,8 @@ public static class HciHostExtensions
     /// <param name="cancellationToken">Cancels the command while waiting for the response.</param>
     /// <typeparam name="TCommand">The HCI command type to send.</typeparam>
     /// <typeparam name="TResponse">The decoded command-complete response type.</typeparam>
-    /// <returns>The decoded command-complete response.</returns>
+    /// <returns>The decoded command-complete response of a command the controller accepted.</returns>
+    /// <exception cref="HciCommandFailedException">The controller refused the command, whichever event told it.</exception>
     public static Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -39,7 +41,8 @@ public static class HciHostExtensions
     /// <param name="cancellationToken">Cancels the command while waiting for the response.</param>
     /// <typeparam name="TCommand">The HCI command type to send.</typeparam>
     /// <typeparam name="TParameters">The decoded command-complete response type.</typeparam>
-    /// <returns>The decoded command-complete response.</returns>
+    /// <returns>The decoded command-complete response of a command the controller accepted.</returns>
+    /// <exception cref="HciCommandFailedException">The controller refused the command, whichever event told it.</exception>
     public static Task<TParameters> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TParameters

@@ -118,11 +118,13 @@ public sealed class AdapterTests
     [Theory]
     [InlineData(HciOpCode.HCI_Read_Local_Supported_Commands, "01021001")]
     [InlineData(HciOpCode.HCI_Read_Local_Supported_Features, "01031001")]
+    // Another reason than an unknown command
+    [InlineData(HciOpCode.HCI_Read_Local_Supported_Features, "0103100C")]
     [InlineData(HciOpCode.HCI_LE_Read_Local_Supported_Features, "01032001")]
     // Only a controller with the LE data packet length extension has these
     [InlineData(HciOpCode.HCI_LE_Read_Suggested_Default_Data_Length, "01232001")]
     [InlineData(HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length, "01242001")]
-    public async Task ASetupCommandNothingDependsOn_MayBeUnknownToTheController(HciOpCode opCode, string rejection)
+    public async Task ASetupCommandNothingDependsOn_MayBeRefused(HciOpCode opCode, string rejection)
     {
         await using var controller = new FakeController();
         // Controllers answer an unknown command with either event

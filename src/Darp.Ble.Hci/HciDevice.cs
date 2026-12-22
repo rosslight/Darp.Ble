@@ -175,9 +175,9 @@ public sealed class HciDevice : IAsyncDisposable
             Address = randomAddress;
             return;
         }
-        await Host.QueryAcceptedCommandAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
+        await Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
                 new HciLeSetRandomAddressCommand(randomAddress),
-                cancellationToken
+                cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
         Address = randomAddress;

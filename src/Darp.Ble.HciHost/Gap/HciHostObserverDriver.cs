@@ -3,6 +3,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.Result;
@@ -18,6 +19,9 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     private readonly Lock _lock = new();
     private IScanSink? _sink;
     private bool _transportFailed;
+
+    // Whether the controller was told to scan and did not refuse. The core starts and stops one at a time
+    private bool _mayScan;
 
     // The type each address was last heard with, so an address known only by its value can be connected.
     // Bounded: a long scan among devices with changing private addresses hears ever new ones
@@ -58,6 +62,7 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            _mayScan = true;
             await _device
                 .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
                     Enable(enabled: true),
@@ -66,10 +71,13 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                 )
                 .ConfigureAwait(false);
         }
-        catch
+        catch (Exception e)
         {
             lock (_lock)
                 _sink = null;
+            // A refusal; after a timeout the controller may scan
+            if (e is BleException)
+                _mayScan = false;
             throw;
         }
     }
@@ -83,15 +91,23 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
             transportFailed = _transportFailed;
         }
         // Without a transport the controller does not scan either
-        if (transportFailed)
+        if (transportFailed || !_mayScan)
             return;
-        // The controller answers Command Disallowed when it did not scan anymore, which is fine
-        await _device
-            .Host.QueryCommandCompletionAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
-                Enable(enabled: false),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            await _device
+                .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
+                    Enable(enabled: false),
+                    "stop scanning",
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
+        {
+            // The controller did not scan anymore, which is fine
+        }
+        _mayScan = false;
     }
 
     /// <summary> The type the address was last heard with, if it was heard </summary>

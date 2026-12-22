@@ -10,7 +10,7 @@ namespace Darp.Ble.HciHost;
 
 internal static class HciCommands
 {
-    /// <summary> Runs a command and fails with a <see cref="BleException"/> carrying the controller's status unless it succeeded </summary>
+    /// <summary> Runs a command; when the controller refuses it, fails with a <see cref="BleException"/> carrying the status </summary>
     public static async Task<TResult> RunAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
@@ -18,12 +18,16 @@ internal static class HciCommands
         where TCommand : IHciCommand
         where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult>
     {
-        TResult result = await device
-            .Host.QueryCommandCompletionAsync<TCommand, TResult>(command, cancellationToken)
-            .ConfigureAwait(false);
-        if (result.Status is not HciCommandStatus.Success)
-            throw Failed(result.Status, action);
-        return result;
+        try
+        {
+            return await device
+                .Host.QueryCommandCompletionAsync<TCommand, TResult>(command, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (HciCommandFailedException e)
+        {
+            throw Failed(e.Status, action, e);
+        }
     }
 
     public static BleException Failed(
