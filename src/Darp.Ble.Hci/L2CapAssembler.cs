@@ -13,6 +13,9 @@ namespace Darp.Ble.Hci;
 /// <param name="logger">An optional logger.</param>
 public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2CapAssembler>? logger) : IMessageSource
 {
+    // The length and the channel of the L2CAP basic header
+    private const int HeaderLength = 4;
+
     private readonly MessageSinks _sinks = new();
 
     /// <inheritdoc />
@@ -23,66 +26,68 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
 
     private readonly ushort _connectionHandle = connectionHandle;
     private readonly ILogger<L2CapAssembler>? _logger = logger;
-    private readonly List<byte> _dataBytes = [];
-    private ushort _targetLength;
+
+    // The frame being assembled, empty between frames; never longer than the length its header announces
+    private readonly List<byte> _frame = [];
+    private int _frameLength;
 
     /// <summary> Adds an incoming ACL packet; a complete PDU goes to the subscribers </summary>
     /// <param name="packet"> The ACL packet </param>
+    /// <remarks> A malformed frame is dropped with everything that continues it; the next start fragment begins a new one </remarks>
     public void OnAclPacket(HciAclPacket packet)
     {
         if (packet.ConnectionHandle != _connectionHandle)
             return;
-        if (packet.PacketBoundaryFlag is PacketBoundaryFlag.FirstAutoFlushable)
+        ReadOnlySpan<byte> fragment = packet.DataBytes.Span;
+        switch (packet.PacketBoundaryFlag)
         {
-            if (_dataBytes.Count > 0)
-            {
-                _logger?.LogWarning(
-                    "Got packet {@Packet} but collector still has an open entry: {@Collector}",
-                    packet,
-                    _dataBytes
-                );
+            case PacketBoundaryFlag.FirstAutoFlushable:
+                if (_frame.Count > 0)
+                {
+                    LogDropped("its rest never arrived", packet);
+                    _frame.Clear();
+                }
+                if (fragment.Length < HeaderLength)
+                {
+                    LogDropped("its first fragment is too short for the header", packet);
+                    return;
+                }
+                _frameLength = HeaderLength + BinaryPrimitives.ReadUInt16LittleEndian(fragment);
+                break;
+            case PacketBoundaryFlag.ContinuingFragment when _frame.Count > 0:
+                break;
+            case PacketBoundaryFlag.ContinuingFragment:
+                LogDropped("it continues no frame", packet);
                 return;
-            }
-            if (packet.DataBytes.Length < 4)
-            {
-                _logger?.LogWarning("Got packet {@Packet} but data bytes are too short for header", packet);
+            default:
+                _logger?.LogWarning("Got unsupported packet boundary flag for packet {@Packet}", packet);
                 return;
-            }
-            _targetLength = BinaryPrimitives.ReadUInt16LittleEndian(packet.DataBytes.Span);
-            _dataBytes.AddRange(packet.DataBytes.Span);
-        }
-        else if (packet.PacketBoundaryFlag is PacketBoundaryFlag.ContinuingFragment)
-        {
-            if (_targetLength == 0 || _dataBytes.Count == 0)
-            {
-                _logger?.LogWarning(
-                    "Got packet {@Packet} but collector is invalid: {@Collector} / {TargetLength}",
-                    packet,
-                    _dataBytes,
-                    _targetLength
-                );
-                return;
-            }
-            _dataBytes.AddRange(packet.DataBytes.Span);
-        }
-        else
-        {
-            _logger?.LogWarning("Got unsupported packet boundary flag for packet {@Packet}", packet);
-            return;
         }
 
-        if (_dataBytes.Count > _targetLength + 4)
+        if (_frame.Count + fragment.Length > _frameLength)
         {
-            _logger?.LogWarning("Got too many bytes in {@List} after packet {@Packet}", _dataBytes, packet);
+            LogDropped("it is longer than its header announces", packet);
+            _frame.Clear();
             return;
         }
-        if (_dataBytes.Count != _targetLength + 4)
+        _frame.AddRange(fragment);
+        if (_frame.Count < _frameLength)
             return;
-        Span<byte> assembledPdu = _dataBytes.ToArray().AsSpan();
-        ushort channelId = BinaryPrimitives.ReadUInt16LittleEndian(assembledPdu[2..4]);
-        PublishL2CapPdu(new L2CapPdu(channelId, assembledPdu[4..]));
-        _dataBytes.Clear();
+        ReadOnlySpan<byte> frame = _frame.ToArray();
+        // Before the subscribers run, so one that throws does not leave the frame behind
+        _frame.Clear();
+        ushort channelId = BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]);
+        PublishL2CapPdu(new L2CapPdu(channelId, frame[HeaderLength..]));
     }
+
+    private void LogDropped(string reason, HciAclPacket packet) =>
+        _logger?.LogWarning(
+            "Connection [0x{ConnectionHandle:X3}]: Dropped an L2CAP frame because {Reason}: {Assembled} bytes before packet {@Packet}",
+            _connectionHandle,
+            reason,
+            _frame.Count,
+            packet
+        );
 
     private void PublishL2CapPdu(L2CapPdu l2Cap)
     {
