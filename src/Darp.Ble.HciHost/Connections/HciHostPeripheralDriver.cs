@@ -67,7 +67,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         var link = (HciHostCentralLink)central;
         if (link.Down.IsCompleted)
             return;
-        await HciDisconnects.RequestAsync(_device, link.Connection.ConnectionHandle).ConfigureAwait(false);
+        await HciDisconnects.RequestAsync(link.Connection).ConfigureAwait(false);
         // The core learns the end from Disconnection Complete, through OnCentralDisconnected
         await link
             .Down.WaitAsync(HciDisconnects.CompletionTimeout(link.Connection), _device.TimeProvider, cancellationToken)
@@ -166,7 +166,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     {
         try
         {
-            await HciDisconnects.RequestAsync(_device, link.Connection.ConnectionHandle).ConfigureAwait(false);
+            await HciDisconnects.RequestAsync(link.Connection).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is BleException or Hci.Exceptions.HciException)
         {

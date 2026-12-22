@@ -325,7 +325,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 
     private async Task DisconnectAsync()
     {
-        await HciDisconnects.RequestAsync(_device, _connection.ConnectionHandle).ConfigureAwait(false);
+        await HciDisconnects.RequestAsync(_connection).ConfigureAwait(false);
         await _down
             .Task.WaitAsync(HciDisconnects.CompletionTimeout(_connection), _device.TimeProvider, CancellationToken.None)
             .ConfigureAwait(false);

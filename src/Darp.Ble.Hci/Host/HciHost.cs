@@ -247,6 +247,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             while (true)
             {
+                // Also when there is room: a command cancelled before it goes is not sent
+                cancellationToken.ThrowIfCancellationRequested();
                 Task room;
                 lock (_roomLock)
                 {

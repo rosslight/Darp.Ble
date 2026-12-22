@@ -26,19 +26,31 @@ internal static class HciDisconnects
     public static TimeSpan CompletionTimeout(AclConnection connection) =>
         connection.SupervisionTimeout + connection.Device.Settings.CommandTimeout;
 
-    /// <summary> Asks the controller to take a link down; its Disconnection Complete follows within <see cref="CompletionTimeout"/> </summary>
-    public static async Task RequestAsync(HciDevice device, ushort connectionHandle)
+    /// <summary>
+    /// Asks the controller to take a link down; its Disconnection Complete follows within <see cref="CompletionTimeout"/>.
+    /// Does nothing once the link is down: the controller may have given its handle to another link
+    /// </summary>
+    public static async Task RequestAsync(AclConnection connection)
     {
-        HciCommandStatus status = await device
-            .Host.QueryCommandStatusAsync(
-                new HciDisconnectCommand
-                {
-                    ConnectionHandle = connectionHandle,
-                    Reason = HciCommandStatus.RemoteUserTerminatedConnection,
-                },
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
+        HciCommandStatus status;
+        try
+        {
+            status = await connection
+                .Device.Host.QueryCommandStatusAsync(
+                    new HciDisconnectCommand
+                    {
+                        ConnectionHandle = connection.ConnectionHandle,
+                        Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+                    },
+                    // Withdraws the command while it waits behind others
+                    connection.DisconnectToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (connection.DisconnectToken.IsCancellationRequested)
+        {
+            return;
+        }
         // Unknown Connection Identifier: the link went down meanwhile, and its event is on the way
         if (status is not (HciCommandStatus.Success or HciCommandStatus.UnknownConnectionIdentifier))
             throw HciCommands.Failed(status, "disconnect");
