@@ -140,7 +140,7 @@ public sealed class ConnectedCentral
             throw DisconnectedError(innerException: null);
         try
         {
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength, nameof(value));
             CancellationToken lifetime = _lifetime.Token;
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)

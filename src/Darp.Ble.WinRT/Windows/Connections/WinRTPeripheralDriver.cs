@@ -42,7 +42,9 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     private readonly SemaphoreSlim _adding = new(1, 1);
 
     // Subscription lists are applied one at a time, so an older list cannot win over a newer one
+#pragma warning disable CA2213 // Windows may still run a handler that uses it, and it holds nothing to release
     private readonly SemaphoreSlim _subscribing = new(1, 1);
+#pragma warning restore CA2213
     private readonly List<WinRTHostedService> _services = [];
     private readonly CentralSessions<GattSession, WinRTCentralLink> _sessions = new();
     private readonly SubscriptionSnapshots<GattCharacteristicDefinition, WinRTCentralLink> _subscriptions = new();
@@ -174,7 +176,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         if (client is null)
             return;
         // The core checked the link's MTU; Windows would cut a value longer than this client takes without a word
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, client.MaxNotificationSize);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, client.MaxNotificationSize, nameof(value));
         GattClientNotificationResult result = await native
             .NotifyValueAsync(value.ToArray().AsBuffer(), client)
             .AsTask()
@@ -329,6 +331,5 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         foreach (WinRTHostedService service in services)
             service.Dispose();
         _adding.Dispose();
-        _subscribing.Dispose();
     }
 }
