@@ -51,6 +51,10 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     private readonly List<WinRTHostedService> _services = [];
     private readonly CentralSessions<GattSession, WinRTCentralLink> _sessions = new();
     private readonly SubscriptionSnapshots<GattCharacteristicDefinition, WinRTCentralLink> _subscriptions = new();
+
+    // The sessions of each characteristic's current list, kept because Windows lists them again with every change: a
+    // central that this app ended must not come back when another one subscribes, and only the same object tells
+    private readonly Dictionary<GattCharacteristicDefinition, List<GattSession>> _subscribedSessions = [];
     private readonly Dictionary<string, BleAddress> _addresses = new(StringComparer.Ordinal);
     private IGattServerSink? _sink;
     private int _connectableSets;
@@ -239,16 +243,18 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         int mtu = session.MaxPduSize;
         lock (_announcing)
         {
-            (WinRTCentralLink? link, bool isNewCentral, bool isNewSession) = _sessions.Resolve(deviceId, session, () =>
+            // Its link went down before this was handled
+            if (session.SessionStatus is GattSessionStatus.Closed)
+                return null;
+            (WinRTCentralLink? link, bool isNew) = _sessions.Resolve(deviceId, session, () =>
                 new WinRTCentralLink(deviceId, address)
             );
             if (link is null)
                 return null;
             link.GrowMtu(mtu);
-            if (isNewCentral)
-                Sink.OnCentralConnected(link);
-            if (isNewSession)
+            if (isNew)
             {
+                Sink.OnCentralConnected(link);
                 session.SessionStatusChanged += OnSessionStatusChanged;
                 session.MaxPduSizeChanged += OnMaxPduSizeChanged;
                 // Its MTU may have grown, or it may have closed, before the handlers were attached
@@ -270,9 +276,12 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     )
     {
         List<WinRTCentralLink> links = [];
+        List<GattSession> sessions = [];
         foreach (GattSubscribedClient client in native.SubscribedClients)
         {
-            if (await ResolveAsync(client.Session).ConfigureAwait(false) is not { } link)
+            GattSession session = client.Session;
+            sessions.Add(session);
+            if (await ResolveAsync(session).ConfigureAwait(false) is not { } link)
                 continue;
             // What Windows applies to notifications, in case the session still reports less
             int mtu = client.MaxNotificationSize + NotificationHeaderLength;
@@ -280,6 +289,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
                 link.GrowMtu(mtu);
             links.Add(link);
         }
+        _subscribedSessions[characteristic] = sessions;
         (IReadOnlyList<WinRTCentralLink> added, IReadOnlyList<WinRTCentralLink> removed) = _subscriptions.Update(
             characteristic,
             links
@@ -302,7 +312,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
             Close(sender);
     }
 
-    /// <summary> A session closed; ends its central when it was the last </summary>
+    /// <summary> The watched session of a central closed: its link is down </summary>
     private void Close(GattSession session)
     {
         session.SessionStatusChanged -= OnSessionStatusChanged;
