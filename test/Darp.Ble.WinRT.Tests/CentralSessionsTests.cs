@@ -37,6 +37,19 @@ public sealed class CentralSessionsTests
     }
 
     [Fact]
+    public void ASession_FindsItsCentral_UntilItCloses()
+    {
+        object session = new();
+        _sessions.Find(session).ShouldBeNull();
+        _sessions.Resolve("device", session, Create);
+
+        _sessions.Find(session).ShouldBe("central 1");
+        _sessions.Close(session);
+
+        _sessions.Find(session).ShouldBeNull();
+    }
+
+    [Fact]
     public void ACallbackOfAClosedSession_IsIgnored()
     {
         object session = new();

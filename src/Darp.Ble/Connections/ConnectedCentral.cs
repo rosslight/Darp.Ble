@@ -79,6 +79,13 @@ public sealed class ConnectedCentral
     /// <summary> The address of the central </summary>
     public BleAddress Address { get; }
 
+    /// <summary> The longest value a notification to this central can carry, from the MTU it agreed on; it may grow later </summary>
+    /// <remarks>
+    /// 20 bytes until the central asks for a larger MTU, which many do right after connecting. At most 512 bytes, the
+    /// longest value of an attribute. Longer notifications are rejected on every backend
+    /// </remarks>
+    public int MaxNotificationLength => AttPayload.MaxLength(_connection.Mtu);
+
     /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
     /// <remarks>
     /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned.
@@ -133,6 +140,15 @@ public sealed class ConnectedCentral
             throw DisconnectedError(innerException: null);
         try
         {
+            int maxLength = MaxNotificationLength;
+            if (value.Length > maxLength)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value.Length,
+                    $"A notification to this central carries at most {maxLength} bytes"
+                );
+            }
             CancellationToken lifetime = _lifetime.Token;
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)
@@ -142,9 +158,7 @@ public sealed class ConnectedCentral
             await _notifyTurn.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                // The MTU may leave room for more than an attribute can hold; the driver cuts it to a smaller MTU
-                ReadOnlyMemory<byte> sent = value[..Math.Min(value.Length, GattAttributeDefinition.MaxValueLength)];
-                await _driver.NotifyAsync(_connection, characteristic, sent, token).ConfigureAwait(false);
+                await _driver.NotifyAsync(_connection, characteristic, value, token).ConfigureAwait(false);
             }
             finally
             {

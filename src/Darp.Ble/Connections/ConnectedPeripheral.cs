@@ -12,9 +12,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// <summary> The largest ATT MTU the core uses: the longest attribute value (512) plus the header of a prepared write (5) </summary>
     private const int ClientMtu = 517;
 
-    /// <summary> The header of a write request: the opcode and the attribute handle </summary>
-    private const int WriteHeaderLength = 3;
-
     private readonly BleCentral _central;
     private readonly IConnectionDriver _driver;
     private readonly ILogger _logger;
@@ -120,8 +117,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
 
     /// <summary> The longest value a write can carry, from the MTU agreed when connecting; it may grow later, e.g. on Windows </summary>
     /// <remarks>
-    /// At most 512 bytes, the longest value of an attribute. Longer writes are rejected on every backend; the peripheral
-    /// cuts a longer notification to it, as ATT demands
+    /// At most 512 bytes, the longest value of an attribute. Longer writes are rejected on every backend; a notification
+    /// carries no more than this either
     /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
@@ -284,10 +281,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// <summary> Keeps the larger MTU: an MTU never shrinks, and the exchange and a change may arrive in either order </summary>
     private void GrowMtu(int mtu)
     {
-        // A large MTU has room for more than an attribute can hold
-        int payloadLength = Math.Min(mtu - WriteHeaderLength, GattAttributeDefinition.MaxValueLength);
         lock (_lock)
-            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, payloadLength);
+            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, AttPayload.MaxLength(mtu));
     }
 
     /// <summary> Ends the connection exactly once; the first reason wins </summary>

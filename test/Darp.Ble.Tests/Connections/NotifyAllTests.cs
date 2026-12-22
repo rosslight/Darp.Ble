@@ -99,17 +99,38 @@ public sealed class NotifyAllTests
     }
 
     [Fact]
-    public async Task AValueLongerThanAnAttributeMayBe_ReachesTheBackendCutToTheLongestAttributeValue()
+    public async Task ACentralWhoseMtuIsTooSmall_IsSkipped_AndTheOthersGetTheWholeValue()
     {
         var driver = new TestPeripheralDriver();
         await using BleAdapter adapter = await OpenTestAsync(driver);
         TypedLocalCharacteristic<byte, Properties.Notify> level = await AddLevelServiceAsync(adapter);
-        driver.ConnectSubscribed(1);
-        byte[] value = [.. Enumerable.Range(0, 514).Select(i => (byte)i)];
+        driver.ConnectSubscribed(1).Mtu = 23;
+        TestCentralConnection large = driver.ConnectSubscribed(2);
+        large.Mtu = 24;
+        var value = new byte[21];
 
         await level.Characteristic.NotifyAllAsync(value, Token);
 
-        driver.Accepted.ShouldHaveSingleItem().Value.ShouldBe(value[..512]);
+        (BleAddress central, byte[] sent) = driver.Accepted.ShouldHaveSingleItem();
+        central.ShouldBe(large.Address);
+        sent.ShouldBe(value);
+    }
+
+    [Fact]
+    public async Task AValueLongerThanAnAttributeMayBe_IsRejected_WithoutReachingAnyCentral()
+    {
+        var driver = new TestPeripheralDriver();
+        await using BleAdapter adapter = await OpenTestAsync(driver);
+        TypedLocalCharacteristic<byte, Properties.Notify> level = await AddLevelServiceAsync(adapter);
+        // The MTU has room for 514 bytes
+        driver.ConnectSubscribed(1).Mtu = 517;
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
+            await level.Characteristic.NotifyAllAsync(new byte[513], Token)
+        );
+        await level.Characteristic.NotifyAllAsync(new byte[512], Token);
+
+        driver.Accepted.ShouldHaveSingleItem().Value.Length.ShouldBe(512);
     }
 
     [Fact]

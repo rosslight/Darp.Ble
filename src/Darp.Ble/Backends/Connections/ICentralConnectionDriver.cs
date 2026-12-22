@@ -9,4 +9,7 @@ public interface ICentralConnectionDriver
 {
     /// <summary> The address of the central </summary>
     BleAddress Address { get; }
+
+    /// <summary> The ATT MTU of the link now, at least 23; larger once the central asked for it. Readable at any time, also after the link went down </summary>
+    int Mtu { get; }
 }
