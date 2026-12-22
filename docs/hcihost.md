@@ -1,13 +1,9 @@
 # HciHost setup
 
 `Darp.Ble.HciHost` runs the Bluetooth host in your process and talks HCI to a controller over a serial port (H4).
-It works with an nRF52840 dongle running Zephyr's [`hci_uart` sample](https://docs.zephyrproject.org/latest/samples/bluetooth/hci_uart/README.html), which on the dongle is a USB serial port with the USB ids `2FE3:0004`:
+Use an nRF52840 dongle with the [ZephyrH4HciTransport](https://github.com/rosslight/ZephyrH4HciTransport) firmware.
 
-```sh
-west build -b nrf52840dongle/nrf52840 samples/bluetooth/hci_uart
-```
-
-Flash it as Zephyr's documentation for the dongle describes. A dongle with the firmware it is shipped with has other USB ids, so `AddSerialHciHost()` does not find it. The ids are all it checks: other firmware that keeps Zephyr's USB ids is listed, and opening it fails because it does not speak HCI.
+A dongle with the firmware it is shipped with has other USB ids, so `AddSerialHciHost()` does not find it. The ids are all it checks: other firmware that keeps Zephyr's USB ids is listed, and opening it fails because it does not speak HCI.
 
 ## Find the controller
 
