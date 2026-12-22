@@ -317,7 +317,7 @@ public sealed class BlePeripheral
     )
     {
         // Too long for every central, so not one central's failure
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, AttPayload.MaxValueLength);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, AttPayload.MaxValueLength, nameof(value));
         ConnectedCentral[] recipients;
         lock (_lock)
             recipients = [.. _centrals.Values];

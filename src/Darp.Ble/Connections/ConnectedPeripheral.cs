@@ -141,7 +141,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
 
     /// <summary> Rejects a value one write cannot carry; long writes would need prepared writes, which are left out </summary>
     internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value) =>
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxWritePayloadLength);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxWritePayloadLength, nameof(value));
 
     /// <summary> Runs a request of this connection once the earlier ones ended </summary>
     internal Task<T> RunAsync<T>(
