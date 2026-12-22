@@ -38,7 +38,7 @@ public interface IGattServerSink
     /// a cancelled task means the central's connection ends, so nothing is answered </returns>
     Task<byte[]> OnReadRequest(ICentralConnectionDriver central, GattAttributeDefinition attribute);
 
-    /// <summary> A central writes a hosted characteristic or descriptor with a write command, which gets no answer. The core copies the value and runs the handler on its own </summary>
+    /// <summary> A central writes a hosted characteristic or descriptor with a write command, which gets no answer. The core copies the value and runs the handler on its own, or drops the write while too many of the central wait </summary>
     /// <param name="central"> The connection of the central </param>
     /// <param name="attribute"> The characteristic or descriptor, as added </param>
     /// <param name="value"> The value </param>

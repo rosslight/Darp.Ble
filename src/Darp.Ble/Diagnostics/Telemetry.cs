@@ -28,7 +28,7 @@ internal static class Telemetry
         Meter.CreateCounter<long>(
             "darp.ble.queue.dropped",
             unit: "{item}",
-            description: "Items a stream's queue dropped or could not take"
+            description: "Items a queue dropped or could not take"
         );
 
     public static UpDownCounter<long> Connections { get; } =

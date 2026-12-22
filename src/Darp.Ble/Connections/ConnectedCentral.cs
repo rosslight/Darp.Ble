@@ -30,7 +30,7 @@ public sealed class ConnectedCentral
     // Completes after the link is down, the handlers returned and the states were disposed; adapter disposal waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // Guards _ending, _counted and _subscriptions: the driver's thread ends the connection while the app uses it
+    // Guards _ending, _counted, _subscriptions and the write commands: the driver's thread ends the connection while the app uses it
     private readonly Lock _lock = new();
 
     // Why the connection ends, once it started ending; the first reason wins
@@ -52,6 +52,11 @@ public sealed class ConnectedCentral
     private readonly SemaphoreSlim _handlerTurn = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly OperationTracker _handlers = new();
+
+    // Writes without response whose handler did not return yet. Nothing slows the central down when they pile up behind
+    // a slow handler, so the ones beyond the limit are dropped
+    private int _writeCommands;
+    private bool _droppedWriteCommand;
 
     // Notifications to this central, sent one after another in call order; the connection's end cancels and awaits them
     private readonly OperationTracker _notifications = new();
@@ -215,6 +220,42 @@ public sealed class ConnectedCentral
     {
         lock (_lock)
             return _subscriptions.Contains(characteristic);
+    }
+
+    /// <summary> Takes in a write without response, unless too many of this central still wait for their handler </summary>
+    /// <returns> Whether to run its handler and call <see cref="ReleaseWriteCommand"/> afterwards; otherwise it is dropped </returns>
+    internal bool TryAdmitWriteCommand()
+    {
+        bool isFirstDrop;
+        lock (_lock)
+        {
+            if (_writeCommands < MaxWriteCommands)
+            {
+                _writeCommands++;
+                return true;
+            }
+            isFirstDrop = !_droppedWriteCommand;
+            _droppedWriteCommand = true;
+        }
+        Telemetry.Dropped.Add(
+            1,
+            new TagList
+            {
+                { Telemetry.BackendTag, _peripheral.Adapter.Backend },
+                { Telemetry.QueueTag, "write_commands" },
+            }
+        );
+        // Once per connection: a central that is too fast usually stays too fast
+        if (isFirstDrop)
+            _logger.LogWriteCommandsDropped(Peer, MaxWriteCommands);
+        return false;
+    }
+
+    /// <summary> The handler of an admitted write without response returned </summary>
+    internal void ReleaseWriteCommand()
+    {
+        lock (_lock)
+            _writeCommands--;
     }
 
     /// <summary> Runs a hosted handler for this central. An unexpected failure answers with <see cref="GattProtocolStatus.UnlikelyError"/> </summary>
@@ -396,6 +437,9 @@ public sealed class ConnectedCentral
             }
         }
     }
+
+    /// <summary> How many writes without response of one central may wait for their handler, including the one that runs </summary>
+    private const int MaxWriteCommands = 1_000;
 
     /// <summary> How long handlers may keep running after the connection started ending before a warning </summary>
     private static readonly TimeSpan SlowHandlerWarning = TimeSpan.FromSeconds(5);

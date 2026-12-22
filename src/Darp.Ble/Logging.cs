@@ -221,4 +221,12 @@ internal static partial class Logging
         Message = "Handlers of central {Address} still run {Delay} after its connection started ending; its cleanup waits for them"
     )]
     public static partial void LogSlowHandlers(this ILogger logger, object address, TimeSpan delay);
+
+    [LoggerMessage(
+        EventId = 1406,
+        EventName = "WriteCommandsDropped",
+        Level = LogLevel.Warning,
+        Message = "Writes without response of central {Address} are dropped while {Capacity} of them wait for their handlers"
+    )]
+    public static partial void LogWriteCommandsDropped(this ILogger logger, object address, int capacity);
 }

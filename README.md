@@ -213,6 +213,7 @@ The library brings contracts for the battery, heart rate, device information and
 
 Hosted read and write handlers run on thread-pool threads: one at a time for each central, in the order the backend reports its requests, and at the same time for different centrals.
 State that several centrals share needs a lock; state of one central belongs in `central.GetOrAddState(...)`.
+Writes without response wait for a slow handler, up to 1,000 per central. The library drops further ones, logs that once per connection and counts them in `darp.ble.queue.dropped`; a central whose writes must all arrive writes with response.
 The library never runs app code on a backend's read loop, so a handler may block without stalling the backend.
 Awaited calls and `await foreach` loops over scans and notification streams resume like any `await`: on the caller's context, e.g. a UI thread, unless the caller used `ConfigureAwait(false)`.
 
