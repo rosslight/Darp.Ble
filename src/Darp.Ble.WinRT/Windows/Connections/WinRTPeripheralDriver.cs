@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading.Channels;
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
@@ -42,21 +43,15 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     // Services are added and advertised one change at a time, through their whole native calls
     private readonly SemaphoreSlim _adding = new(1, 1);
 
-    // Subscription lists are applied one at a time, so an older list cannot win over a newer one
-#pragma warning disable CA2213 // Windows may still run a handler that uses it, and it holds nothing to release
-    private readonly SemaphoreSlim _subscribing = new(1, 1);
-#pragma warning restore CA2213
+    // What Windows raises about the hosted services, handled one at a time in that order. So address lookups do not overlap
+    // either: of several at once, Windows sometimes leaves one hanging for tens of seconds
+    private readonly Channel<Func<Task>> _raised = Channel.CreateUnbounded<Func<Task>>(
+        new UnboundedChannelOptions { SingleReader = true }
+    );
     private readonly List<WinRTHostedService> _services = [];
     private readonly CentralSessions<GattSession, WinRTCentralLink> _sessions = new();
     private readonly SubscriptionSnapshots<GattCharacteristicDefinition, WinRTCentralLink> _subscriptions = new();
-
-    private readonly Dictionary<string, Task<BleAddress>> _addresses = new(StringComparer.Ordinal);
-
-    // Requests take their turn under this lock, first thing after Windows raised them
-    private readonly Lock _arriving = new();
-
-    // Per device: Windows hands out a new session object with almost every request
-    private readonly Dictionary<string, RequestOrder> _requests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BleAddress> _addresses = new(StringComparer.Ordinal);
     private IGattServerSink? _sink;
     private int _connectableSets;
 
@@ -65,7 +60,34 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     public IGattServerSink Sink =>
         _sink ?? throw new InvalidOperationException("The core did not attach the peripheral");
 
-    public void Attach(IGattServerSink sink) => _sink = sink;
+    public void Attach(IGattServerSink sink)
+    {
+        _sink = sink;
+        _ = HandleRaisedAsync();
+    }
+
+    /// <summary> Queues what to do about an event Windows just raised, behind the earlier ones; false after disposal </summary>
+    public bool Enqueue(Func<Task> handleAsync) => _raised.Writer.TryWrite(handleAsync);
+
+    /// <summary>
+    /// Ends once the driver is disposed and the queue is empty. Disposal does not wait for that, as a native call can take
+    /// long
+    /// </summary>
+    private async Task HandleRaisedAsync()
+    {
+        await foreach (Func<Task> handleAsync in _raised.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            try
+            {
+                await handleAsync().ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // The next ones are still handled; a central's request times out
+                Logger.LogHostedRequestFailed(e);
+            }
+        }
+    }
 
     public async Task AddServiceAsync(GattServiceDefinition service, CancellationToken cancellationToken)
     {
@@ -208,19 +230,6 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         return Task.CompletedTask;
     }
 
-    /// <summary> The turn of a request that Windows just raised, behind the earlier ones of its device, across all attributes </summary>
-    public RequestOrder.Turn TakeTurn(Func<GattSession> session)
-    {
-        lock (_arriving)
-        {
-            // Under the lock too: it takes long for the first request of a process, and the next one would pass it
-            string deviceId = session().DeviceId.Id;
-            if (!_requests.TryGetValue(deviceId, out RequestOrder? order))
-                _requests[deviceId] = order = new RequestOrder();
-            return order.Take();
-        }
-    }
-
     /// <summary> The central of a session; announced to the core before its first request. Null for a session that closed </summary>
     public async Task<WinRTCentralLink?> ResolveAsync(GattSession session)
     {
@@ -260,39 +269,25 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         GattLocalCharacteristic native
     )
     {
-        try
+        List<WinRTCentralLink> links = [];
+        foreach (GattSubscribedClient client in native.SubscribedClients)
         {
-            await _subscribing.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                List<WinRTCentralLink> links = [];
-                foreach (GattSubscribedClient client in native.SubscribedClients)
-                {
-                    if (await ResolveAsync(client.Session).ConfigureAwait(false) is not { } link)
-                        continue;
-                    // What Windows applies to notifications, in case the session still reports less
-                    int mtu = client.MaxNotificationSize + NotificationHeaderLength;
-                    lock (_announcing)
-                        link.GrowMtu(mtu);
-                    links.Add(link);
-                }
-                (IReadOnlyList<WinRTCentralLink> added, IReadOnlyList<WinRTCentralLink> removed) =
-                    _subscriptions.Update(characteristic, links);
-                foreach (WinRTCentralLink link in added)
-                    Sink.OnSubscriptionChanged(link, characteristic, enabled: true);
-                foreach (WinRTCentralLink link in removed)
-                    Sink.OnSubscriptionChanged(link, characteristic, enabled: false);
-            }
-            finally
-            {
-                _subscribing.Release();
-            }
+            if (await ResolveAsync(client.Session).ConfigureAwait(false) is not { } link)
+                continue;
+            // What Windows applies to notifications, in case the session still reports less
+            int mtu = client.MaxNotificationSize + NotificationHeaderLength;
+            lock (_announcing)
+                link.GrowMtu(mtu);
+            links.Add(link);
         }
-        catch (Exception e)
-        {
-            // An event handler must not throw into Windows
-            Logger.LogHostedRequestFailed(e);
-        }
+        (IReadOnlyList<WinRTCentralLink> added, IReadOnlyList<WinRTCentralLink> removed) = _subscriptions.Update(
+            characteristic,
+            links
+        );
+        foreach (WinRTCentralLink link in added)
+            Sink.OnSubscriptionChanged(link, characteristic, enabled: true);
+        foreach (WinRTCentralLink link in removed)
+            Sink.OnSubscriptionChanged(link, characteristic, enabled: false);
     }
 
     private void OnMaxPduSizeChanged(GattSession sender, object args)
@@ -325,33 +320,17 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         Sink.OnCentralDisconnected(link, info);
     }
 
-    /// <summary>
-    /// The address of a device, looked up once: of several lookups at the same time, as the first requests of a central
-    /// would start them, Windows sometimes leaves one hanging for tens of seconds
-    /// </summary>
-    private Task<BleAddress> AddressOfAsync(string deviceId)
+    // Only what is queued calls this, so the cache needs no lock
+    private async Task<BleAddress> AddressOfAsync(string deviceId)
     {
-        lock (_lock)
-        {
-            // A lookup that failed is tried again
-            if (
-                !_addresses.TryGetValue(deviceId, out Task<BleAddress>? address)
-                || address is { IsCompleted: true, IsCompletedSuccessfully: false }
-            )
-            {
-                // Off this thread: the native call must not run under the lock
-                _addresses[deviceId] = address = Task.Run(() => LookUpAddressAsync(deviceId));
-            }
-            return address;
-        }
-    }
-
-    private static async Task<BleAddress> LookUpAddressAsync(string deviceId)
-    {
+        if (_addresses.TryGetValue(deviceId, out BleAddress? known))
+            return known;
         using BluetoothLEDevice? device = await BluetoothLEDevice.FromIdAsync(deviceId).AsTask().ConfigureAwait(false);
-        return device is null
+        BleAddress address = device is null
             ? BleAddress.NotAvailable
             : WinRTMapping.ToAddress(device.BluetoothAddress, device.BluetoothAddressType);
+        _addresses[deviceId] = address;
+        return address;
     }
 
     public void Dispose()
@@ -364,6 +343,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         }
         foreach (WinRTHostedService service in services)
             service.Dispose();
+        _raised.Writer.TryComplete();
         _adding.Dispose();
     }
 }
