@@ -52,11 +52,10 @@ public sealed class NotificationStream<T> : IAsyncEnumerable<T>, IDisposable
             _channel.EnsureCanListen(_queue);
             while (await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                while (_queue.Reader.TryRead(out byte[]? value))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
+                // Every value taken is yielded, or the next enumeration would miss it; so cancellation is checked first
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_queue.Reader.TryRead(out byte[]? value))
                     yield return _decode(value);
-                }
             }
         }
         finally

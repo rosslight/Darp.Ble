@@ -102,6 +102,29 @@ public sealed class NotificationTests
     }
 
     [Fact]
+    public async Task CancellingAnEnumeration_LosesNoQueuedValue_AndTheNextOneContinuesWithIt()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
+        using NotificationStream<byte[]> stream = measurement.Subscribe();
+        await measurement.EnableNotificationsAsync(Token);
+        await NotifyAsync(central, 1);
+        await NotifyAsync(central, 2);
+        await NotifyAsync(central, 3);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        await using (IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(cancel.Token))
+        {
+            (await enumerator.MoveNextAsync()).ShouldBeTrue();
+            enumerator.Current.ShouldBe([1]);
+            await cancel.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(() => enumerator.MoveNextAsync().AsTask());
+        }
+
+        (await stream.FirstAsync(Token)).ShouldBe([2]);
+    }
+
+    [Fact]
     public async Task DisablingNotifications_EndsTheStreamsAfterTheirQueuedValues_AndEnablingAgainDoesNotReviveThem()
     {
         await using BleAdapter adapter = await OpenAsync();
