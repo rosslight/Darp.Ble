@@ -162,6 +162,13 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         {
             return;
         }
-        await raced.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await raced.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is BleException or Hci.Exceptions.HciException or TimeoutException)
+        {
+            // The controller did not take the link down; the caller cancelled and gets that
+        }
     }
 }

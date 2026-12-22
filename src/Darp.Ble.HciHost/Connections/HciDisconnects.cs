@@ -23,14 +23,39 @@ internal static class HciDisconnects
         );
 
     /// <summary> How long the Disconnection Complete may take: a peer that does not acknowledge the request lets the link end only after its supervision timeout </summary>
-    public static TimeSpan CompletionTimeout(AclConnection connection) =>
+    private static TimeSpan CompletionTimeout(AclConnection connection) =>
         connection.SupervisionTimeout + connection.Device.Settings.CommandTimeout;
+
+    /// <summary> Takes a link down unless it is down already, and waits until it is </summary>
+    /// <param name="connection"> The link </param>
+    /// <param name="down"> Completes once the owner of the link knows that it is down </param>
+    /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
+    public static async Task DisconnectAsync(AclConnection connection, Task<DisconnectInfo> down)
+    {
+        if (down.IsCompleted)
+            return;
+        using var attempt = new DisconnectAttempt(connection);
+        try
+        {
+            await RequestAsync(connection).ConfigureAwait(false);
+        }
+        catch (Exception) when (down.IsCompleted)
+        {
+            // The link ended another way, e.g. with the transport
+            return;
+        }
+        await Task.WhenAny(down, attempt.Failed)
+            .WaitAsync(CompletionTimeout(connection), connection.Device.TimeProvider, CancellationToken.None)
+            .ConfigureAwait(false);
+        if (!down.IsCompleted)
+            throw HciCommands.Failed(await attempt.Failed.ConfigureAwait(false), "disconnect");
+    }
 
     /// <summary>
     /// Asks the controller to take a link down; its Disconnection Complete follows within <see cref="CompletionTimeout"/>.
     /// Does nothing once the link is down: the controller may have given its handle to another link
     /// </summary>
-    public static async Task RequestAsync(AclConnection connection)
+    private static async Task RequestAsync(AclConnection connection)
     {
         HciCommandStatus status;
         try
@@ -49,6 +74,8 @@ internal static class HciDisconnects
         }
         catch (OperationCanceledException) when (connection.DisconnectToken.IsCancellationRequested)
         {
+            // The read loop may have cancelled the wait right here; what follows, up to the app's code, must not block it
+            await Task.Yield();
             return;
         }
         // Unknown Connection Identifier: the link went down meanwhile, and its event is on the way

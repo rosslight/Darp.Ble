@@ -23,6 +23,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
 
     // Completes after the driver was disposed and the requests ended; disposal of the connection and its adapter waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Why the driver could not take the link down; set before _released completes
+    private Exception? _takeDownFailure;
     private readonly RequestQueue _requests;
 
     // The address as logs may show it
@@ -122,22 +125,29 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended; also when the backend could not take the link down, which <see cref="DisconnectAsync"/> reports </summary>
     /// <remarks> On a lost link it completes before the requests fail and the streams end; otherwise after them, once the link was taken down </remarks>
     public Task<DisconnectInfo> Disconnected => _disconnected.Task;
 
     /// <summary> Ends the connection. Calling it again, or after the peripheral disconnected, waits for the same end </summary>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its backend released it </returns>
+    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same, and calling it again fails the same way </exception>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
         await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_takeDownFailure is { } failure)
+            throw BleException.TakeDownFailed(failure);
     }
 
-    /// <summary> Ends the connection; the same as <see cref="DisconnectAsync"/> </summary>
+    /// <summary> Ends the connection like <see cref="DisconnectAsync"/>, but only logs when the backend could not take the link down </summary>
     /// <returns> A task that completes once the connection ended and its backend released it </returns>
-    public ValueTask DisposeAsync() => new(DisconnectAsync(CancellationToken.None));
+    public ValueTask DisposeAsync()
+    {
+        End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
+        return new ValueTask(_released.Task);
+    }
 
     /// <summary> Rejects a value one write cannot carry; long writes would need prepared writes, which are left out </summary>
     internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value) =>
@@ -313,7 +323,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         }
         catch (Exception e)
         {
-            // The connection is over either way; whoever waits learns it through Disconnected
+            // The connection is over either way; DisconnectAsync reports the failure unless the link was down already
+            if (takeLinkDown)
+                _takeDownFailure = e;
             _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(e));
         }
         finally
