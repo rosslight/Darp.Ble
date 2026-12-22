@@ -174,14 +174,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         if (client is null)
             return;
         // The core checked the link's MTU; Windows would cut a value longer than this client takes without a word
-        if (value.Length > client.MaxNotificationSize)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(value),
-                value.Length,
-                $"Windows sends at most {client.MaxNotificationSize} bytes to this central"
-            );
-        }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, client.MaxNotificationSize);
         GattClientNotificationResult result = await native
             .NotifyValueAsync(value.ToArray().AsBuffer(), client)
             .AsTask()

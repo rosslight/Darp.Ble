@@ -317,14 +317,7 @@ public sealed class BlePeripheral
     )
     {
         // Too long for every central, so not one central's failure
-        if (value.Length > AttPayload.MaxValueLength)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(value),
-                value.Length,
-                $"A notification carries at most {AttPayload.MaxValueLength} bytes, the longest value of an attribute"
-            );
-        }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, AttPayload.MaxValueLength);
         ConnectedCentral[] recipients;
         lock (_lock)
             recipients = [.. _centrals.Values];

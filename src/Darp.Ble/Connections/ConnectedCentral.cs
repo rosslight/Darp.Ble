@@ -140,15 +140,7 @@ public sealed class ConnectedCentral
             throw DisconnectedError(innerException: null);
         try
         {
-            int maxLength = MaxNotificationLength;
-            if (value.Length > maxLength)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(value),
-                    value.Length,
-                    $"A notification to this central carries at most {maxLength} bytes"
-                );
-            }
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength);
             CancellationToken lifetime = _lifetime.Token;
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)

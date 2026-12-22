@@ -140,17 +140,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     public ValueTask DisposeAsync() => new(DisconnectAsync(CancellationToken.None));
 
     /// <summary> Rejects a value one write cannot carry; long writes would need prepared writes, which are left out </summary>
-    internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value)
-    {
-        if (value.Length > _maxWritePayloadLength)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(value),
-                value.Length,
-                $"A write on this connection carries at most {_maxWritePayloadLength} bytes"
-            );
-        }
-    }
+    internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value) =>
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxWritePayloadLength);
 
     /// <summary> Runs a request of this connection once the earlier ones ended </summary>
     internal Task<T> RunAsync<T>(
