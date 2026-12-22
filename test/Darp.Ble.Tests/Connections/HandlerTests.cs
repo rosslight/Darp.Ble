@@ -126,6 +126,38 @@ public sealed class HandlerTests
     }
 
     [Fact]
+    public async Task WritesThatPileUpBehindASlowHandler_AreHandledInTheOrderTheyWereWritten()
+    {
+        var handled = new List<byte>();
+        var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _onWrite = async (_, value, ct) =>
+        {
+            byte write = value.Span[0];
+            if (write == 0)
+            {
+                firstRunning.SetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+            lock (handled)
+                handled.Add(write);
+            return GattProtocolStatus.Success;
+        };
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, _) = await ConnectAsync(adapter);
+
+        for (byte write = 0; write < 50; write++)
+            await characteristic.WriteWithoutResponseAsync(new[] { write }, Token);
+        await firstRunning.Task.WithWatchdog();
+        // The request comes last, so its answer says that every command was handled
+        Task last = characteristic.WriteAsync(new byte[] { 50 }, Token);
+        releaseFirst.SetResult();
+        await last.WithWatchdog();
+
+        handled.ShouldBe(Enumerable.Range(0, 51).Select(write => (byte)write));
+    }
+
+    [Fact]
     public async Task AHandlerThatBlocksForOneCentral_DoesNotDelayAnotherCentral()
     {
         var blocked = new TaskCompletionSource<byte[]>();

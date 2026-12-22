@@ -7,7 +7,10 @@ namespace Darp.Ble.Gatt;
 /// Handlers run on thread-pool threads, one at a time per central and concurrently across centrals.
 /// A write request is answered with the status, or with the ATT status of a <see cref="GattException"/> the handler
 /// throws; any other exception is logged and answers <see cref="GattProtocolStatus.UnlikelyError"/>.
-/// A write without response gets no answer, so its status is ignored
+/// A write without response gets no answer, so its status is ignored.
+/// The writes of a central are handled in the order the backend reports them. When they arrive in quick
+/// succession, Windows regularly reports a write without response only after the read or write right behind it; a
+/// central whose writes depend on their order writes with response
 /// </remarks>
 /// <param name="central"> The central that writes </param>
 /// <param name="value"> The written value; a copy the handler may keep </param>
@@ -24,7 +27,10 @@ public delegate ValueTask<GattProtocolStatus> OnWriteHandler(
 /// Handlers run on thread-pool threads, one at a time per central and concurrently across centrals.
 /// A write request is answered with the status, or with the ATT status of a <see cref="GattException"/> the handler
 /// throws; any other exception is logged and answers <see cref="GattProtocolStatus.UnlikelyError"/>.
-/// A write without response gets no answer, so its status is ignored
+/// A write without response gets no answer, so its status is ignored.
+/// The writes of a central are handled in the order the backend reports them. When they arrive in quick
+/// succession, Windows regularly reports a write without response only after the read or write right behind it; a
+/// central whose writes depend on their order writes with response
 /// </remarks>
 /// <param name="central"> The central that writes </param>
 /// <param name="value"> The written value, decoded by the declaration </param>
