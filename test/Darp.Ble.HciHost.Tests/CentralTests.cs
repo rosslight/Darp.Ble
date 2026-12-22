@@ -363,23 +363,64 @@ public sealed class CentralTests
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token);
+        Task<ConnectedPeripheral> connecting = await StartMtuExchangeAsync(adapter, controller);
 
-        await controller.PushAsync(
-            HciMessages.AttErrorResponse(
-                Handle,
-                AttOpCode.ATT_EXCHANGE_MTU_REQ,
-                0x0000,
-                AttErrorCode.RequestNotSupportedError
-            )
-        );
+        await controller.PushAsync(MtuExchangeNotSupported());
 
         await using ConnectedPeripheral connection = await connecting;
         connection.MaxWritePayloadLength.ShouldBe(20);
     }
+
+    // An exchange the peripheral starts sets the MTU for both directions, also when it rejects the one of this host
+
+    [Fact]
+    public async Task APeripheralAskingForALargerMtuAfterConnecting_LetsWritesCarryMore()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Task<ConnectedPeripheral> connecting = await StartMtuExchangeAsync(adapter, controller);
+        await controller.PushAsync(MtuExchangeNotSupported());
+        await using ConnectedPeripheral connection = await connecting;
+
+        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
+
+        connection.MaxWritePayloadLength.ShouldBe(97);
+    }
+
+    [Fact]
+    public async Task APeripheralAskingForALargerMtuWhileConnecting_LetsWritesCarryMore()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Task<ConnectedPeripheral> connecting = await StartMtuExchangeAsync(adapter, controller);
+
+        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
+        await controller.PushAsync(MtuExchangeNotSupported());
+
+        await using ConnectedPeripheral connection = await connecting;
+        connection.MaxWritePayloadLength.ShouldBe(97);
+    }
+
+    /// <summary> Brings the link up until the host asked for the MTU; the test answers </summary>
+    private static async Task<Task<ConnectedPeripheral>> StartMtuExchangeAsync(
+        BleAdapter adapter,
+        FakeController controller
+    )
+    {
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        await controller.ReadAclAsync(Token);
+        return connecting;
+    }
+
+    private static HciMessage MtuExchangeNotSupported() =>
+        HciMessages.AttErrorResponse(
+            Handle,
+            AttOpCode.ATT_EXCHANGE_MTU_REQ,
+            0x0000,
+            AttErrorCode.RequestNotSupportedError
+        );
 
     [Fact]
     public async Task APeripheralAskingForTheMtu_GetsAnAnswer()
