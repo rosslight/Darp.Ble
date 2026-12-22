@@ -20,8 +20,8 @@ public interface IPeripheralDriver
     /// <summary> Sends a notification to a central, without an answer </summary>
     /// <param name="central"> The connection of the central </param>
     /// <param name="characteristic"> The characteristic, as added </param>
-    /// <param name="value"> The value; the driver takes what it needs before the task completes, and cuts a value
-    /// longer than the central's MTU less 3 bytes to that, as ATT does </param>
+    /// <param name="value"> The value, at most 512 bytes; the driver takes what it needs before the task completes, and
+    /// cuts a value longer than the central's MTU less 3 bytes to that, as ATT does </param>
     /// <param name="cancellationToken"> Honoured while waiting to send, e.g. for buffer space; never once the backend accepted the packet </param>
     /// <returns> A task that completes once the backend accepted the notification; not when the central got it </returns>
     ValueTask NotifyAsync(

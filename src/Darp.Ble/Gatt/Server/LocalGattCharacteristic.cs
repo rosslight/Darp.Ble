@@ -72,7 +72,8 @@ public sealed class LocalGattCharacteristic : IHostedAttribute
     /// <summary> Sends a notification to a central </summary>
     /// <param name="central"> A central connected to the adapter that hosts the characteristic </param>
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed. A notification carries
-    /// at most the central's MTU less 3 bytes; a longer value is cut to that, as ATT does </param>
+    /// at most the central's MTU less 3 bytes, and never more than 512, the longest value of an attribute; a longer value
+    /// is cut to that, as ATT does </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted the notification, only the wait ends </param>
     /// <returns> A task that completes once the backend accepted the notification; not when the central got it </returns>
     /// <exception cref="InvalidOperationException"> The characteristic does not notify, its service was not added, or the central belongs to another adapter </exception>
@@ -92,7 +93,8 @@ public sealed class LocalGattCharacteristic : IHostedAttribute
 
     /// <summary> Notifies every central that turned notifications on, each independently </summary>
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed. Each central gets at
-    /// most its MTU less 3 bytes; a longer value is cut to that, as ATT does </param>
+    /// most its MTU less 3 bytes, and never more than 512, the longest value of an attribute; a longer value is cut to
+    /// that, as ATT does </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
     /// <returns> A task that completes once the backend accepted the notification for every central; a central whose
     /// notification failed, e.g. because it disconnected, is logged and skipped </returns>

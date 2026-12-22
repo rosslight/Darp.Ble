@@ -142,7 +142,9 @@ public sealed class ConnectedCentral
             await _notifyTurn.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                await _driver.NotifyAsync(_connection, characteristic, value, token).ConfigureAwait(false);
+                // The MTU may leave room for more than an attribute can hold; the driver cuts it to a smaller MTU
+                ReadOnlyMemory<byte> sent = value[..Math.Min(value.Length, GattAttributeDefinition.MaxValueLength)];
+                await _driver.NotifyAsync(_connection, characteristic, sent, token).ConfigureAwait(false);
             }
             finally
             {

@@ -99,6 +99,20 @@ public sealed class NotifyAllTests
     }
 
     [Fact]
+    public async Task AValueLongerThanAnAttributeMayBe_ReachesTheBackendCutToTheLongestAttributeValue()
+    {
+        var driver = new TestPeripheralDriver();
+        await using BleAdapter adapter = await OpenTestAsync(driver);
+        TypedLocalCharacteristic<byte, Properties.Notify> level = await AddLevelServiceAsync(adapter);
+        driver.ConnectSubscribed(1);
+        byte[] value = [.. Enumerable.Range(0, 514).Select(i => (byte)i)];
+
+        await level.Characteristic.NotifyAllAsync(value, Token);
+
+        driver.Accepted.ShouldHaveSingleItem().Value.ShouldBe(value[..512]);
+    }
+
+    [Fact]
     public async Task NotifyAllAsync_SkipsACentralThatDisconnected_AndOneWhoseSubscriptionArrivedAfterItsDisconnect()
     {
         var driver = new TestPeripheralDriver();

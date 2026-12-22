@@ -471,8 +471,11 @@ public sealed class RequestQueueTests
         return ((await service.DiscoverCharacteristicsAsync(Token)).Single(), driver);
     }
 
-    [Fact]
-    public async Task ALargerMtuTheDriverReportsLater_LetsWritesCarryMore_AndASmallerOneIsIgnored()
+    // At 517 the MTU has room for 514 bytes, but an attribute value has at most 512
+    [Theory]
+    [InlineData(300, 297)]
+    [InlineData(517, 512)]
+    public async Task ALargerMtuTheDriverReportsLater_LetsWritesCarryMore_AndASmallerOneIsIgnored(int mtu, int expected)
     {
         await using BleAdapter adapter = await OpenAsync();
         (ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync(adapter);
@@ -480,10 +483,10 @@ public sealed class RequestQueueTests
         connection.MaxWritePayloadLength.ShouldBe(244);
 
         // Windows exchanges the MTU itself, often after the connection was handed out
-        driver.Sink.OnMtuChanged(517);
+        driver.Sink.OnMtuChanged(mtu);
         driver.Sink.OnMtuChanged(23);
 
-        connection.MaxWritePayloadLength.ShouldBe(514);
+        connection.MaxWritePayloadLength.ShouldBe(expected);
     }
 
     private async Task<(ConnectedPeripheral Connection, TestConnectionDriver Driver)> ConnectAsync(BleAdapter adapter)

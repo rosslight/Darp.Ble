@@ -9,7 +9,7 @@ namespace Darp.Ble.Connections;
 /// <summary> A connection to a peripheral, from the central side. It ends once; afterwards it cannot be used again </summary>
 public sealed class ConnectedPeripheral : IAsyncDisposable
 {
-    /// <summary> The largest ATT MTU the core uses: the longest attribute value (512) plus a write's header (5) </summary>
+    /// <summary> The largest ATT MTU the core uses: the longest attribute value (512) plus the header of a prepared write (5) </summary>
     private const int ClientMtu = 517;
 
     /// <summary> The header of a write request: the opcode and the attribute handle </summary>
@@ -119,7 +119,10 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     }
 
     /// <summary> The longest value a write can carry, from the MTU agreed when connecting; it may grow later, e.g. on Windows </summary>
-    /// <remarks> Longer writes are rejected on every backend; a notification longer than this is cut to it </remarks>
+    /// <remarks>
+    /// At most 512 bytes, the longest value of an attribute. Longer writes are rejected on every backend; the peripheral
+    /// cuts a longer notification to it, as ATT demands
+    /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
     /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
@@ -281,8 +284,10 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// <summary> Keeps the larger MTU: an MTU never shrinks, and the exchange and a change may arrive in either order </summary>
     private void GrowMtu(int mtu)
     {
+        // A large MTU has room for more than an attribute can hold
+        int payloadLength = Math.Min(mtu - WriteHeaderLength, GattAttributeDefinition.MaxValueLength);
         lock (_lock)
-            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, mtu - WriteHeaderLength);
+            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, payloadLength);
     }
 
     /// <summary> Ends the connection exactly once; the first reason wins </summary>
