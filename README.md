@@ -268,6 +268,7 @@ The roles behave the same on every backend; where a platform decides something i
   Windows chooses the advertising addresses and intervals, sends no scan response data of the app's own, and keeps advertising when a central connects.
   It serves a hosted service only while it advertises it, so added services are live while a connectable advertising set runs, and such a set takes no data of the app's own.
   When requests arrive in quick succession, Windows regularly reports a write without response only after the read or write right behind it, and nothing it reports tells which came first. A central whose writes to a hosted characteristic depend on their order should write with response, or number its values.
+  Windows can accept notifications faster than the link carries them, so `NotifyAsync` can complete seconds before the central receives the value. Notifications still waiting when the link ends are lost.
   A request counts as sent once its Windows call started, and disposing a connection ends it for this app while Windows may keep the link for others.
   When the Bluetooth radio turns off, scans end with a transient `BleException` and non-connectable advertising sets stop until they are started again; connectable sets advertise again once the radio is back. Starting a scan or a connectable set while the radio is off throws a transient `BleException`.
 - **Android** scans, on Android 12 or later; the other roles are not ported to 2.0 yet. Android chooses the scan type and timing itself, and the backend reports legacy advertisements only.
