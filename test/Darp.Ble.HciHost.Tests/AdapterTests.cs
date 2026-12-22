@@ -137,6 +137,18 @@ public sealed class AdapterTests
     }
 
     [Fact]
+    public async Task AControllerWithoutAnyAclBuffers_FailsOpening()
+    {
+        await using var controller = new FakeController();
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Buffer_Size_V1, "01022000000000");
+        controller.AnswerCommandComplete(HciOpCode.HCI_Read_Buffer_Size, "0105100000000000000000");
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => HciAdapter.OpenAsync(controller));
+
+        exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
+    }
+
+    [Fact]
     public async Task ACommandTheTransportRefuses_DoesNotBlockTheNextCommand()
     {
         await using var controller = new FakeController();

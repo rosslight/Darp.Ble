@@ -1,6 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
 using Shouldly;
@@ -30,10 +31,7 @@ public sealed class FlowControlTests
         _ = FakePeripheral.ServeAsync(controller, peripheral);
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
         // The n-th link is the n-th connection attempt
-        await controller.WaitForCommandAsync(
-            Hci.Package.HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-            occurrence: handle
-        );
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1, occurrence: handle);
         await controller.PushAsync(HciAdapter.ConnectionComplete(handle));
         ConnectedPeripheral connection = await connecting;
         RemoteGattCharacteristic characteristic = (
@@ -122,13 +120,13 @@ public sealed class FlowControlTests
         await using BleAdapter owned = adapter;
         ConnectedPeripheral connection = adapter.Central.Connections.Single();
         controller.CompletePacketsAutomatically = false;
-        controller.Hold(Hci.Package.HciOpCode.HCI_Disconnect);
+        controller.Hold(HciOpCode.HCI_Disconnect);
         for (byte i = 0; i < 3; i++)
             await characteristic.WriteWithoutResponseAsync(new[] { i }, Token);
         ValueTask waiting = characteristic.WriteWithoutResponseAsync(new byte[] { 4 }, Token);
 
         Task disposing = connection.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(Hci.Package.HciOpCode.HCI_Disconnect);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         time.Advance(TimeSpan.FromSeconds(5));
 
         await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask());
@@ -159,6 +157,34 @@ public sealed class FlowControlTests
         byte[] write = peripheral.Received.Single(pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_CMD && pdu.Length > 4);
         write[3..].ShouldBe(expected);
         controller.AclPackets.Count(packet => packet.Packet.Length > 100).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("01022000000000")]
+    // Either value of zero means that there are no buffers for LE alone
+    [InlineData("01022000FB0000")]
+    [InlineData("01022000000003")]
+    public async Task AControllerWithoutLeBuffers_GetsPacketsAsItsSharedBuffersAllow(string leBufferSize)
+    {
+        await using var controller = new FakeController();
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Buffer_Size_V1, leBufferSize);
+        // 64 bytes per ACL packet, 2 packets in the controller; 255 bytes and 8 packets for synchronous data
+        controller.AnswerCommandComplete(HciOpCode.HCI_Read_Buffer_Size, "010510004000FF02000800");
+        (BleAdapter adapter, RemoteGattCharacteristic characteristic, _) = await ConnectAsync(controller)
+            .WaitAsync(TimeSpan.FromSeconds(5), Token);
+        await using BleAdapter owned = adapter;
+        controller.CompletePacketsAutomatically = false;
+        controller.StartRecording();
+
+        // 100 bytes with 7 bytes of L2CAP and ATT headers take both buffers
+        await characteristic.WriteWithoutResponseAsync(new byte[100], Token);
+        ValueTask waiting = characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token);
+        waiting.IsCompleted.ShouldBeFalse();
+        await controller.CompletePacketsAsync(0x0001);
+        await waiting;
+
+        // Each with an ACL header of 4 bytes
+        controller.AclPackets.Select(packet => packet.Packet.Length).ShouldBe([4 + 64, 4 + 43, 4 + 8]);
     }
 
     [Fact]

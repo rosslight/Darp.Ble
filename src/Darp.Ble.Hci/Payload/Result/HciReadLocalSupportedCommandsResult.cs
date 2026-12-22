@@ -101,6 +101,7 @@ public readonly partial record struct HciReadLocalSupportedCommandsResult(
             HciOpCode.HCI_Reset => IsSupported(5, 7),
 
             HciOpCode.HCI_Read_Local_Version_Information => IsSupported(14, 3),
+            HciOpCode.HCI_Read_Buffer_Size => IsSupported(14, 7),
             HciOpCode.HCI_Read_BD_ADDR => IsSupported(15, 1),
 
             HciOpCode.HCI_LE_Set_Event_Mask => IsSupported(25, 0),

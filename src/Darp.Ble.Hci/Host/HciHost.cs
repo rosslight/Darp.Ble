@@ -123,11 +123,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            var data = await QueryAcceptedCommandAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
-                    default,
-                    token
-                )
-                .ConfigureAwait(false);
+            (ushort aclPacketLength, int aclPacketCount) = await ReadAclBufferSizeAsync(token).ConfigureAwait(false);
             // Not every controller has the LE data packet length extension; links work without it, only slower
             await RunOptionalCommandAsync<
                 HciLeReadSuggestedDefaultDataLengthCommand,
@@ -146,11 +142,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            _leAclPacketQueue = new AclPacketQueue(
-                _transportLayer,
-                data.LeAclDataPacketLength,
-                data.TotalNumLeAclDataPackets
-            );
+            _leAclPacketQueue = new AclPacketQueue(_transportLayer, aclPacketLength, aclPacketCount);
         }
         catch (Exception e)
         {
@@ -162,6 +154,24 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             activity?.Dispose();
         }
+    }
+
+    /// <summary> Reads the length and number of the ACL packets the controller can buffer for LE links </summary>
+    private async Task<(ushort PacketLength, int PacketCount)> ReadAclBufferSizeAsync(CancellationToken token)
+    {
+        var le = await QueryAcceptedCommandAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+                default,
+                token
+            )
+            .ConfigureAwait(false);
+        if (le is { LeAclDataPacketLength: > 0, TotalNumLeAclDataPackets: > 0 })
+            return (le.LeAclDataPacketLength, le.TotalNumLeAclDataPackets);
+        // Zero: LE links share the BR/EDR buffers (Core Vol 4 Part E 7.8.2)
+        var shared = await QueryAcceptedCommandAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(default, token)
+            .ConfigureAwait(false);
+        if (shared is { AclDataPacketLength: > 0, TotalNumAclDataPackets: > 0 })
+            return (shared.AclDataPacketLength, shared.TotalNumAclDataPackets);
+        throw new HciException("The controller has no buffers for ACL data");
     }
 
     /// <summary> Runs a command and fails unless the controller accepted it </summary>

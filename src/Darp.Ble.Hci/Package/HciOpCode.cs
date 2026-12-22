@@ -33,6 +33,9 @@ public enum HciOpCode : ushort
     /// <summary> The <see cref="HciReadLocalSupportedFeaturesCommand"/> </summary>
     HCI_Read_Local_Supported_Features = 0x0003 | (HciOpCodeGroupField.Informational << 10),
 
+    /// <summary> The <see cref="HciReadBufferSizeCommand"/> </summary>
+    HCI_Read_Buffer_Size = 0x0005 | (HciOpCodeGroupField.Informational << 10),
+
     /// <summary> The <see cref="HciReadBdAddrCommand"/> </summary>
     HCI_Read_BD_ADDR = 0x0009 | (HciOpCodeGroupField.Informational << 10),
 

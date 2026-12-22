@@ -198,6 +198,7 @@ Darp.Ble.Hci.Package.HciOpCode.HCI_LE_Set_Extended_Scan_Response_Data = 8248 -> 
 Darp.Ble.Hci.Package.HciOpCode.HCI_LE_Set_Random_Address = 8197 -> Darp.Ble.Hci.Package.HciOpCode
 Darp.Ble.Hci.Package.HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length = 8228 -> Darp.Ble.Hci.Package.HciOpCode
 Darp.Ble.Hci.Package.HciOpCode.HCI_Read_BD_ADDR = 4105 -> Darp.Ble.Hci.Package.HciOpCode
+Darp.Ble.Hci.Package.HciOpCode.HCI_Read_Buffer_Size = 4101 -> Darp.Ble.Hci.Package.HciOpCode
 Darp.Ble.Hci.Package.HciOpCode.HCI_Read_Local_Supported_Commands = 4098 -> Darp.Ble.Hci.Package.HciOpCode
 Darp.Ble.Hci.Package.HciOpCode.HCI_Read_Local_Supported_Features = 4099 -> Darp.Ble.Hci.Package.HciOpCode
 Darp.Ble.Hci.Package.HciOpCode.HCI_Read_Local_Version_Information = 4097 -> Darp.Ble.Hci.Package.HciOpCode
@@ -934,6 +935,14 @@ Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryWriteBigEndian(System.Span<
 Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryWriteLittleEndian(System.Span<byte> destination) -> bool
 Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.Equals(Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand other) -> bool
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.GetByteCount() -> int
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.HciReadBufferSizeCommand() -> void
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryWriteBigEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryWriteLittleEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand
 Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.Equals(Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand other) -> bool
 Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.GetByteCount() -> int
@@ -1516,6 +1525,24 @@ Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryWriteBigEndian(System.Span<by
 Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryWriteLittleEndian(System.Span<byte> destination) -> bool
 Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.AclDataPacketLength.get -> ushort
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.AclDataPacketLength.init -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.Equals(Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult other) -> bool
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.GetByteCount() -> int
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.HciReadBufferSizeResult() -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.Status.get -> Darp.Ble.Hci.Payload.HciCommandStatus
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.Status.init -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.SynchronousDataPacketLength.get -> byte
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.SynchronousDataPacketLength.init -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TotalNumAclDataPackets.get -> ushort
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TotalNumAclDataPackets.init -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TotalNumSynchronousDataPackets.get -> ushort
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TotalNumSynchronousDataPackets.init -> void
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryWriteBigEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryWriteLittleEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult
 Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.Bits0.get -> ulong
 Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.Bits0.init -> void
@@ -1693,6 +1720,7 @@ override Darp.Ble.Hci.Payload.Command.HciLeSetExtendedScanResponseDataCommand.Ge
 override Darp.Ble.Hci.Payload.Command.HciLeSetRandomAddressCommand.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Command.HciLeWriteSuggestedDefaultDataLengthCommand.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.GetHashCode() -> int
+override Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedFeaturesCommand.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Command.HciReadLocalVersionInformationCommand.GetHashCode() -> int
@@ -1732,6 +1760,7 @@ override Darp.Ble.Hci.Payload.Result.HciLeSetExtendedScanResponseDataResult.GetH
 override Darp.Ble.Hci.Payload.Result.HciLeSetRandomAddressResult.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Result.HciLeWriteSuggestedDefaultDataLengthResult.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.GetHashCode() -> int
+override Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedFeaturesResult.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Result.HciReadLocalVersionInformationResult.GetHashCode() -> int
@@ -2097,6 +2126,13 @@ static Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryReadLittleEndian(Sys
 static Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.operator !=(Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand left, Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand right) -> bool
 static Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.operator ==(Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand left, Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand right) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.OpCode.get -> Darp.Ble.Hci.Package.HciOpCode
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.operator !=(Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand left, Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand right) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.operator ==(Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand left, Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand right) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand value) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand value, out int bytesRead) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand value) -> bool
+static Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.OpCode.get -> Darp.Ble.Hci.Package.HciOpCode
 static Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand value) -> bool
 static Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand value, out int bytesRead) -> bool
@@ -2348,6 +2384,12 @@ static Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryReadLittleEndian(Syste
 static Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.operator !=(Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult left, Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult right) -> bool
 static Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.operator ==(Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult left, Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult right) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.operator !=(Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult left, Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult right) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.operator ==(Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult left, Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult right) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult value) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult value, out int bytesRead) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult value) -> bool
+static Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult value) -> bool
 static Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult value) -> bool
@@ -2484,6 +2526,8 @@ static Darp.Ble.Hci.Payload.Result.HciSetExtendedScanParametersResult.operator =
 ~override Darp.Ble.Hci.Payload.Command.HciLeWriteSuggestedDefaultDataLengthCommand.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Command.HciReadBdAddrCommand.ToString() -> string
+~override Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.Equals(object obj) -> bool
+~override Darp.Ble.Hci.Payload.Command.HciReadBufferSizeCommand.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedCommandsCommand.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Command.HciReadLocalSupportedFeaturesCommand.Equals(object obj) -> bool
@@ -2558,6 +2602,8 @@ static Darp.Ble.Hci.Payload.Result.HciSetExtendedScanParametersResult.operator =
 ~override Darp.Ble.Hci.Payload.Result.HciLeWriteSuggestedDefaultDataLengthResult.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Result.HciReadBdAddrResult.ToString() -> string
+~override Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.Equals(object obj) -> bool
+~override Darp.Ble.Hci.Payload.Result.HciReadBufferSizeResult.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedCommandsResult.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Result.HciReadLocalSupportedFeaturesResult.Equals(object obj) -> bool
