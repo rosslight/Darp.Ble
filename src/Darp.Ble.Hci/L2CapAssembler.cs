@@ -60,7 +60,7 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
                 LogDropped("it continues no frame", packet);
                 return;
             default:
-                _logger?.LogWarning("Got unsupported packet boundary flag for packet {@Packet}", packet);
+                _logger?.LogUnsupportedPacketBoundaryFlag(_connectionHandle, packet);
                 return;
         }
 
@@ -81,13 +81,7 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
     }
 
     private void LogDropped(string reason, HciAclPacket packet) =>
-        _logger?.LogWarning(
-            "Connection [0x{ConnectionHandle:X3}]: Dropped an L2CAP frame because {Reason}: {Assembled} bytes before packet {@Packet}",
-            _connectionHandle,
-            reason,
-            _frame.Count,
-            packet
-        );
+        _logger?.LogL2CapFrameDropped(_connectionHandle, reason, _frame.Count, packet);
 
     private void PublishL2CapPdu(L2CapPdu l2Cap)
     {

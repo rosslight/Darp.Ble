@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using Darp.Ble.Hci.Payload.Event;
+using Darp.Ble.Hci.Payload.L2Cap;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Hci;
@@ -19,11 +20,6 @@ internal static class L2CapSignaling
     // Code, identifier and data length
     private const int HeaderLength = 4;
 
-    private const byte CommandReject = 0x01;
-    private const byte DisconnectionRequest = 0x06;
-    private const byte ConnectionParameterUpdateRequest = 0x12;
-    private const byte ConnectionParameterUpdateResponse = 0x13;
-
     private const ushort CommandNotUnderstood = 0x0000;
     private const ushort SignalingMtuExceeded = 0x0001;
     private const ushort InvalidChannel = 0x0002;
@@ -37,11 +33,12 @@ internal static class L2CapSignaling
             LogMalformed(connection, frame);
             return;
         }
-        byte code = frame[0];
+        var code = (L2CapSignalingCode)frame[0];
         byte identifier = frame[1];
         ReadOnlySpan<byte> data = frame[HeaderLength..];
-        connection.Logger?.LogDebug(
-            "Connection [0x{ConnectionHandle:X3}]: Received signalling command 0x{Code:X2} with identifier {Identifier}",
+        connection.Logger?.LogSignalingPacketTransmission(
+            "Controller",
+            "Host",
             connection.ConnectionHandle,
             code,
             identifier
@@ -50,7 +47,7 @@ internal static class L2CapSignaling
             return;
         if (frame.Length > Mtu)
         {
-            Answer(connection, CommandReject, identifier, [SignalingMtuExceeded, Mtu]);
+            Reject(connection, identifier, [SignalingMtuExceeded, Mtu]);
             return;
         }
         // One command fills the frame
@@ -62,17 +59,23 @@ internal static class L2CapSignaling
         switch (code)
         {
             // The app chose the connection interval and has no say in a change, so it stays. Only a peripheral may ask
-            case ConnectionParameterUpdateRequest when connection.Role is HciLeConnectionRole.Central:
-                Answer(connection, ConnectionParameterUpdateResponse, identifier, [ConnectionParametersRejected]);
+            case L2CapSignalingCode.L2CAP_CONNECTION_PARAMETER_UPDATE_REQ
+                when connection.Role is HciLeConnectionRole.Central:
+                Answer(
+                    connection,
+                    L2CapSignalingCode.L2CAP_CONNECTION_PARAMETER_UPDATE_RSP,
+                    identifier,
+                    [ConnectionParametersRejected]
+                );
                 break;
             // There is no such channel. The reject names this host's end first, as the request does
-            case DisconnectionRequest when data.Length == 2 * sizeof(ushort):
+            case L2CapSignalingCode.L2CAP_DISCONNECTION_REQ when data.Length == 2 * sizeof(ushort):
                 ushort localChannel = BinaryPrimitives.ReadUInt16LittleEndian(data);
                 ushort remoteChannel = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
-                Answer(connection, CommandReject, identifier, [InvalidChannel, localChannel, remoteChannel]);
+                Reject(connection, identifier, [InvalidChannel, localChannel, remoteChannel]);
                 break;
             default:
-                Answer(connection, CommandReject, identifier, [CommandNotUnderstood]);
+                Reject(connection, identifier, [CommandNotUnderstood]);
                 break;
         }
     }
@@ -82,8 +85,7 @@ internal static class L2CapSignaling
         if (connection.Logger?.IsEnabled(LogLevel.Warning) is not true)
             return;
         // The peer decides on the length of the frame, so the log gets only its start
-        connection.Logger.LogWarning(
-            "Connection [0x{ConnectionHandle:X3}]: Dropped a malformed signalling frame of {Length} bytes: {Start}",
+        connection.Logger.LogMalformedSignalingFrameDropped(
             connection.ConnectionHandle,
             frame.Length,
             Convert.ToHexString(frame[..Math.Min(frame.Length, Mtu)])
@@ -91,20 +93,28 @@ internal static class L2CapSignaling
     }
 
     /// <summary> Responses are never answered, not even with a reject </summary>
-    private static bool IsResponse(byte code) =>
+    private static bool IsResponse(L2CapSignalingCode code) =>
         code
-            is CommandReject
-                or 0x03
-                or 0x05
-                or 0x07
-                or 0x09
-                or 0x0B
-                or ConnectionParameterUpdateResponse
-                or 0x15
-                or 0x18
-                or 0x1A;
+            is L2CapSignalingCode.L2CAP_COMMAND_REJECT_RSP
+                or L2CapSignalingCode.L2CAP_CONNECTION_RSP
+                or L2CapSignalingCode.L2CAP_CONFIGURATION_RSP
+                or L2CapSignalingCode.L2CAP_DISCONNECTION_RSP
+                or L2CapSignalingCode.L2CAP_ECHO_RSP
+                or L2CapSignalingCode.L2CAP_INFORMATION_RSP
+                or L2CapSignalingCode.L2CAP_CONNECTION_PARAMETER_UPDATE_RSP
+                or L2CapSignalingCode.L2CAP_LE_CREDIT_BASED_CONNECTION_RSP
+                or L2CapSignalingCode.L2CAP_CREDIT_BASED_CONNECTION_RSP
+                or L2CapSignalingCode.L2CAP_CREDIT_BASED_RECONFIGURE_RSP;
 
-    private static void Answer(AclConnection connection, byte code, byte identifier, ReadOnlySpan<ushort> data)
+    private static void Reject(AclConnection connection, byte identifier, ReadOnlySpan<ushort> reasonAndData) =>
+        Answer(connection, L2CapSignalingCode.L2CAP_COMMAND_REJECT_RSP, identifier, reasonAndData);
+
+    private static void Answer(
+        AclConnection connection,
+        L2CapSignalingCode code,
+        byte identifier,
+        ReadOnlySpan<ushort> data
+    )
     {
         const int l2CapHeaderLength = 4;
         int dataLength = data.Length * sizeof(ushort);
@@ -114,11 +124,18 @@ internal static class L2CapSignaling
         BinaryPrimitives.WriteUInt16LittleEndian(bytes, (ushort)(HeaderLength + dataLength));
         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2), ChannelId);
         Span<byte> command = bytes.AsSpan(l2CapHeaderLength);
-        command[0] = code;
+        command[0] = (byte)code;
         command[1] = identifier;
         BinaryPrimitives.WriteUInt16LittleEndian(command[2..], (ushort)dataLength);
         for (var i = 0; i < data.Length; i++)
             BinaryPrimitives.WriteUInt16LittleEndian(command[(HeaderLength + i * sizeof(ushort))..], data[i]);
+        connection.Logger?.LogSignalingPacketTransmission(
+            "Host",
+            "Controller",
+            connection.ConnectionHandle,
+            code,
+            identifier
+        );
         connection.AclPacketQueue.Post(connection.ConnectionHandle, bytes, length, isAnswer: true);
     }
 }
