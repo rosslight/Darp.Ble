@@ -28,9 +28,6 @@ internal sealed class MockLink
     private Action? _failOutstanding;
     private bool _down;
 
-    // The MTU of the link: the default until the central's exchange
-    private int _mtu = 23;
-
     public MockLink(
         MockCentralDriver central,
         IConnectionSink centralSink,
@@ -109,12 +106,8 @@ internal sealed class MockLink
         return descriptor;
     }
 
-    /// <summary> The central agreed on the MTU of the link </summary>
-    public void AgreeOnMtu(int mtu)
-    {
-        lock (_lock)
-            _mtu = mtu;
-    }
+    /// <summary> The MTU of the link: the default until the central's exchange </summary>
+    public int Mtu { get; set; } = 23;
 
     /// <summary> The central reads; the peripheral's handler answers </summary>
     public Task<byte[]> ReadAsync(GattAttributeDefinition characteristic) =>
@@ -158,19 +151,16 @@ internal sealed class MockLink
     }
 
     /// <summary> The peripheral notifies; the central gets it while it subscribed, as a peripheral's stack decides </summary>
-    /// <remarks> A longer value is cut to what one notification carries, the MTU less its header, as ATT does </remarks>
     public void Notify(GattCharacteristicDefinition characteristic, ReadOnlySpan<byte> value)
     {
-        int mtu;
         lock (_lock)
         {
             if (_down)
                 throw new IOException("The mock link is down");
             if (!_subscribed.Contains(characteristic))
                 return;
-            mtu = _mtu;
         }
-        _centralSink.OnNotification(GetCharacteristic(characteristic), value[..Math.Min(value.Length, mtu - 3)]);
+        _centralSink.OnNotification(GetCharacteristic(characteristic), value);
     }
 
     public void DisconnectFromCentral()

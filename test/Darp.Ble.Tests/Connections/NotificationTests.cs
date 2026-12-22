@@ -36,18 +36,20 @@ public sealed class NotificationTests
     }
 
     [Fact]
-    public async Task ANotificationLongerThanTheMtuAllows_ArrivesCutToIt_AsOverTheAir()
+    public async Task ANotificationLongerThanTheCentralTakes_IsRejected_AndTheLongestOneArrivesWhole()
     {
         await using BleAdapter adapter = await OpenAsync();
         (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
         using NotificationStream<byte[]> stream = measurement.Subscribe();
         await measurement.EnableNotificationsAsync(Token);
-        byte[] value = [.. Enumerable.Range(0, 300).Select(i => (byte)i)];
-
-        await (_measurement ?? throw new InvalidOperationException("Not hosted")).NotifyAsync(central, value, Token);
-
         // A notification carries what a write can: the MTU less the header
         int max = adapter.Central.Connections.Single().MaxWritePayloadLength;
+        byte[] value = [.. Enumerable.Range(0, max + 1).Select(i => (byte)i)];
+
+        central.MaxNotificationLength.ShouldBe(max);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () => await NotifyAsync(central, value));
+        await NotifyAsync(central, value[..max]);
+
         (await stream.FirstAsync(Token)).ShouldBe(value[..max]);
     }
 

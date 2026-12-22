@@ -10,4 +10,10 @@ internal sealed class WinRTCentralLink(string deviceId, BleAddress address) : IC
     public string DeviceId { get; } = deviceId;
 
     public BleAddress Address { get; } = address;
+
+    /// <summary> The default until Windows reports the MTU of a session </summary>
+    public int Mtu { get; private set; } = 23;
+
+    /// <summary> Keeps the largest MTU a session of the device reported: an MTU never shrinks. Called under the driver's lock </summary>
+    public void GrowMtu(int mtu) => Mtu = Math.Max(Mtu, mtu);
 }

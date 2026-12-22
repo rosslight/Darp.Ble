@@ -17,6 +17,7 @@ public static class LocalCharacteristicExtensions
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted the notification, only the wait ends </param>
     /// <returns> A task that completes once the backend accepted the notification </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedCentral.MaxNotificationLength"/> </exception>
     public static ValueTask NotifyAsync(
         this ILocalCharacteristic<Properties.Notify> characteristic,
         ConnectedCentral central,
@@ -35,6 +36,7 @@ public static class LocalCharacteristicExtensions
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted the notification, only the wait ends </param>
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <returns> A task that completes once the backend accepted the notification </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedCentral.MaxNotificationLength"/> </exception>
     public static ValueTask NotifyAsync<T>(
         this ITypedLocalCharacteristic<T, Properties.Notify> characteristic,
         ConnectedCentral central,
@@ -50,6 +52,7 @@ public static class LocalCharacteristicExtensions
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <typeparam name="TOther"> The other property marker </typeparam>
     /// <returns> A task that completes once the backend accepted the notification </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedCentral.MaxNotificationLength"/> </exception>
     public static ValueTask NotifyAsync<T, TOther>(
         this ITypedLocalCharacteristic<T, Properties.Notify, TOther> characteristic,
         ConnectedCentral central,
@@ -67,6 +70,7 @@ public static class LocalCharacteristicExtensions
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <typeparam name="TOther"> The other property marker </typeparam>
     /// <returns> A task that completes once the backend accepted the notification </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedCentral.MaxNotificationLength"/> </exception>
     public static ValueTask NotifyAsync<T, TOther>(
         this ITypedLocalCharacteristic<T, TOther, Properties.Notify> characteristic,
         ConnectedCentral central,
@@ -96,6 +100,7 @@ public static class LocalCharacteristicExtensions
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <returns> A task that completes once every central's notification was accepted or skipped </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than 512 bytes, the longest value of an attribute, so it fits no central </exception>
     public static ValueTask NotifyAllAsync<T>(
         this ITypedLocalCharacteristic<T, Properties.Notify> characteristic,
         T value,
@@ -109,6 +114,7 @@ public static class LocalCharacteristicExtensions
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <typeparam name="TOther"> The other property marker </typeparam>
     /// <returns> A task that completes once every central's notification was accepted or skipped </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than 512 bytes, the longest value of an attribute, so it fits no central </exception>
     public static ValueTask NotifyAllAsync<T, TOther>(
         this ITypedLocalCharacteristic<T, Properties.Notify, TOther> characteristic,
         T value,
@@ -124,6 +130,7 @@ public static class LocalCharacteristicExtensions
     /// <typeparam name="T"> The type of the value </typeparam>
     /// <typeparam name="TOther"> The other property marker </typeparam>
     /// <returns> A task that completes once every central's notification was accepted or skipped </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The value is longer than 512 bytes, the longest value of an attribute, so it fits no central </exception>
     public static ValueTask NotifyAllAsync<T, TOther>(
         this ITypedLocalCharacteristic<T, TOther, Properties.Notify> characteristic,
         T value,

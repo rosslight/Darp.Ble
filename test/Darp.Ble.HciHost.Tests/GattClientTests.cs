@@ -244,6 +244,24 @@ public sealed class GattClientTests
     }
 
     [Fact]
+    public async Task AtTheLargestMtu_AWriteCarriesTheLongestAttributeValue_AndNoMore()
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = Battery(controller, mtu: 517);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic control = (
+            await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
+        )[1];
+
+        connection.MaxWritePayloadLength.ShouldBe(512);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => control.WriteAsync(Counting(513), Token));
+        await control.WriteAsync(Counting(512), Token);
+
+        peripheral.ValueOf(_control).ShouldBe(Counting(512));
+    }
+
+    [Fact]
     public async Task ALongReadCancelledAfterItWasSent_SendsNoFurtherTransaction()
     {
         await using var controller = new FakeController();

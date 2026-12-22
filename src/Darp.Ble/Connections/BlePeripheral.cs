@@ -316,6 +316,8 @@ public sealed class BlePeripheral
         CancellationToken cancellationToken
     )
     {
+        // Too long for every central, so not one central's failure
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, AttPayload.MaxValueLength);
         ConnectedCentral[] recipients;
         lock (_lock)
             recipients = [.. _centrals.Values];

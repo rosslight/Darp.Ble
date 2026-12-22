@@ -13,7 +13,7 @@ internal sealed class MockConnectionDriver(MockLink link) : IConnectionDriver
     public Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request)
     {
         int mtu = Math.Min(clientMtu, PeripheralMtu);
-        _link.AgreeOnMtu(mtu);
+        _link.Mtu = mtu;
         return Task.FromResult(mtu);
     }
 

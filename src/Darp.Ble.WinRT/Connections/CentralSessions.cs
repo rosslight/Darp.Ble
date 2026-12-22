@@ -41,6 +41,9 @@ internal sealed class CentralSessions<TSession, TCentral>
         return (connection.Central, isNewCentral, isNewSession);
     }
 
+    /// <summary> The central of a session; null once the session closed or its connection ended </summary>
+    public TCentral? Find(TSession session) => _bySession.GetValueOrDefault(session)?.Central;
+
     /// <summary> A session closed; returns the central when that ended its connection </summary>
     public TCentral? Close(TSession session)
     {

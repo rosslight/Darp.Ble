@@ -9,4 +9,6 @@ internal sealed class MockCentralConnection(MockLink link, BleAddress address) :
     public MockLink Link { get; } = link;
 
     public BleAddress Address { get; } = address;
+
+    public int Mtu => Link.Mtu;
 }

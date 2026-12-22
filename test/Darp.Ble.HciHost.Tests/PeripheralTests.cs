@@ -333,6 +333,32 @@ public sealed class PeripheralTests
     }
 
     [Fact]
+    public async Task ACentralThatAsksForALargerMtu_GetsNotificationsUpToTheLongestAttributeValue()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HostAsync(controller);
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
+        byte[] longest = [.. Enumerable.Range(0, 512).Select(i => (byte)i)];
+
+        connected.MaxNotificationLength.ShouldBe(20);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
+            await _level!.NotifyAsync(connected, longest, Token)
+        );
+        // An MTU of 517 has room for 514 bytes, but an attribute value has at most 512
+        await central.RequestAsync(0x02, 0x05, 0x02);
+        connected.MaxNotificationLength.ShouldBe(512);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
+            await _level!.NotifyAsync(connected, new byte[513], Token)
+        );
+        await _level!.NotifyAsync(connected, longest, Token);
+
+        (await central.NextNotificationAsync()).Value.ShouldBe(longest);
+    }
+
+    [Fact]
     public async Task ACentralThatDisconnects_EndsItsConnection()
     {
         await using var controller = new FakeController();

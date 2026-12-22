@@ -54,6 +54,8 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
 
     public BleAddress Address { get; }
 
+    public int Mtu => Connection.AttMtu;
+
     public AclConnection Connection { get; }
 
     /// <summary> Whether the core learned of the link; guarded by the peripheral driver </summary>
@@ -223,7 +225,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         return [(byte)configuration, (byte)(configuration >> 8)];
     }
 
-    /// <summary> Sends a notification once the controller has a buffer for it; longer values are cut to the MTU, as ATT does </summary>
+    /// <summary> Sends a notification once the controller has a buffer for it </summary>
     public ValueTask NotifyAsync(
         GattCharacteristicDefinition characteristic,
         ReadOnlyMemory<byte> value,
@@ -236,9 +238,8 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
             isOn = IsOn(_configurations.GetValueOrDefault(characteristic));
         if (!isOn)
             return ValueTask.CompletedTask;
-        int length = Math.Min(value.Length, Connection.AttMtu - 3);
         return Connection.SendGattPacketAsync(
-            new AttHandleValueNtf { Handle = _database.ValueHandleOf(characteristic), Value = value[..length] },
+            new AttHandleValueNtf { Handle = _database.ValueHandleOf(characteristic), Value = value },
             onHandOff: null,
             cancellationToken
         );

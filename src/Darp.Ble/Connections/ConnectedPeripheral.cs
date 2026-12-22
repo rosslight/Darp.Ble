@@ -9,11 +9,8 @@ namespace Darp.Ble.Connections;
 /// <summary> A connection to a peripheral, from the central side. It ends once; afterwards it cannot be used again </summary>
 public sealed class ConnectedPeripheral : IAsyncDisposable
 {
-    /// <summary> The largest ATT MTU the core uses: the longest attribute value (512) plus a write's header (5) </summary>
+    /// <summary> The largest ATT MTU the core uses: the longest attribute value (512) plus the header of a prepared write (5) </summary>
     private const int ClientMtu = 517;
-
-    /// <summary> The header of a write request: the opcode and the attribute handle </summary>
-    private const int WriteHeaderLength = 3;
 
     private readonly BleCentral _central;
     private readonly IConnectionDriver _driver;
@@ -119,7 +116,10 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     }
 
     /// <summary> The longest value a write can carry, from the MTU agreed when connecting; it may grow later, e.g. on Windows </summary>
-    /// <remarks> Longer writes are rejected on every backend; a notification longer than this is cut to it </remarks>
+    /// <remarks>
+    /// At most 512 bytes, the longest value of an attribute. Longer writes are rejected on every backend; a notification
+    /// carries no more than this either
+    /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
     /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
@@ -140,17 +140,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     public ValueTask DisposeAsync() => new(DisconnectAsync(CancellationToken.None));
 
     /// <summary> Rejects a value one write cannot carry; long writes would need prepared writes, which are left out </summary>
-    internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value)
-    {
-        if (value.Length > _maxWritePayloadLength)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(value),
-                value.Length,
-                $"A write on this connection carries at most {_maxWritePayloadLength} bytes"
-            );
-        }
-    }
+    internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value) =>
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxWritePayloadLength);
 
     /// <summary> Runs a request of this connection once the earlier ones ended </summary>
     internal Task<T> RunAsync<T>(
@@ -282,7 +273,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     private void GrowMtu(int mtu)
     {
         lock (_lock)
-            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, mtu - WriteHeaderLength);
+            _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, AttPayload.MaxLength(mtu));
     }
 
     /// <summary> Ends the connection exactly once; the first reason wins </summary>

@@ -28,6 +28,9 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         BleUuid.FromUInt16(0x1813),
     ];
 
+    // The opcode and the attribute handle
+    private const int NotificationHeaderLength = 3;
+
     private readonly Radio _radio = radio;
     private readonly Lock _lock = new();
 
@@ -170,10 +173,10 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         );
         if (client is null)
             return;
-        // Longer values are cut to what the client takes, as ATT does
-        int length = Math.Min(value.Length, client.MaxNotificationSize);
+        // The core checked the link's MTU; Windows would cut a value longer than this client takes without a word
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, client.MaxNotificationSize);
         GattClientNotificationResult result = await native
-            .NotifyValueAsync(value[..length].ToArray().AsBuffer(), client)
+            .NotifyValueAsync(value.ToArray().AsBuffer(), client)
             .AsTask()
             .ConfigureAwait(false);
         if (result.Status is not GattCommunicationStatus.Success)
@@ -200,6 +203,8 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     {
         string deviceId = session.DeviceId.Id;
         BleAddress address = await AddressOfAsync(deviceId).ConfigureAwait(false);
+        // Before the session is recorded: a native call that fails leaves no central behind the core does not know
+        int mtu = session.MaxPduSize;
         lock (_announcing)
         {
             (WinRTCentralLink? link, bool isNewCentral, bool isNewSession) = _sessions.Resolve(deviceId, session, () =>
@@ -207,12 +212,15 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
             );
             if (link is null)
                 return null;
+            link.GrowMtu(mtu);
             if (isNewCentral)
                 Sink.OnCentralConnected(link);
             if (isNewSession)
             {
                 session.SessionStatusChanged += OnSessionStatusChanged;
-                // It may have closed before the handler was attached
+                session.MaxPduSizeChanged += OnMaxPduSizeChanged;
+                // Its MTU may have grown, or it may have closed, before the handlers were attached
+                link.GrowMtu(session.MaxPduSize);
                 if (session.SessionStatus is GattSessionStatus.Closed)
                 {
                     Close(session);
@@ -237,8 +245,13 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
                 List<WinRTCentralLink> links = [];
                 foreach (GattSubscribedClient client in native.SubscribedClients)
                 {
-                    if (await ResolveAsync(client.Session).ConfigureAwait(false) is { } link)
-                        links.Add(link);
+                    if (await ResolveAsync(client.Session).ConfigureAwait(false) is not { } link)
+                        continue;
+                    // What Windows applies to notifications, in case the session still reports less
+                    int mtu = client.MaxNotificationSize + NotificationHeaderLength;
+                    lock (_announcing)
+                        link.GrowMtu(mtu);
+                    links.Add(link);
                 }
                 (IReadOnlyList<WinRTCentralLink> added, IReadOnlyList<WinRTCentralLink> removed) =
                     _subscriptions.Update(characteristic, links);
@@ -259,6 +272,12 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         }
     }
 
+    private void OnMaxPduSizeChanged(GattSession sender, object args)
+    {
+        lock (_announcing)
+            _sessions.Find(sender)?.GrowMtu(sender.MaxPduSize);
+    }
+
     private void OnSessionStatusChanged(GattSession sender, GattSessionStatusChangedEventArgs args)
     {
         if (args.Status is GattSessionStatus.Closed)
@@ -269,6 +288,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     private void Close(GattSession session)
     {
         session.SessionStatusChanged -= OnSessionStatusChanged;
+        session.MaxPduSizeChanged -= OnMaxPduSizeChanged;
         lock (_announcing)
         {
             if (_sessions.Close(session) is { } link)
