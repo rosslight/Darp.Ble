@@ -4,8 +4,9 @@ namespace Darp.Ble.WinRT.Connections;
 
 /// <summary>
 /// One central per device for as long as its connection lasts, across the GATT sessions Windows hands out. A connection
-/// ends when its last session closed or this app ended it; the device's next activity is a new connection, and late
-/// callbacks of the old sessions are ignored. Not thread-safe: its owner calls it under its own lock.
+/// ends when one of its sessions closed, as they all close with the link, or when this app ended it; the device's next
+/// activity is a new connection, and late callbacks of the old sessions are ignored. Not thread-safe: its owner calls it
+/// under its own lock.
 /// Generic over the session and central types so the bookkeeping builds and is tested without Windows
 /// </summary>
 internal sealed class CentralSessions<TSession, TCentral>
@@ -13,69 +14,64 @@ internal sealed class CentralSessions<TSession, TCentral>
     where TCentral : class
 {
     private readonly Dictionary<string, Connection> _byDevice = new(StringComparer.Ordinal);
-    private readonly Dictionary<TSession, Connection> _bySession = new(ReferenceEqualityComparer.Instance);
 
-    // Closed sessions, so their late callbacks do not bring an ended connection back; weak, so they can go away
-    private readonly ConditionalWeakTable<TSession, object> _closed = [];
+    // Weak: Windows hands out a new session with almost every request, and each one that is kept costs handles in Windows'
+    // Bluetooth service. Outlives the connection, so late callbacks do not bring it back: once the device connects again,
+    // its old sessions say they are active too
+    private readonly ConditionalWeakTable<TSession, Connection> _bySession = [];
 
     /// <summary>
-    /// The central of the session's device; null for a session that closed. Says whether the central and the session
-    /// are new, so each session can be watched for closing and each central announced once
+    /// The central of the session's device; null for a session whose connection ended. Says whether the connection is
+    /// new, so its central is announced and this session watched: it is the one that is kept until the connection ends
     /// </summary>
-    public (TCentral? Central, bool IsNewCentral, bool IsNewSession) Resolve(
-        string deviceId,
-        TSession session,
-        Func<TCentral> create
-    )
+    public (TCentral? Central, bool IsNew) Resolve(string deviceId, TSession session, Func<TCentral> create)
     {
-        if (_closed.TryGetValue(session, out _))
-            return (null, false, false);
-        bool isNewCentral = !_byDevice.TryGetValue(deviceId, out Connection? connection);
+        if (_bySession.TryGetValue(session, out Connection? connection))
+            return (connection.HasEnded ? null : connection.Central, false);
+        bool isNew = !_byDevice.TryGetValue(deviceId, out connection);
         if (connection is null)
         {
-            connection = new Connection(deviceId, create());
+            connection = new Connection(deviceId, create(), session);
             _byDevice[deviceId] = connection;
         }
-        bool isNewSession = connection.Sessions.Add(session);
-        _bySession[session] = connection;
-        return (connection.Central, isNewCentral, isNewSession);
+        _bySession.Add(session, connection);
+        return (connection.Central, isNew);
     }
 
-    /// <summary> The central of a session; null once the session closed or its connection ended </summary>
-    public TCentral? Find(TSession session) => _bySession.GetValueOrDefault(session)?.Central;
+    /// <summary> The central of a session; null once its connection ended </summary>
+    public TCentral? Find(TSession session) =>
+        _bySession.TryGetValue(session, out Connection? connection) && !connection.HasEnded ? connection.Central : null;
 
-    /// <summary> A session closed; returns the central when that ended its connection </summary>
+    /// <summary> A session closed, so its link is down; returns the central when that ended its connection </summary>
     public TCentral? Close(TSession session)
     {
-        _closed.AddOrUpdate(session, session);
-        if (!_bySession.Remove(session, out Connection? connection))
+        if (Find(session) is not { } central)
             return null;
-        connection.Sessions.Remove(session);
-        if (connection.Sessions.Count > 0)
-            return null;
-        _byDevice.Remove(connection.DeviceId);
-        return connection.Central;
+        End(central);
+        return central;
     }
 
-    /// <summary> This app ended the central's connection; returns false when it had ended already </summary>
+    /// <summary> The central's connection ended; returns false when it had ended already </summary>
     public bool End(TCentral central)
     {
         Connection? connection = _byDevice.Values.FirstOrDefault(c => ReferenceEquals(c.Central, central));
         if (connection is null)
             return false;
+        connection.End();
         _byDevice.Remove(connection.DeviceId);
-        foreach (TSession session in connection.Sessions)
-        {
-            _bySession.Remove(session);
-            _closed.AddOrUpdate(session, session);
-        }
         return true;
     }
 
-    private sealed class Connection(string deviceId, TCentral central)
+    private sealed class Connection(string deviceId, TCentral central, TSession watched)
     {
         public string DeviceId { get; } = deviceId;
         public TCentral Central { get; } = central;
-        public HashSet<TSession> Sessions { get; } = new(ReferenceEqualityComparer.Instance);
+
+        // Kept because Windows raises no events of a session nobody holds; null once the connection ended
+        private TSession? _watched = watched;
+
+        public bool HasEnded => _watched is null;
+
+        public void End() => _watched = null;
     }
 }
