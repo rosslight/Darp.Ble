@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using Darp.BinaryObjects;
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
@@ -16,7 +18,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     private readonly AttributeDatabase _database;
     private readonly AttServer _server;
     private readonly TimeProvider _timeProvider;
-    private readonly Action<HciHostCentralLink> _onIndicationTimeout;
+    private readonly Action<HciHostCentralLink> _onTransactionTimeout;
     private readonly TaskCompletionSource<DisconnectInfo> _down = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -28,8 +30,16 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     private readonly Dictionary<GattCharacteristicDefinition, ushort> _configurations = [];
     private ushort _serviceChangedConfiguration;
 
-    // The Service Changed indication waiting for its confirmation; once it timed out it stays, so nothing more is indicated
-    private Indication? _outstanding;
+    // The request of the central whose answer did not go to the transport yet
+    private Transaction? _request;
+
+    // The Service Changed indication waiting for its confirmation
+    private Transaction? _indication;
+
+    // Cancelled once one of them took longer than the ATT timeout: ATT failed on the link, so what the server and the app
+    // still send, also what waits for a buffer of the controller, is dropped
+    private readonly CancellationTokenSource _attFailure = new();
+    private readonly CancellationToken _attFailed;
 
     // Services changed again while an indication was outstanding; indicated once it is confirmed
     private bool _changedWhileIndicating;
@@ -40,12 +50,13 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         AttributeDatabase database,
         IGattServerSink sink,
         TimeProvider timeProvider,
-        Action<HciHostCentralLink> onIndicationTimeout
+        Action<HciHostCentralLink> onTransactionTimeout
     )
     {
         Connection = connection;
+        _attFailed = _attFailure.Token;
         _timeProvider = timeProvider;
-        _onIndicationTimeout = onIndicationTimeout;
+        _onTransactionTimeout = onTransactionTimeout;
         Address = address;
         _database = database;
         _sink = sink;
@@ -64,18 +75,60 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// <summary> Why the link went down before the core learned of it; guarded by the peripheral driver </summary>
     public DisconnectInfo? PendingEnd { get; set; }
 
-    /// <summary> Whether the central left an indication unconfirmed for the ATT timeout </summary>
-    public bool IndicationTimedOut
-    {
-        get
-        {
-            lock (_lock)
-                return _outstanding is { TimedOut: true };
-        }
-    }
+    /// <summary> Whether a request of the central or an indication to it took longer than the ATT timeout </summary>
+    public bool TimedOut => _attFailed.IsCancellationRequested;
 
     /// <summary> Completes once the link is down </summary>
     public Task<DisconnectInfo> Down => _down.Task;
+
+    /// <summary> A request of the central arrived; it has to be answered within the ATT timeout, or the link is taken down </summary>
+    /// <returns> Whether to serve it. A central waits for the answer to a request before it sends the next, so one that
+    /// comes earlier is ignored, as is one after the timeout </returns>
+    public bool TryStartRequest()
+    {
+        lock (_lock)
+        {
+            if (TimedOut || _request is not null || _down.Task.IsCompleted)
+                return false;
+            var request = new Transaction();
+            _request = request;
+            StartTimer(request);
+            return true;
+        }
+    }
+
+    /// <summary> Answers the request. It ends once the answer goes to the transport, before the next request can follow </summary>
+    public void Answer<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAttPdu>(
+        TAttPdu answer
+    )
+        where TAttPdu : IAttPdu, IBinaryWritable => _ = AnswerAsync(answer);
+
+    private async Task AnswerAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAttPdu
+    >(TAttPdu answer)
+        where TAttPdu : IAttPdu, IBinaryWritable
+    {
+        try
+        {
+            await Connection
+                .SendGattPacketAsync(answer, onHandOff: EndRequest, CancellationToken.None, released: _attFailed)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is Hci.Exceptions.HciException or OperationCanceledException)
+        {
+            // The link went down or the request timed out: nobody waits for the answer
+        }
+    }
+
+    /// <summary> The request is over: its answer goes to the transport, or it gets none as the central's connection ends </summary>
+    public void EndRequest()
+    {
+        lock (_lock)
+        {
+            _request?.Timer?.Dispose();
+            _request = null;
+        }
+    }
 
     /// <summary> The central wrote a CCCD; the core learns when notifications turn on or off </summary>
     /// <returns> Whether the value fits the characteristic; one that does not leaves the CCCD as it was </returns>
@@ -132,17 +185,17 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// </summary>
     public void IndicateServiceChanged()
     {
-        var indication = new Indication();
+        var indication = new Transaction();
         lock (_lock)
         {
-            if (_down.Task.IsCompleted || (_serviceChangedConfiguration & IndicationBit) == 0)
+            if (TimedOut || _down.Task.IsCompleted || (_serviceChangedConfiguration & IndicationBit) == 0)
                 return;
-            if (_outstanding is not null)
+            if (_indication is not null)
             {
                 _changedWhileIndicating = true;
                 return;
             }
-            _outstanding = indication;
+            _indication = indication;
         }
         _ = SendServiceChangedAsync(indication);
     }
@@ -150,10 +203,10 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// <summary> The central confirmed an indication </summary>
     public void OnIndicationConfirmed()
     {
-        Indication? next;
+        Transaction? next;
         lock (_lock)
         {
-            if (_outstanding is not { TimedOut: false } confirmed)
+            if (TimedOut || _indication is not { } confirmed)
                 return;
             confirmed.Timer?.Dispose();
             bool again =
@@ -161,14 +214,14 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
                 && (_serviceChangedConfiguration & IndicationBit) != 0
                 && !_down.Task.IsCompleted;
             _changedWhileIndicating = false;
-            next = again ? new Indication() : null;
-            _outstanding = next;
+            next = again ? new Transaction() : null;
+            _indication = next;
         }
         if (next is not null)
             _ = SendServiceChangedAsync(next);
     }
 
-    private async Task SendServiceChangedAsync(Indication indication)
+    private async Task SendServiceChangedAsync(Transaction indication)
     {
         if (_database.ServiceChangedHandle is not { } handle)
             return;
@@ -178,42 +231,48 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
                 .SendGattPacketAsync(
                     new AttHandleValueInd { Handle = handle, Value = new byte[] { 0x01, 0x00, 0xFF, 0xFF } },
                     onHandOff: () => StartIndicationTimer(indication),
-                    CancellationToken.None
+                    CancellationToken.None,
+                    released: _attFailed
                 )
                 .ConfigureAwait(false);
         }
-        catch (Hci.Exceptions.HciException)
+        catch (Exception e) when (e is Hci.Exceptions.HciException or OperationCanceledException)
         {
-            // The link went down; the central discovers again when it reconnects
+            // The link went or goes down; the central discovers again when it reconnects
         }
     }
 
     // The ATT timeout starts once the indication goes to the transport, before its confirmation can arrive
-    private void StartIndicationTimer(Indication indication)
+    private void StartIndicationTimer(Transaction indication)
     {
         lock (_lock)
         {
-            if (!ReferenceEquals(_outstanding, indication) || _down.Task.IsCompleted)
-                return;
-            indication.Timer = _timeProvider.CreateTimer(
-                _ => OnIndicationTimeout(indication),
-                state: null,
-                AttTimeout,
-                Timeout.InfiniteTimeSpan
-            );
+            if (ReferenceEquals(_indication, indication) && !_down.Task.IsCompleted)
+                StartTimer(indication);
         }
     }
 
-    private void OnIndicationTimeout(Indication indication)
+    // Under the lock
+    private void StartTimer(Transaction transaction) =>
+        transaction.Timer = _timeProvider.CreateTimer(
+            _ => OnTransactionTimeout(transaction),
+            state: null,
+            AttTimeout,
+            Timeout.InfiniteTimeSpan
+        );
+
+    private void OnTransactionTimeout(Transaction transaction)
     {
         lock (_lock)
         {
-            // A timer that fired as the confirmation came belongs to an indication that is no longer outstanding
-            if (!ReferenceEquals(_outstanding, indication) || _down.Task.IsCompleted)
+            // A timer that fired as its transaction ended belongs to one that is no longer outstanding
+            bool isOutstanding = ReferenceEquals(_request, transaction) || ReferenceEquals(_indication, transaction);
+            if (!isOutstanding || TimedOut || _down.Task.IsCompleted)
                 return;
-            indication.TimedOut = true;
+            // Under the lock, so disposal cannot come first; it only takes waiting PDUs out of the send queue
+            _attFailure.Cancel();
         }
-        _onIndicationTimeout(this);
+        _onTransactionTimeout(this);
     }
 
     /// <summary> The CCCD value this central wrote </summary>
@@ -226,7 +285,8 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     }
 
     /// <summary> Sends a notification once the controller has a buffer for it </summary>
-    public ValueTask NotifyAsync(
+    /// <exception cref="BleDisconnectedException"> ATT timed out, so the link is going down </exception>
+    public async ValueTask NotifyAsync(
         GattCharacteristicDefinition characteristic,
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken
@@ -237,12 +297,22 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         lock (_lock)
             isOn = IsOn(_configurations.GetValueOrDefault(characteristic));
         if (!isOn)
-            return ValueTask.CompletedTask;
-        return Connection.SendGattPacketAsync(
-            new AttHandleValueNtf { Handle = _database.ValueHandleOf(characteristic), Value = value },
-            onHandOff: null,
-            cancellationToken
-        );
+            return;
+        try
+        {
+            await Connection
+                .SendGattPacketAsync(
+                    new AttHandleValueNtf { Handle = _database.ValueHandleOf(characteristic), Value = value },
+                    onHandOff: null,
+                    cancellationToken,
+                    released: _attFailed
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (TimedOut && !cancellationToken.IsCancellationRequested)
+        {
+            throw new BleDisconnectedException(new DisconnectInfo(DisconnectReason.AttTimeout), e);
+        }
     }
 
     /// <summary> The link went down; returns false when it was down already </summary>
@@ -258,15 +328,17 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     public void Dispose()
     {
         lock (_lock)
-            _outstanding?.Timer?.Dispose();
+        {
+            _request?.Timer?.Dispose();
+            _indication?.Timer?.Dispose();
+            _attFailure.Dispose();
+        }
         _server.Dispose();
     }
 
-    /// <summary> One Service Changed indication; changes under the link's lock </summary>
-    private sealed class Indication
+    /// <summary> An ATT transaction, i.e. a request or an indication; changes under the link's lock </summary>
+    private sealed class Transaction
     {
         public ITimer? Timer { get; set; }
-
-        public bool TimedOut { get; set; }
     }
 }

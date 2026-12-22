@@ -600,6 +600,165 @@ public sealed class PeripheralTests
         answer.ShouldBe([0x01, 0x20, 0x00, 0x00, 0x06]);
     }
 
+    [Theory]
+    [InlineData(new byte[] { 0x0A, Level, 0x00 })]
+    [InlineData(new byte[] { 0x0C, Level, 0x00, 0x00, 0x00 })]
+    [InlineData(new byte[] { 0x08, Level, 0x00, Level, 0x00, 0x19, 0x2A })]
+    [InlineData(new byte[] { 0x06, 0x01, 0x00, 0xFF, 0xFF, 0x19, 0x2A, 80 })]
+    [InlineData(new byte[] { 0x12, Control, 0x00, 0x01 })]
+    public async Task ARequestWhoseHandlerTakesLongerThanTheAttTimeout_GetsNoAnswer_AndTheLinkIsTakenDown(
+        byte[] request
+    )
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using BleAdapter adapter = await HostAsync(
+            controller,
+            onRead: async (_, _) =>
+            {
+                running.TrySetResult();
+                await release.Task;
+                return [80];
+            },
+            onWrite: async (_, _, _) =>
+            {
+                running.TrySetResult();
+                await release.Task;
+                return GattProtocolStatus.Success;
+            },
+            time: time
+        );
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
+        // The link stays up for a while after the timeout, as with a central that acknowledges the disconnect late
+        controller.Hold(HciOpCode.HCI_Disconnect);
+
+        await central.SendAsync(request);
+        await running.Task.WaitAsync(Token);
+        time.Advance(TimeSpan.FromSeconds(29));
+        bool disconnectedEarly = controller.Commands.Contains(HciOpCode.HCI_Disconnect);
+        time.Advance(TimeSpan.FromSeconds(1));
+        release.SetResult();
+        Exception? notifyError = await Record.ExceptionAsync(async () =>
+            await _level!.NotifyAsync(connected, new byte[] { 1 }, Token)
+        );
+        // An answer would be sent within this time
+        await Task.Delay(100, Token);
+        bool sentAnything = central.HasPending;
+
+        // The link ends before anything is asserted, so a failure cannot hang the adapter's disposal
+        bool disconnectRequested = controller.Commands.Contains(HciOpCode.HCI_Disconnect);
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
+        await central.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
+        DisconnectInfo info = await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        disconnectedEarly.ShouldBeFalse();
+        sentAnything.ShouldBeFalse();
+        disconnectRequested.ShouldBeTrue();
+        info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+        notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+    }
+
+    [Fact]
+    public async Task AnAnswerAndANotificationThatWaitForABufferAtTheAttTimeout_AreNeverSent()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using BleAdapter adapter = await HostAsync(controller, time: time);
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        controller.CompletePacketsAutomatically = false;
+        // The controller has 3 buffers
+        for (byte i = 0; i < 3; i++)
+            await _level!.NotifyAsync(connected, new[] { i }, Token);
+
+        Task waiting = _level!.NotifyAsync(connected, new byte[] { 3 }, Token).AsTask();
+        // The CCCD is answered on the read loop, so its answer is queued when the clock moves
+        await central.SendAsync(0x0A, LevelCccd, 0x00);
+        time.Advance(TimeSpan.FromSeconds(30));
+        Exception? notifyError = await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        bool disconnectRequested = controller.Commands.Contains(HciOpCode.HCI_Disconnect);
+        await controller.CompletePacketsAsync(central.Handle, 3);
+        await Task.Delay(100, Token);
+        for (var i = 0; i < 3; i++)
+            await central.NextNotificationAsync();
+        bool sentMore = central.HasPending;
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
+        await central.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
+        await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+        disconnectRequested.ShouldBeTrue();
+        sentMore.ShouldBeFalse();
+        notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+    }
+
+    [Fact]
+    public async Task ARequestAnsweredInTime_LeavesTheLinkUp_AlsoWhenTheNextOneIsStillRunningAtItsTimeout()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        var reads = 0;
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using BleAdapter adapter = await HostAsync(
+            controller,
+            onRead: (_, _) =>
+            {
+                if (++reads == 1)
+                    return ValueTask.FromResult<byte[]>([1]);
+                running.SetResult();
+                return new ValueTask<byte[]>(release.Task);
+            },
+            time: time
+        );
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+
+        await central.RequestAsync(0x0A, Level, 0x00);
+        time.Advance(TimeSpan.FromSeconds(20));
+        await central.SendAsync(0x0A, Level, 0x00);
+        await running.Task.WaitAsync(Token);
+        time.Advance(TimeSpan.FromSeconds(20));
+        release.SetResult([2]);
+
+        (await central.NextAnswerAsync()).ShouldBe([0x0B, 2]);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+    }
+
+    [Fact]
+    public async Task ARequestSentBeforeTheAnswerToTheLastOne_IsIgnored()
+    {
+        await using var controller = new FakeController();
+        var reads = 0;
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
+        {
+            reads++;
+            return new ValueTask<byte[]>(release.Task);
+        });
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+
+        await central.SendAsync(0x0A, Level, 0x00);
+        await central.SendAsync(0x0A, Level, 0x00);
+        await central.SendAsync(0x0A, LevelCccd, 0x00);
+        release.SetResult([80]);
+        byte[] first = await central.NextAnswerAsync();
+        byte[] afterwards = await central.RequestAsync(0x0A, LevelCccd, 0x00);
+
+        first.ShouldBe([0x0B, 80]);
+        afterwards.ShouldBe([0x0B, 0x00, 0x00]);
+        reads.ShouldBe(1);
+        central.HasPending.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task ACentralThatConnectsAfterTheTransportFailed_IsNotAdmitted()
     {
