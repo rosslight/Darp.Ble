@@ -19,12 +19,13 @@ public sealed class GattServer(HciDevice device, ILogger<GattServer>? logger)
     {
         using Activity? activity = Logging.StartHandleAttRequestActivity(request, connection);
 
-        // The answer tells what this host receives; the link uses the smaller of both
+        connection.EnqueueGattPacket(new AttExchangeMtuRsp { ServerRxMtu = Constants.DefaultMaxAttMtu }, activity);
+        // The answer tells what this host receives; the link uses the smaller of both. Only once the answer is queued:
+        // whatever another thread sends for the new MTU goes after it
         connection.AttMtu = Math.Max(
             Constants.DefaultAttMtu,
             Math.Min(request.ClientRxMtu, Constants.DefaultMaxAttMtu)
         );
-        connection.EnqueueGattPacket(new AttExchangeMtuRsp { ServerRxMtu = Constants.DefaultMaxAttMtu }, activity);
     }
 
     internal void OnHciLeDataLengthChangeEvent(HciLeDataLengthChangeEvent hciEvent)
