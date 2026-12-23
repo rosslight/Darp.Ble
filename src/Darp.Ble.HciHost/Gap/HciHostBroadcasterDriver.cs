@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Utils.Messaging;
@@ -45,6 +46,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         _handlesInUse = new bool[numberOfSets];
         _adapterAddress = adapterAddress;
         _subscription = device.Host.Subscribe(this);
+        device.Host.TransportFailed += OnTransportFailed;
     }
 
     public async Task<IAdvertisingSetDriver> CreateAdvertisingSetAsync(
@@ -150,5 +152,18 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
             set.Sink.OnStoppedByConnection(connected.Link);
     }
 
-    public void Dispose() => _subscription.Dispose();
+    private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
+    {
+        HciHostAdvertisingSetDriver[] sets;
+        lock (_lock)
+            sets = [.. _sets.Values];
+        foreach (HciHostAdvertisingSetDriver set in sets)
+            set.OnTransportFailed(args.Exception);
+    }
+
+    public void Dispose()
+    {
+        _device.Host.TransportFailed -= OnTransportFailed;
+        _subscription.Dispose();
+    }
 }

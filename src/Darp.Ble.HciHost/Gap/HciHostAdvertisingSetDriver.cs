@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 
@@ -36,6 +37,9 @@ internal sealed class HciHostAdvertisingSetDriver(
     private readonly Action _releaseHandle = releaseHandle;
     private bool _created;
 
+    // Set before the commands that wait for the controller fail
+    private bool _transportFailed;
+
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
 
     /// <summary> Creates the set on the controller with its parameters and address </summary>
@@ -60,12 +64,30 @@ internal sealed class HciHostAdvertisingSetDriver(
         );
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) =>
-        _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
-            Enable(enabled: false),
-            "stop advertising",
-            cancellationToken
-        );
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _device
+                .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+                    Enable(enabled: false),
+                    "stop advertising",
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (HciException) when (_transportFailed)
+        {
+            // Without a transport the controller does not advertise either
+        }
+    }
+
+    /// <summary> The controller is lost, and the set with it </summary>
+    public void OnTransportFailed(Exception exception)
+    {
+        _transportFailed = true;
+        Sink.OnFailed(new BleException("The HCI transport failed while advertising", exception));
+    }
 
     /// <summary> The data must fit the controller and one command </summary>
     public static void CheckLength(AdvertisingData data, int maxLength, string name)
@@ -183,6 +205,10 @@ internal sealed class HciHostAdvertisingSetDriver(
                     )
                     .ConfigureAwait(false);
             }
+        }
+        catch (HciException) when (_transportFailed)
+        {
+            // The set went with the controller
         }
         finally
         {

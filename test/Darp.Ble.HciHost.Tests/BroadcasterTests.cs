@@ -316,6 +316,35 @@ public sealed class BroadcasterTests
         EnabledSets(controller).ShouldBe([true]);
     }
 
+    /// <summary> The transport fails before the adapter closes, or while closing waits for the answer to a command </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)]
+    [InlineData(HciOpCode.HCI_LE_Remove_Advertising_Set)]
+    public async Task ClosingAnAdapterThatLostItsController_WhileItAdvertised_DoesNotThrow(HciOpCode? waitingFor)
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await StartConnectableAsync(adapter);
+        var failure = new IOException("The serial port is gone");
+        Task closing;
+        if (waitingFor is { } opCode)
+        {
+            controller.Hold(opCode);
+            controller.StartRecording();
+            closing = adapter.DisposeAsync().AsTask();
+            await controller.WaitForCommandAsync(opCode);
+            controller.Fail(failure);
+        }
+        else
+        {
+            controller.Fail(failure);
+            closing = adapter.DisposeAsync().AsTask();
+        }
+
+        await Should.NotThrowAsync(() => closing.WaitAsync(Watchdog, Token));
+    }
+
     private static Task<AdvertisingSet> StartConnectableAsync(BleAdapter adapter, bool autoRestart = false) =>
         adapter.Broadcaster.StartAdvertisingAsync(
             Data,
