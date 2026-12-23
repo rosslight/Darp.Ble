@@ -32,11 +32,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // Set before the driver starts, as a central may connect as soon as the set advertises
     private bool _isAdvertising;
 
-    // The restart after the connected central disconnects; a command or disposal cancels it
+    // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
-
-    // A stop the app asked for runs; a central that connects meanwhile must not restart the set
-    private bool _isStopping;
 
     // Set by disposal under the operations, so later calls fail
     private bool _isDisposed;
@@ -96,7 +93,21 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="cancellationToken"> Cancels stopping </param>
     /// <returns> A task that completes once the set stopped </returns>
     public Task StopAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(() => StopCoreAsync(cancellationToken), cancellationToken);
+        RunAsync(
+            async () =>
+            {
+                try
+                {
+                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // Afterwards, so it also cancels the restart of a connection that was faster than the stop
+                    CancelPendingRestart();
+                }
+            },
+            cancellationToken
+        );
 
     /// <summary> Changes how the set advertises. Controllers reject this while advertising </summary>
     /// <param name="parameters"> The new parameters </param>
@@ -127,6 +138,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Changes how the set advertises; a set that advertises is stopped first and started again afterwards </summary>
+    /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new parameters </remarks>
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the parameters apply. If starting again fails, the set stays stopped </returns>
@@ -140,11 +152,10 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return RunAsync(
             async () =>
             {
-                bool wasAdvertising = IsAdvertising;
-                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                 await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
                 Parameters = parameters;
-                if (wasAdvertising)
+                if (stopped)
                     await StartCoreAsync(cancellationToken).ConfigureAwait(false);
             },
             cancellationToken
@@ -244,8 +255,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
             if (!_isAdvertising)
                 return;
             _isAdvertising = false;
-            // A stop the app asked for, or a closing adapter, wins over the restart
-            if (_autoRestart && !_isStopping && _restarts.TryEnter())
+            // A closing adapter wins over the restart
+            if (_autoRestart && _restarts.TryEnter())
             {
                 restart = new CancellationTokenSource();
                 _pendingRestart = restart;
@@ -268,7 +279,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _logger.LogAdvertisingFailed(RandomAddress, error);
     }
 
-    /// <summary> Starts the set again once the central disconnected, unless a command or disposal cancelled the restart </summary>
+    /// <summary> Starts the set again once the central disconnected, unless a start, a stop or disposal cancelled the restart </summary>
     private async Task RestartAfterDisconnectAsync(ICentralConnectionDriver central, CancellationTokenSource restart)
     {
         try
@@ -282,7 +293,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                     {
                         lock (_lock)
                         {
-                            // A command since the stop decides the set's state instead
+                            // A start or stop since then decides the set's state instead
                             if (!ReferenceEquals(_pendingRestart, restart))
                                 return;
                             _pendingRestart = null;
@@ -360,29 +371,21 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _logger.LogAdvertisingStarted(RandomAddress);
     }
 
-    private async Task StopCoreAsync(CancellationToken cancellationToken)
+    /// <summary> Stops the set if it advertises; a restart that waits for a central stays pending </summary>
+    /// <returns> Whether this stopped the set; not when it was stopped already, or a connection or an error was faster </returns>
+    private async Task<bool> StopCoreAsync(CancellationToken cancellationToken)
     {
-        // In one step with the connection callback's check: a central connecting now admits no restart
+        if (!IsAdvertising)
+            return false;
+        await _driver.StopAsync(cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
-            _pendingRestart?.Cancel();
-            _pendingRestart = null;
             if (!_isAdvertising)
-                return;
-            _isStopping = true;
-        }
-        try
-        {
-            await _driver.StopAsync(cancellationToken).ConfigureAwait(false);
-            lock (_lock)
-                _isAdvertising = false;
-        }
-        finally
-        {
-            lock (_lock)
-                _isStopping = false;
+                return false;
+            _isAdvertising = false;
         }
         _logger.LogAdvertisingStopped(RandomAddress);
+        return true;
     }
 
     private async Task RunAsync(Func<Task> operation, CancellationToken cancellationToken)
