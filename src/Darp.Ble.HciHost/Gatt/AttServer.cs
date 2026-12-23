@@ -13,7 +13,8 @@ namespace Darp.Ble.HciHost.Gatt;
 
 /// <summary>
 /// The ATT server of one central's link: answers its requests from the attribute database and asks the core for the
-/// app's characteristics and descriptors. A central sends one request at a time, so answers keep their order
+/// app's characteristics and descriptors. It serves one request at a time, so answers keep their order; one that is not
+/// answered within the ATT timeout gets no answer anymore, and its link is taken down
 /// </summary>
 internal sealed partial class AttServer : IDisposable
 {
@@ -53,6 +54,8 @@ internal sealed partial class AttServer : IDisposable
     private void ReadByGroupType(ushort start, ushort end, BleUuid type)
     {
         const AttOpCode opCode = AttOpCode.ATT_READ_BY_GROUP_TYPE_REQ;
+        if (!_link.TryStartRequest())
+            return;
         if (!IsValidRange(opCode, start, end))
             return;
         if (!IsGroupType(type))
@@ -93,6 +96,8 @@ internal sealed partial class AttServer : IDisposable
 
     private async Task FindByTypeValueAsync(AttFindByTypeValueReq request)
     {
+        if (!_link.TryStartRequest())
+            return;
         if (!IsValidRange(request.OpCode, request.StartingHandle, request.EndingHandle))
             return;
         var type = BleUuid.FromUInt16(request.AttributeType);
@@ -139,6 +144,8 @@ internal sealed partial class AttServer : IDisposable
     private async Task ReadByTypeAsync(ushort start, ushort end, BleUuid type)
     {
         const AttOpCode opCode = AttOpCode.ATT_READ_BY_TYPE_REQ;
+        if (!_link.TryStartRequest())
+            return;
         if (!IsValidRange(opCode, start, end))
             return;
         HostedAttribute[] matches = [.. InRange(start, end).Where(attribute => attribute.Type == type)];
@@ -176,6 +183,8 @@ internal sealed partial class AttServer : IDisposable
     [MessageSink]
     private void OnFindInformation(AttFindInformationReq request)
     {
+        if (!_link.TryStartRequest())
+            return;
         if (request.StartingHandle == 0 || request.EndingHandle < request.StartingHandle)
         {
             Error(request.OpCode, request.StartingHandle, AttErrorCode.InvalidHandle);
@@ -214,6 +223,8 @@ internal sealed partial class AttServer : IDisposable
 
     private async Task ReadRequestAsync(AttReadReq request)
     {
+        if (!_link.TryStartRequest())
+            return;
         if (_database.Find(request.AttributeHandle) is not { } attribute)
         {
             Error(request.OpCode, request.AttributeHandle, AttErrorCode.InvalidHandle);
@@ -230,6 +241,8 @@ internal sealed partial class AttServer : IDisposable
 
     private async Task ReadBlobRequestAsync(AttReadBlobReq request)
     {
+        if (!_link.TryStartRequest())
+            return;
         if (_database.Find(request.AttributeHandle) is not { } attribute)
         {
             Error(request.OpCode, request.AttributeHandle, AttErrorCode.InvalidHandle);
@@ -257,6 +270,8 @@ internal sealed partial class AttServer : IDisposable
 
     private async Task WriteRequestAsync(AttWriteReq request)
     {
+        if (!_link.TryStartRequest())
+            return;
         if (_database.Find(request.AttributeHandle) is not { } attribute)
         {
             Error(request.OpCode, request.AttributeHandle, AttErrorCode.InvalidHandle);
@@ -361,7 +376,7 @@ internal sealed partial class AttServer : IDisposable
             return;
         }
         // Every other request gets an answer
-        if (IsRequest(opCode))
+        if (IsRequest(opCode) && _link.TryStartRequest())
             Error(opCode, 0x0000, AttErrorCode.RequestNotSupportedError);
     }
 
@@ -443,6 +458,7 @@ internal sealed partial class AttServer : IDisposable
         {
             // The central's connection ends: nothing is answered
             case OperationCanceledException:
+                _link.EndRequest();
                 return;
             case GattException { AttStatus: { } status }:
                 Error(requestOpCode, handle, (AttErrorCode)status);
@@ -467,10 +483,17 @@ internal sealed partial class AttServer : IDisposable
     private void Answer<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAttPdu>(
         TAttPdu answer
     )
-        where TAttPdu : IAttPdu, IBinaryWritable => _connection.EnqueueGattPacket(answer, activity: null);
+        where TAttPdu : IAttPdu, IBinaryWritable => _link.Answer(answer);
 
     private void Error(AttOpCode requestOpCode, ushort handle, AttErrorCode error) =>
-        _connection.EnqueueGattErrorResponse(requestOpCode, handle, error, activity: null);
+        _link.Answer(
+            new AttErrorRsp
+            {
+                RequestOpCode = requestOpCode,
+                Handle = handle,
+                ErrorCode = error,
+            }
+        );
 
     public void Dispose() => _subscription.Dispose();
 }

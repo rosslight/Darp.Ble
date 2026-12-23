@@ -32,7 +32,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | `darp.ble.uuid` | the service, characteristic or descriptor the operation is about |
 | `darp.ble.address` | the peer's address, or `<hidden>` |
 | `darp.ble.outcome` | `success`, `cancelled`, `att_error`, `disconnected`, `error` |
-| `darp.ble.queue` | `advertisements`, `notifications` |
+| `darp.ble.queue` | `advertisements`, `notifications`, `write_commands` (writes without response to hosted attributes) |
 | `darp.ble.role` | `central` (this app connected to a peripheral), `peripheral` (a central connected to this app) |
 
 ## Metrics (meter `Darp.Ble`)
@@ -73,6 +73,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1403 | NotifyAllCentralFailed | Warning | A notification to central {Address} failed; the other centrals still get theirs |
 | 1404 | StateDisposeFailed | Warning | Disposing a state of central {Address} failed |
 | 1405 | SlowHandlers | Warning | Handlers of central {Address} still run {Delay} after its connection started ending; its cleanup waits for them |
+| 1406 | WriteCommandsDropped | Warning | Writes without response of central {Address} are dropped while {Capacity} of them wait for their handlers |
 
 Advertising events show the adapter's own advertising address, which `IncludeAddresses` does not hide.
 

@@ -281,13 +281,31 @@ public sealed class BlePeripheral
     internal void OnWriteCommand(ICentralConnectionDriver connection, GattAttributeDefinition definition, byte[] value)
     {
         // Nobody waits for the answer; failures are logged by the handler run
-        _ = WriteAsync("write_command", connection, definition, value)
+        _ = WriteCommandAsync(connection, definition, value)
             .ContinueWith(
                 task => _ = task.Exception,
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
+    }
+
+    private async Task WriteCommandAsync(
+        ICentralConnectionDriver connection,
+        GattAttributeDefinition definition,
+        byte[] value
+    )
+    {
+        if (Find(connection) is not { } central || !central.TryAdmitWriteCommand())
+            return;
+        try
+        {
+            await WriteAsync("write_command", connection, definition, value).ConfigureAwait(false);
+        }
+        finally
+        {
+            central.ReleaseWriteCommand();
+        }
     }
 
     private (ConnectedCentral Central, IHostedAttribute Attribute) Resolve(

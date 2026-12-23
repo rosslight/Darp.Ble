@@ -4,6 +4,7 @@ using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
+using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -110,6 +111,24 @@ public sealed class MetricTests
     }
 
     [Fact]
+    public async Task WritesWithoutResponse_DroppedBehindASlowHandler_AreCounted_AndLoggedOncePerConnection()
+    {
+        var release = new TaskCompletionSource<GattProtocolStatus>();
+        _onWrite = (_, _, _) => new ValueTask<GattProtocolStatus>(release.Task);
+        using var measurements = new RecordedMeasurements();
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        RemoteGattCharacteristic level = await ConnectAsync(adapter);
+
+        for (var write = 0; write < 1_003; write++)
+            await level.WriteWithoutResponseAsync(new byte[] { 1 }, Token);
+        release.SetResult(GattProtocolStatus.Success);
+
+        measurements.Of("darp.ble.queue.dropped", ("darp.ble.queue", "write_commands")).Sum().ShouldBe(3);
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1406).ShouldBe(1);
+    }
+
+    [Fact]
     public async Task OpenConnections_AreCountedUpAndDown_OnBothSides()
     {
         using var measurements = new RecordedMeasurements();
@@ -137,7 +156,7 @@ public sealed class MetricTests
         return (await service.DiscoverCharacteristicsAsync(Token)).Single();
     }
 
-    private async Task<BleAdapter> OpenAsync()
+    private async Task<BleAdapter> OpenAsync(RecordingLoggerFactory? loggerFactory = null)
     {
         var manager = new BleManager(
             builder =>
@@ -148,7 +167,10 @@ public sealed class MetricTests
                             var service = new LocalGattServiceBuilder(ServiceUuid);
                             LocalGattCharacteristic level = service.AddCharacteristic(
                                 0x2A19,
-                                GattProperty.Read | GattProperty.Write | GattProperty.Notify,
+                                GattProperty.Read
+                                    | GattProperty.Write
+                                    | GattProperty.WriteWithoutResponse
+                                    | GattProperty.Notify,
                                 onRead: (central, ct) => _onRead(central, ct),
                                 onWrite: (central, value, ct) => _onWrite(central, value, ct)
                             );
@@ -161,6 +183,7 @@ public sealed class MetricTests
                         }
                     )
                 ),
+            loggerFactory,
             timeProvider: _time
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);

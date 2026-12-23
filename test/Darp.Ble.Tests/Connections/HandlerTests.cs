@@ -4,6 +4,8 @@ using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
+using Darp.Ble.Tests.Advertising;
+using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -158,6 +160,42 @@ public sealed class HandlerTests
     }
 
     [Fact]
+    public async Task WritesWithoutResponse_BeyondTheLongestBacklog_AreDropped_AndARequestStillGetsItsTurn()
+    {
+        var handled = new List<int>();
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var driver = new TestPeripheralDriver();
+        await using BleAdapter adapter = await OpenTestAsync(driver);
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        service.AddCharacteristic(
+            ValueUuid,
+            GattProperty.Write | GattProperty.WriteWithoutResponse,
+            onWrite: async (_, value, ct) =>
+            {
+                await releaseFirst.Task.WaitAsync(ct);
+                lock (handled)
+                    handled.Add(BitConverter.ToInt32(value.Span));
+                return GattProtocolStatus.Success;
+            }
+        );
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        var central = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)1));
+        driver.Sink.OnCentralConnected(central);
+
+        for (var write = 0; write < 1_500; write++)
+            driver.Sink.OnWriteCommand(central, driver.AddedCharacteristic, BitConverter.GetBytes(write));
+        Task request = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, BitConverter.GetBytes(-1));
+        releaseFirst.SetResult();
+        await request.WithWatchdog();
+        // The backlog is gone, so the next command is taken again
+        driver.Sink.OnWriteCommand(central, driver.AddedCharacteristic, BitConverter.GetBytes(-2));
+        await driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, BitConverter.GetBytes(-3)).WithWatchdog();
+
+        // The oldest writes stay, in their order
+        handled.ShouldBe([.. Enumerable.Range(0, 1_000), -1, -2, -3]);
+    }
+
+    [Fact]
     public async Task AHandlerThatBlocksForOneCentral_DoesNotDelayAnotherCentral()
     {
         var blocked = new TaskCompletionSource<byte[]>();
@@ -267,6 +305,20 @@ public sealed class HandlerTests
         ConnectedPeripheral connection = await central.Central.ConnectAsync(address, cancellationToken: Token);
         RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
         return (await service.DiscoverCharacteristicsAsync(Token)).Single();
+    }
+
+    /// <summary> Opens an adapter whose centrals the test plays itself </summary>
+    private static async Task<BleAdapter> OpenTestAsync(TestPeripheralDriver driver)
+    {
+        var manager = new BleManager(builder =>
+            builder.AddBackend(
+                new TestBackend(
+                    new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = driver }
+                )
+            )
+        );
+        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
+        return await adapters[0].OpenAsync(Token);
     }
 
     /// <summary> Opens the mock adapter with a host that serves one characteristic and a second device that can connect to it as well </summary>

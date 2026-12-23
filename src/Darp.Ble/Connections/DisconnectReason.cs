@@ -12,7 +12,7 @@ public enum DisconnectReason
     /// <summary> The link was lost because the other device stopped answering (supervision timeout) </summary>
     ConnectionTimeout,
 
-    /// <summary> The other device did not answer a GATT request within 30 s </summary>
+    /// <summary> A GATT request was not answered within 30 s: by the other device, or by a hosted handler of this app </summary>
     AttTimeout,
 
     /// <summary> The transport to the adapter failed, e.g. the dongle was unplugged </summary>

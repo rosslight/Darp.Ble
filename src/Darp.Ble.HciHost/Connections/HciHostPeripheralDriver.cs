@@ -90,7 +90,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             _database,
             sink,
             _device.TimeProvider,
-            OnIndicationTimeout
+            OnTransactionTimeout
         );
 #pragma warning restore CA2000
         lock (_lock)
@@ -154,8 +154,8 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             End(link, info);
     }
 
-    // A central that leaves an indication unconfirmed failed its ATT transaction; its link goes down
-    private void OnIndicationTimeout(HciHostCentralLink link) => _ = DisconnectTimedOutAsync(link);
+    // A request or an indication took longer than the ATT timeout, so ATT failed on the link, which goes down
+    private void OnTransactionTimeout(HciHostCentralLink link) => _ = DisconnectTimedOutAsync(link);
 
     private static async Task DisconnectTimedOutAsync(HciHostCentralLink link)
     {
@@ -172,7 +172,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     /// <summary> Also for a disconnect this adapter asked for: the core ends the central's connection here </summary>
     private void End(HciHostCentralLink link, DisconnectInfo info)
     {
-        if (link.IndicationTimedOut)
+        if (link.TimedOut)
             info = new DisconnectInfo(DisconnectReason.AttTimeout, info.NativeCode);
         if (!link.LinkDown(info))
             return;
