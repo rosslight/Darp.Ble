@@ -11,6 +11,10 @@ public interface ITransportLayer : IAsyncDisposable
     /// Queues an HCI packet for transmission to the controller. The packet's bytes are copied before this returns,
     /// because the host reuses its buffers, e.g. the pooled frames of ACL packets.
     /// </summary>
+    /// <remarks>
+    /// May throw when it cannot take the packet. A command then fails alone; an ACL packet cannot be left out of its
+    /// link, so the host treats the transport as failed.
+    /// </remarks>
     /// <param name="packet">The packet to transmit.</param>
     void Enqueue(IHciPacket packet);
 

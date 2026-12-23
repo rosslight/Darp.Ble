@@ -22,6 +22,8 @@ public static class HciHostExtensions
     /// <typeparam name="TResponse">The decoded command-complete response type.</typeparam>
     /// <returns>The decoded command-complete response of a command the controller accepted.</returns>
     /// <exception cref="HciCommandFailedException">The controller refused the command, whichever event told it.</exception>
+    /// <exception cref="TimeoutException">The controller did not answer in time.</exception>
+    /// <exception cref="HciException">The transport failed or refused the command, or the answer could not be read.</exception>
     public static Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -43,6 +45,8 @@ public static class HciHostExtensions
     /// <typeparam name="TParameters">The decoded command-complete response type.</typeparam>
     /// <returns>The decoded command-complete response of a command the controller accepted.</returns>
     /// <exception cref="HciCommandFailedException">The controller refused the command, whichever event told it.</exception>
+    /// <exception cref="TimeoutException">The controller did not answer in time.</exception>
+    /// <exception cref="HciException">The transport failed or refused the command, or the answer could not be read.</exception>
     public static Task<TParameters> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TParameters
@@ -55,26 +59,22 @@ public static class HciHostExtensions
     }
 
     /// <summary>
-    /// Sends an HCI command and returns the command-status result.
+    /// Sends an HCI command the controller answers with a command-status event, and waits until it accepted the command.
     /// </summary>
     /// <param name="hciHost">The host used to send the command.</param>
     /// <param name="command">The command to transmit.</param>
     /// <param name="cancellationToken">Cancels the command while waiting for the response.</param>
     /// <typeparam name="TCommand">The HCI command type to send.</typeparam>
-    /// <returns>The status reported by the controller.</returns>
-    public static async Task<HciCommandStatus> QueryCommandStatusAsync<
+    /// <returns>A task that completes once the controller accepted the command; its outcome follows in another event.</returns>
+    /// <exception cref="HciCommandFailedException">The controller refused the command, whichever event told it.</exception>
+    /// <exception cref="TimeoutException">The controller did not answer in time.</exception>
+    /// <exception cref="HciException">The transport failed or refused the command, or the answer could not be read.</exception>
+    public static Task QueryCommandStatusAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
     >(this HciHost hciHost, TCommand command = default, CancellationToken cancellationToken = default)
         where TCommand : unmanaged, IHciCommand
     {
         ArgumentNullException.ThrowIfNull(hciHost);
-        HciCommandStatusEvent response = await hciHost
-            .QueryCommandAsync<TCommand, HciCommandStatusEvent>(
-                command,
-                timeout: null,
-                cancellationToken: cancellationToken
-            )
-            .ConfigureAwait(false);
-        return response.Status;
+        return hciHost.QueryCommandAsync<TCommand, HciCommandStatusEvent>(command, timeout: null, cancellationToken);
     }
 }

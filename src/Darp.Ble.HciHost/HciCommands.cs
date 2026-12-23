@@ -8,9 +8,20 @@ using Darp.Ble.Hci.Payload.Result;
 
 namespace Darp.Ble.HciHost;
 
+/// <summary> Runs commands for the drivers. Every command of this backend goes through here, so its failure is always a <see cref="BleException"/> </summary>
+/// <remarks>
+/// The exception has a <see cref="BleException.NativeCode"/> only when the controller refused, i.e. the command had no
+/// effect. Without an answer it is transient, and what the controller did is unknown
+/// </remarks>
 internal static class HciCommands
 {
-    /// <summary> Runs a command; when the controller refuses it, fails with a <see cref="BleException"/> carrying the status </summary>
+    /// <summary> Runs a command the controller answers once it is done </summary>
+    /// <param name="device"> The controller </param>
+    /// <param name="command"> The command </param>
+    /// <param name="action"> What the command does, as in "The controller could not start scanning" </param>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
+    /// <returns> The answer of the controller, which accepted the command </returns>
+    /// <exception cref="BleException"> The command failed </exception>
     public static async Task<TResult> RunAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
@@ -18,21 +29,51 @@ internal static class HciCommands
         where TCommand : IHciCommand
         where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult>
     {
+        Task<TResult> running = device.Host.QueryCommandCompletionAsync<TCommand, TResult>(command, cancellationToken);
+        await TranslateAsync(running, action).ConfigureAwait(false);
+        return await running.ConfigureAwait(false);
+    }
+
+    /// <summary> Runs a command the controller only accepts; an event tells its outcome later </summary>
+    /// <inheritdoc cref="RunAsync" path="/param"/>
+    /// <exception cref="BleException"> The command failed </exception>
+    public static Task StartAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
+    >(this HciDevice device, TCommand command, string action, CancellationToken cancellationToken)
+        where TCommand : unmanaged, IHciCommand =>
+        TranslateAsync(device.Host.QueryCommandStatusAsync(command, cancellationToken), action);
+
+    /// <summary> Sets the random address, which the device keeps too </summary>
+    /// <exception cref="BleException"> The command failed; the address is unchanged </exception>
+    public static Task ChangeRandomAddressAsync(
+        this HciDevice device,
+        ulong address,
+        CancellationToken cancellationToken
+    ) => TranslateAsync(device.SetRandomAddressAsync(address, cancellationToken), "set the random address");
+
+    /// <summary> The controller refused, now or in a later event </summary>
+    public static BleException Failed(HciCommandStatus status, string action, Exception? innerException = null) =>
+        new($"The controller could not {action}: {status}", isTransient: false, (int)status, innerException);
+
+    /// <summary> The one place where a failure of the HCI layer becomes one the app may see </summary>
+    private static async Task TranslateAsync(Task command, string action)
+    {
         try
         {
-            return await device
-                .Host.QueryCommandCompletionAsync<TCommand, TResult>(command, cancellationToken)
-                .ConfigureAwait(false);
+            await command.ConfigureAwait(false);
         }
         catch (HciCommandFailedException e)
         {
             throw Failed(e.Status, action, e);
         }
+        catch (Exception e) when (e is HciException or TimeoutException)
+        {
+            throw new BleException(
+                $"The controller could not {action}: {e.Message}",
+                isTransient: e is TimeoutException,
+                nativeCode: null,
+                e
+            );
+        }
     }
-
-    public static BleException Failed(
-        HciCommandStatus status,
-        string action,
-        HciCommandFailedException? innerException = null
-    ) => new($"The controller could not {action}: {status}", false, (int)status, innerException);
 }

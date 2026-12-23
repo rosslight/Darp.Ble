@@ -66,7 +66,11 @@ internal sealed class HciHostAdapterSource(
             throw new BleOpenException(
                 BleOpenErrorKind.NotAvailable,
                 $"The HCI controller '{Name}' could not be set up: {e.Message}",
-                isTransient: e is TimeoutException or IOException or UnauthorizedAccessException,
+                isTransient: e
+                    is TimeoutException
+                        or IOException
+                        or UnauthorizedAccessException
+                        or BleException { IsTransient: true },
                 nativeCode: e is HciCommandFailedException rejected
                     ? (int)rejected.Status
                     : (e as BleException)?.NativeCode,

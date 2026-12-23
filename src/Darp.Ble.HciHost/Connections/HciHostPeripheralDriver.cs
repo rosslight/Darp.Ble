@@ -165,7 +165,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         {
             await link.DisconnectAsync().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is BleException or Hci.Exceptions.HciException or TimeoutException)
+        catch (BleException)
         {
             // The controller did not take the link down; it lasts until the central or the app ends it
         }

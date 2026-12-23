@@ -126,29 +126,47 @@ internal sealed partial class HciPacketInFlightHandler<
     private void OnCommandComplete(in HciCommandCompleteEvent message)
     {
         // Another command's answer, or an event that only gives room for commands (opcode 0x0000).
+        if (message.CommandOpCode != TCommand.OpCode)
+            return;
         // An answer names only the opcode: when a command timed out and a room report let the next one with the same
         // opcode go, the late answer completes that one. Only a controller that already broke the timeout gets here
-        if (!_waitingForCommandComplete || message.CommandOpCode != TCommand.OpCode)
+        if (_waitingForCommandComplete)
+        {
+            HciCommandCompleteEvent complete = message;
+            _completionSource.TrySetResult(Unsafe.As<HciCommandCompleteEvent, TResponse>(ref complete));
             return;
-        HciCommandCompleteEvent complete = message;
-        _completionSource.TrySetResult(Unsafe.As<HciCommandCompleteEvent, TResponse>(ref complete));
+        }
+        // A controller may refuse a command with this event although it answers it with another one
+        if (message.ReturnParameters.Span is not [var status, ..])
+            _completionSource.TrySetException(new HciException($"The answer to {TCommand.OpCode} has no status"));
+        else
+            OnStatus((HciCommandStatus)status, message.NumHciCommandPackets);
     }
 
     [MessageSink]
     private void OnCommandStatus(in HciCommandStatusEvent message)
     {
-        if (message.CommandOpCode != TCommand.OpCode)
-            return;
-        // Command status events reach this sink only, so a query for the status itself completes here
-        if (_waitingForCommandStatus)
+        if (message.CommandOpCode == TCommand.OpCode)
+            OnStatus(message.Status, message.NumHciCommandPackets);
+    }
+
+    /// <summary> A refusal ends every query; an accepted command answers a query for the status itself, and others go on waiting </summary>
+    private void OnStatus(HciCommandStatus status, byte numHciCommandPackets)
+    {
+        if (status is not HciCommandStatus.Success)
         {
-            HciCommandStatusEvent status = message;
-            _completionSource.TrySetResult(Unsafe.As<HciCommandStatusEvent, TResponse>(ref status));
+            _completionSource.TrySetException(new HciCommandFailedException(TCommand.OpCode, status));
             return;
         }
-        if (message.Status is HciCommandStatus.Success)
+        if (!_waitingForCommandStatus)
             return;
-        _completionSource.TrySetException(new HciCommandFailedException(TCommand.OpCode, message.Status));
+        var accepted = new HciCommandStatusEvent
+        {
+            Status = status,
+            NumHciCommandPackets = numHciCommandPackets,
+            CommandOpCode = TCommand.OpCode,
+        };
+        _completionSource.TrySetResult(Unsafe.As<HciCommandStatusEvent, TResponse>(ref accepted));
     }
 
     public void Dispose()

@@ -132,6 +132,22 @@ public sealed class DisconnectTests
         }
     }
 
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    public async Task ATransportThatRefusesAnAclPacket_EndsTheConnection(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Link link = await ConnectAsync(adapter, controller, role);
+        controller.AclFailure = new IOException("The port is gone");
+
+        // The connection answers the peer's request
+        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
+
+        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.TransportLost);
+    }
+
     [Fact]
     public async Task ACancelledAttemptWhoseLinkCannotBeTakenDown_IsStillCancelled()
     {

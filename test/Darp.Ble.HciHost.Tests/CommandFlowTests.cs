@@ -1,6 +1,5 @@
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Result;
@@ -46,7 +45,7 @@ public sealed class CommandFlowTests
         Task first = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         time.Advance(TimeSpan.FromSeconds(5));
-        await Should.ThrowAsync<TimeoutException>(first);
+        await Should.ThrowAsync<BleException>(first);
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
 
         Task second = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
@@ -97,7 +96,7 @@ public sealed class CommandFlowTests
         Task waiting = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
         time.Advance(TimeSpan.FromSeconds(5));
 
-        await Should.ThrowAsync<TimeoutException>(waiting);
+        await Should.ThrowAsync<BleException>(waiting);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Random_Address);
     }
 
@@ -111,7 +110,7 @@ public sealed class CommandFlowTests
 
         controller.Fail(new IOException("The port is gone"));
 
-        await Should.ThrowAsync<HciException>(waiting);
+        await Should.ThrowAsync<BleException>(waiting);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Random_Address);
     }
 
@@ -126,7 +125,7 @@ public sealed class CommandFlowTests
             controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000")).GetAwaiter().GetResult();
             throw new IOException("The port is busy");
         });
-        await Should.ThrowAsync<IOException>(() =>
+        await Should.ThrowAsync<BleException>(() =>
             adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token)
         );
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");

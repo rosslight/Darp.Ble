@@ -64,18 +64,7 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         try
         {
             using var attempt = new ConnectAttempt(_device, sink, address);
-            HciCommandStatus status = await StartAsync(address, interval, supervisionTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            if (status is not HciCommandStatus.Success)
-            {
-                throw new BleConnectException(
-                    status is HciCommandStatus.CommandDisallowed or HciCommandStatus.ConnectionAlreadyExists
-                        ? BleConnectErrorKind.Busy
-                        : BleConnectErrorKind.Rejected,
-                    $"The controller refused to connect: {status}",
-                    (int)status
-                );
-            }
+            await StartAsync(address, interval, supervisionTimeout, cancellationToken).ConfigureAwait(false);
             try
             {
                 return await attempt.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -92,8 +81,9 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         }
     }
 
-    /// <summary> Asks the controller to connect; a broken or silent controller is a connect error </summary>
-    private async Task<HciCommandStatus> StartAsync(
+    /// <summary> Asks the controller to connect </summary>
+    /// <exception cref="BleConnectException"> The controller refused, did not answer or could not be asked </exception>
+    private async Task StartAsync(
         BleAddress address,
         ushort interval,
         ushort supervisionTimeout,
@@ -102,8 +92,8 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
     {
         try
         {
-            return await _device
-                .Host.QueryCommandStatusAsync(
+            await _device
+                .StartAsync(
                     new HciLeExtendedCreateConnectionV1Command
                     {
                         InitiatorFilterPolicy = 0x00,
@@ -120,25 +110,23 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
                         MinCeLength = 0,
                         MaxCeLength = 0,
                     },
+                    "connect",
                     cancellationToken
                 )
                 .ConfigureAwait(false);
         }
-        catch (TimeoutException e)
+        catch (BleException e)
         {
-            throw new BleConnectException(
-                BleConnectErrorKind.TimedOut,
-                "The controller did not answer the connect command",
-                innerException: e
-            );
-        }
-        catch (Hci.Exceptions.HciException e)
-        {
-            throw new BleConnectException(
-                BleConnectErrorKind.Unreachable,
-                "The controller could not start connecting",
-                innerException: e
-            );
+            BleConnectErrorKind kind = e switch
+            {
+                {
+                    NativeCode: (int)HciCommandStatus.CommandDisallowed or (int)HciCommandStatus.ConnectionAlreadyExists
+                } => BleConnectErrorKind.Busy,
+                { NativeCode: not null } => BleConnectErrorKind.Rejected,
+                { InnerException: TimeoutException } => BleConnectErrorKind.TimedOut,
+                _ => BleConnectErrorKind.Unreachable,
+            };
+            throw new BleConnectException(kind, e.Message, e.NativeCode, e.InnerException);
         }
     }
 

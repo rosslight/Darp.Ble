@@ -22,6 +22,7 @@ internal sealed class AclPacketQueue
 {
     private readonly ITransportLayer _transportLayer;
     private readonly int _maxPacketsInFlight;
+    private readonly Action<Exception> _onTransportFailed;
 
     // Guards the fields below and the links' frames: senders, the controller's completions and link ends all change them
     private readonly Lock _lock = new();
@@ -48,8 +49,18 @@ internal sealed class AclPacketQueue
     // Why the transport is gone, once it is
     private Exception? _closed;
 
-    internal AclPacketQueue(ITransportLayer transportLayer, ushort maxPacketSize, int maxPacketsInFlight)
+    /// <param name="transportLayer"> The transport of the packets </param>
+    /// <param name="maxPacketSize"> The data bytes of one ACL packet </param>
+    /// <param name="maxPacketsInFlight"> The controller's ACL buffers </param>
+    /// <param name="onTransportFailed"> Called when the transport refused a packet; ends the links, then calls <see cref="Close"/> </param>
+    internal AclPacketQueue(
+        ITransportLayer transportLayer,
+        ushort maxPacketSize,
+        int maxPacketsInFlight,
+        Action<Exception> onTransportFailed
+    )
     {
+        _onTransportFailed = onTransportFailed;
         _transportLayer = transportLayer;
         MaxPacketSize = maxPacketSize;
         _maxPacketsInFlight = maxPacketsInFlight;
@@ -321,8 +332,8 @@ internal sealed class AclPacketQueue
         }
         catch (Exception e)
         {
-            // A broken transport fails the links; its owner learns it through the transport's own error
-            Close(e);
+            // The host ends the links before it closes this queue, so their owners know why the frames fail
+            _onTransportFailed(e);
         }
     }
 

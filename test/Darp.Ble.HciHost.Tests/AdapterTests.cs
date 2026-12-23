@@ -115,6 +115,21 @@ public sealed class AdapterTests
         exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
     }
 
+    [Fact]
+    public async Task AResetRefusedWithACommandStatus_FailsOpeningAtOnce()
+    {
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Reset, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Reset, HciCommandStatus.CommandDisallowed)]
+        );
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() =>
+            HciAdapter.OpenAsync(controller).WaitAsync(TimeSpan.FromSeconds(5), Token)
+        );
+
+        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+    }
+
     [Theory]
     [InlineData(HciOpCode.HCI_Read_Local_Supported_Commands, "01021001")]
     [InlineData(HciOpCode.HCI_Read_Local_Supported_Features, "01031001")]
@@ -157,7 +172,7 @@ public sealed class AdapterTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         var address = BleAddress.CreateRandomAddress((UInt48)0xC1C2C3C4C5C6);
         controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ => throw new IOException("The port is busy"));
-        await Should.ThrowAsync<IOException>(() => adapter.SetRandomAddressAsync(address, Token));
+        await Should.ThrowAsync<BleException>(() => adapter.SetRandomAddressAsync(address, Token));
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
 
         await adapter.SetRandomAddressAsync(address, Token);
