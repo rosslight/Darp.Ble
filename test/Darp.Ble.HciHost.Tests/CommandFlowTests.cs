@@ -45,7 +45,7 @@ public sealed class CommandFlowTests
         Task first = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         time.Advance(TimeSpan.FromSeconds(5));
-        await Should.ThrowAsync<BleException>(first);
+        (await Should.ThrowAsync<BleException>(first)).IsTransient.ShouldBeTrue();
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
 
         Task second = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
@@ -96,7 +96,7 @@ public sealed class CommandFlowTests
         Task waiting = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
         time.Advance(TimeSpan.FromSeconds(5));
 
-        await Should.ThrowAsync<BleException>(waiting);
+        (await Should.ThrowAsync<BleException>(waiting)).IsTransient.ShouldBeTrue();
         controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Random_Address);
     }
 
@@ -110,7 +110,7 @@ public sealed class CommandFlowTests
 
         controller.Fail(new IOException("The port is gone"));
 
-        await Should.ThrowAsync<BleException>(waiting);
+        (await Should.ThrowAsync<BleException>(waiting)).IsTransient.ShouldBeFalse();
         controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Random_Address);
     }
 

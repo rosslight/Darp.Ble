@@ -87,6 +87,90 @@ public sealed class CancelledConnectTests
         exception.InnerException.ShouldBeOfType<BleException>().NativeCode.ShouldBe(status);
     }
 
+    /// <summary> How the controller answers the command to connect after the app cancelled </summary>
+    public enum LateAnswer
+    {
+        None,
+        Malformed,
+        Refused,
+        TransportLost,
+    }
+
+    [Theory]
+    // Without an answer the controller has no room for the cancellation either
+    [InlineData(LateAnswer.None, false, true)]
+    [InlineData(LateAnswer.Malformed, true, false)]
+    [InlineData(LateAnswer.Refused, false, false)]
+    [InlineData(LateAnswer.TransportLost, false, false)]
+    public async Task CancellingBeforeTheControllerAnswered_IsACancellation(
+        LateAnswer answer,
+        bool isTakenBack,
+        bool mayGoOn
+    )
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ => [Cancelled, AttemptEnded]);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            HciAdapter.Peer,
+            cancellationToken: cancel.Token
+        );
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        await cancel.CancelAsync();
+
+        if (answer is LateAnswer.Malformed)
+            await controller.PushAsync(HciMessage.CommandCompleteEventToHost("014320"));
+        if (answer is LateAnswer.Refused)
+        {
+            await controller.PushAsync(
+                FakeController.CommandStatus(
+                    HciOpCode.HCI_LE_Extended_Create_Connection_V1,
+                    HciCommandStatus.CommandDisallowed
+                )
+            );
+        }
+        if (answer is LateAnswer.TransportLost)
+            controller.Fail(new IOException("The port is gone"));
+        if (answer is LateAnswer.None)
+            await HciAdapter.TimeOutAsync(connecting, time);
+
+        Exception? exception = await Record.ExceptionAsync(() => connecting.WaitAsync(Watchdog, Token));
+        exception.ShouldBeAssignableTo<OperationCanceledException>();
+        (exception?.InnerException is BleException).ShouldBe(mayGoOn);
+        controller.Commands.Contains(HciOpCode.HCI_LE_Create_Connection_Cancel).ShouldBe(isTakenBack);
+    }
+
+    [Fact]
+    public async Task CancellingDuringTheMtuExchange_HasTheCauseWhenTheLinkStaysUp()
+    {
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            HciAdapter.Peer,
+            cancellationToken: cancel.Token
+        );
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        await controller.PushAsync(LinkUp);
+        await controller.ReadAclAsync(Token);
+
+        await cancel.CancelAsync();
+
+        Exception? exception = await Record.ExceptionAsync(() => connecting.WaitAsync(Watchdog, Token));
+        OperationCanceledException cancelled = exception
+            .ShouldBeAssignableTo<OperationCanceledException>()
+            .ShouldNotBeNull();
+        cancelled
+            .InnerException.ShouldBeOfType<BleException>()
+            .NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+    }
+
     [Fact]
     public async Task ClosingTheAdapterWhileItConnects_IsTheEndOfTheAdapter_AlsoWhenTheControllerDoesNotCancel()
     {

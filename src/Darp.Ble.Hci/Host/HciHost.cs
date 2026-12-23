@@ -420,10 +420,18 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         // Only the first failure counts: the transport may report the one that refused a packet too
         if (Interlocked.CompareExchange(ref _transportFailure, exception, comparand: null) is not null)
             return;
-        // The owners of the links learn about it before anything waiting on the transport fails
-        TransportFailed?.Invoke(this, new HciTransportFailedEventArgs(exception));
-        _leAclPacketQueue?.Close(exception);
-        _transportGone.Cancel();
+        try
+        {
+            // The owners of the links learn about it before anything waiting on the transport fails. A transport that
+            // takes no more packets because the device was disposed did not fail
+            if (!Device.IsDisposed)
+                TransportFailed?.Invoke(this, new HciTransportFailedEventArgs(exception));
+        }
+        finally
+        {
+            _leAclPacketQueue?.Close(exception);
+            _transportGone.Cancel();
+        }
     }
 
     /// <summary> Whether the event answers the reset, also when the controller refuses it with a Command Status </summary>

@@ -136,7 +136,11 @@ public sealed class CommandFailureTests
             controller.Fail(new IOException("The port is gone"));
 
         Exception? exception = await Record.ExceptionAsync(() => running.WaitAsync(Watchdog, Token));
-        exception.ShouldBeAssignableTo<BleException>();
+        BleException failed = exception.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
+        // Only a controller that refuses gives a status
+        failed.NativeCode.ShouldBeNull();
+        // Trying to connect again may always help
+        failed.IsTransient.ShouldBe(failure is Failure.NoAnswer || failed is BleConnectException);
     }
 
     [Fact]

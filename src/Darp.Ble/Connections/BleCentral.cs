@@ -196,6 +196,14 @@ public sealed class BleCentral
                 _logger.LogConnectFailed(peer, failed.Kind, _diagnostics.Exception(failed));
                 throw failed;
             }
+            if (e is OperationCanceledException && connection.TakeDownFailure is { } failure)
+            {
+                throw new OperationCanceledException(
+                    "Connecting was cancelled, but the link may still be up",
+                    BleException.TakeDownFailed(failure),
+                    cancellationToken
+                );
+            }
             throw;
         }
         _logger.LogConnected(peer);

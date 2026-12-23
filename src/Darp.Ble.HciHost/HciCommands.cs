@@ -8,10 +8,10 @@ using Darp.Ble.Hci.Payload.Result;
 
 namespace Darp.Ble.HciHost;
 
-/// <summary> Runs commands for the drivers. Every command of this backend goes through here, so its failure is always a <see cref="BleException"/> </summary>
+/// <summary> Runs commands for the drivers. Every command after the controller's setup goes through here, so its failure is always a <see cref="BleException"/> </summary>
 /// <remarks>
 /// The exception has a <see cref="BleException.NativeCode"/> only when the controller refused, i.e. the command had no
-/// effect. Without an answer it is transient, and what the controller did is unknown
+/// effect. It is transient when the answer did not come in time; what the controller did is unknown then
 /// </remarks>
 internal static class HciCommands
 {
@@ -44,7 +44,7 @@ internal static class HciCommands
         TranslateAsync(device.Host.QueryCommandStatusAsync(command, cancellationToken), action);
 
     /// <summary> Sets the random address, which the device keeps too </summary>
-    /// <exception cref="BleException"> The command failed; the address is unchanged </exception>
+    /// <exception cref="BleException"> The command failed; the device keeps the address it had </exception>
     public static Task ChangeRandomAddressAsync(
         this HciDevice device,
         ulong address,

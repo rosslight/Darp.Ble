@@ -24,8 +24,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     // Completes after the driver was disposed and the requests ended; disposal of the connection and its adapter waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // Why the driver could not take the link down; set before _released completes
-    private Exception? _takeDownFailure;
     private readonly RequestQueue _requests;
 
     // The address as logs may show it
@@ -45,6 +43,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
 
     // Whether this connection counts in darp.ble.connection.count; set when it is handed out
     private bool _counted;
+
+    /// <summary> Why the driver could not take the link down; set once <see cref="DisposeAsync"/> completed </summary>
+    internal Exception? TakeDownFailure { get; private set; }
 
     internal ConnectedPeripheral(
         BleCentral central,
@@ -137,7 +138,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
         await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (_takeDownFailure is { } failure)
+        if (TakeDownFailure is { } failure)
             throw BleException.TakeDownFailed(failure);
     }
 
@@ -325,7 +326,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         {
             // The connection is over either way; DisconnectAsync reports the failure unless the link was down already
             if (takeLinkDown)
-                _takeDownFailure = e;
+                TakeDownFailure = e;
             _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(e));
         }
         finally

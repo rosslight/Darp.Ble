@@ -66,11 +66,7 @@ internal sealed class HciHostAdapterSource(
             throw new BleOpenException(
                 BleOpenErrorKind.NotAvailable,
                 $"The HCI controller '{Name}' could not be set up: {e.Message}",
-                isTransient: e
-                    is TimeoutException
-                        or IOException
-                        or UnauthorizedAccessException
-                        or BleException { IsTransient: true },
+                isTransient: IsTransient(e),
                 nativeCode: e is HciCommandFailedException rejected
                     ? (int)rejected.Status
                     : (e as BleException)?.NativeCode,
@@ -78,6 +74,11 @@ internal sealed class HciHostAdapterSource(
             );
         }
     }
+
+    /// <summary> Whether the controller did not answer in time or its port had an error, also as the cause of a failed command </summary>
+    private static bool IsTransient(Exception exception) =>
+        exception is TimeoutException or IOException or UnauthorizedAccessException
+        || (exception.InnerException is { } cause && IsTransient(cause));
 
     /// <summary>
     /// Why the serial port could not be opened, when the user may not open it. Outside Windows every failure to open a

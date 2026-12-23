@@ -62,21 +62,25 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         try
         {
             using var attempt = new ConnectAttempt(_device, sink, address);
-            await StartAsync(address, interval, supervisionTimeout, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await StartAsync(address, interval, supervisionTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (BleConnectException e) when (cancellationToken.IsCancellationRequested)
+            {
+                // Refused, nothing is left of the attempt; otherwise the controller may have started it
+                if (e.NativeCode is null)
+                    await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
+                throw new OperationCanceledException("Connecting was cancelled", cancellationToken);
+            }
             try
             {
                 return await attempt.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                if (await CancelAsync(attempt).ConfigureAwait(false) is not { } failure)
-                    throw;
-                // Still the caller's cancellation, with what may be left of the attempt as its cause
-                throw new OperationCanceledException(
-                    "Connecting was cancelled, but the controller may go on with it",
-                    failure,
-                    cancellationToken
-                );
+                await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
+                throw;
             }
         }
         finally
@@ -134,9 +138,23 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         }
     }
 
+    /// <summary> Takes the attempt back after the caller cancelled it </summary>
+    /// <exception cref="OperationCanceledException"> Something may be left of the attempt; the inner exception says why </exception>
+    private async Task CancelAsync(ConnectAttempt attempt, CancellationToken cancellationToken)
+    {
+        if (await TryCancelAsync(attempt).ConfigureAwait(false) is { } failure)
+        {
+            throw new OperationCanceledException(
+                "Connecting was cancelled, but the controller may go on with it",
+                failure,
+                cancellationToken
+            );
+        }
+    }
+
     /// <summary> Cancels the attempt at the controller; a link that came up meanwhile is taken down again </summary>
     /// <returns> Why the controller may still connect or keep the link; null when nothing is left of the attempt </returns>
-    private async Task<BleException?> CancelAsync(ConnectAttempt attempt)
+    private async Task<BleException?> TryCancelAsync(ConnectAttempt attempt)
     {
         BleException? failure = null;
         try
