@@ -122,6 +122,26 @@ public sealed class DiscoveryTests
     }
 
     [Theory]
+    // Properties and half a value handle
+    [InlineData("0904" + "0200" + "1203")]
+    // No UUID
+    [InlineData("0905" + "0200" + "120300")]
+    // A UUID of three bytes
+    [InlineData("0908" + "0200" + "120300192A00")]
+    public async Task ACharacteristicDeclarationThatCannotBeRead_FailsWithABleException(string page)
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = Scripted(controller, Page(ReadByType, () => page));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
+
+        (
+            await Should.ThrowAsync<BleException>(service.DiscoverCharacteristicsAsync(Token).WithWatchdog())
+        ).Message.ShouldContain("malformed");
+    }
+
+    [Theory]
     // No length
     [InlineData("11")]
     // Half an entry

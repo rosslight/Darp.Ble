@@ -34,6 +34,18 @@ internal sealed class HciHostRemoteService(HciHostConnectionDriver connection, B
                 request
             )
             .ConfigureAwait(false);
+        // Properties (1), value handle (2) and a UUID as ATT sends it. Checked before any characteristic changes, so a
+        // failed discovery leaves the known ones as they are
+        foreach (DiscoveredAttribute declaration in declarations)
+        {
+            if (declaration.Value.Length is not (3 + 2 or 3 + 16))
+            {
+                throw AttClient.MalformedAnswer(
+                    AttOpCode.ATT_READ_BY_TYPE_REQ,
+                    $"a characteristic declaration of {declaration.Value.Length} bytes"
+                );
+            }
+        }
         var characteristics = new IRemoteCharacteristicDriver[declarations.Count];
         for (var i = 0; i < declarations.Count; i++)
         {
