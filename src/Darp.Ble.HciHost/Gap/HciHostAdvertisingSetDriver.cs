@@ -13,6 +13,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     byte handle,
     int maxDataLength,
     IAdvertisingSetSink sink,
+    Func<int> nextRun,
     Action releaseHandle
 ) : IAdvertisingSetDriver
 {
@@ -21,13 +22,17 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> The controller's handle of the set </summary>
     public byte Handle { get; } = handle;
 
-    /// <summary> Learns when a central connected through the set, which stopped it </summary>
+    /// <summary> Learns when the controller stopped the set </summary>
     public IAdvertisingSetSink Sink { get; } = sink;
+
+    /// <summary> The number of the current run, so the end of an earlier one is not taken for its end </summary>
+    public int Run { get; private set; }
 
 #pragma warning disable CA2213 // The adapter owns the device
     private readonly HciDevice _device = device;
 #pragma warning restore CA2213
     private readonly byte _handle = handle;
+    private readonly Func<int> _nextRun = nextRun;
     private readonly Action _releaseHandle = releaseHandle;
     private bool _created;
 
@@ -45,12 +50,15 @@ internal sealed class HciHostAdvertisingSetDriver(
         await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task StartAsync(CancellationToken cancellationToken) =>
-        _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        Run = _nextRun();
+        return _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
             Enable(enabled: true),
             "start advertising",
             cancellationToken
         );
+    }
 
     public Task StopAsync(CancellationToken cancellationToken) =>
         _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(

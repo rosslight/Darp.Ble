@@ -17,25 +17,33 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
     private readonly HciDevice _device;
     private readonly int _maxDataLength;
     private readonly Func<BleAddress> _adapterAddress;
-    private readonly Func<ushort, ICentralConnectionDriver?> _findLink;
+    private readonly IDisposable _subscription;
+
+    // Guards the fields below: the app creates and removes sets while the read loop reports what became of them
     private readonly Lock _lock = new();
     private readonly bool[] _handlesInUse;
     private readonly Dictionary<byte, HciHostAdvertisingSetDriver> _sets = [];
-    private readonly IDisposable _subscription;
+
+    // The controller reports a link and the end of the set it came through as two events, in either order, and the
+    // second one may come after the link is down again. The first one waits here for the second, by connection handle.
+    // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
+    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
+    private readonly Dictionary<ushort, (HciHostAdvertisingSetDriver? Set, int Run)> _setsWithoutLink = [];
+
+    // Numbers the runs of all sets in the order they started. A link came through a run that started before it
+    private int _lastRun;
 
     public HciHostBroadcasterDriver(
         HciDevice device,
         int maxDataLength,
         int numberOfSets,
-        Func<BleAddress> adapterAddress,
-        Func<ushort, ICentralConnectionDriver?> findLink
+        Func<BleAddress> adapterAddress
     )
     {
         _device = device;
         _maxDataLength = Math.Min(maxDataLength, MaxDataPerCommand);
         _handlesInUse = new bool[numberOfSets];
         _adapterAddress = adapterAddress;
-        _findLink = findLink;
         _subscription = device.Host.Subscribe(this);
     }
 
@@ -51,7 +59,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         if (scanResponseData is not null)
             HciHostAdvertisingSetDriver.CheckLength(scanResponseData, _maxDataLength, nameof(scanResponseData));
         byte handle = TakeHandle();
-        var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, () => Release(handle));
+        var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, NextRun, () =>
+            Release(handle)
+        );
         lock (_lock)
             _sets[handle] = set;
         try
@@ -82,6 +92,12 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         }
     }
 
+    private int NextRun()
+    {
+        lock (_lock)
+            return ++_lastRun;
+    }
+
     private void Release(byte handle)
     {
         lock (_lock)
@@ -91,17 +107,47 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         }
     }
 
+    /// <summary> A central connected; called on the read loop once the core learned of it </summary>
+    public void OnCentralConnected(ushort connectionHandle, ICentralConnectionDriver link)
+    {
+        (HciHostAdvertisingSetDriver? Set, int Run) ended;
+        lock (_lock)
+        {
+            if (!_setsWithoutLink.Remove(connectionHandle, out ended))
+            {
+                _linksWithoutSet[connectionHandle] = (link, _lastRun);
+                return;
+            }
+        }
+        // The app may have stopped and started the set since; the new run goes on
+        if (ended.Set is { } set && set.Run == ended.Run)
+            set.Sink.OnStoppedByConnection(link);
+    }
+
     [MessageSink]
     private void OnAdvertisingSetTerminated(HciLeAdvertisingSetTerminatedEvent hciEvent)
     {
-        // A connection stops a connectable set; the controller reported the link before this event
-        if (hciEvent.Status is not HciCommandStatus.Success)
-            return;
         HciHostAdvertisingSetDriver? set;
+        if (hciEvent.Status is not HciCommandStatus.Success)
+        {
+            lock (_lock)
+                set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
+            set?.Sink.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
+            return;
+        }
+        (ICentralConnectionDriver Link, int LastRun) connected;
         lock (_lock)
+        {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-        if (set is not null && _findLink(hciEvent.ConnectionHandle) is { } link)
-            set.Sink.OnStoppedByConnection(link);
+            if (!_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected))
+            {
+                _setsWithoutLink[hciEvent.ConnectionHandle] = (set, set?.Run ?? 0);
+                return;
+            }
+        }
+        // The app may have stopped and started the set since the link came up; the new run goes on
+        if (set is not null && set.Run <= connected.LastRun)
+            set.Sink.OnStoppedByConnection(connected.Link);
     }
 
     public void Dispose() => _subscription.Dispose();

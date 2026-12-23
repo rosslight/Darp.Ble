@@ -28,15 +28,11 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     {
         _device = device;
         _observer = new HciHostObserverDriver(device);
-        _peripheral = new HciHostPeripheralDriver(device, includeGattService);
         _central = new HciHostCentralDriver(device, _observer);
-        _broadcaster = new HciHostBroadcasterDriver(
-            device,
-            maxAdvertisingDataLength,
-            numberOfAdvertisingSets,
-            () => RandomAddress,
-            _peripheral.Find
+        _broadcaster = new HciHostBroadcasterDriver(device, maxAdvertisingDataLength, numberOfAdvertisingSets, () =>
+            RandomAddress
         );
+        _peripheral = new HciHostPeripheralDriver(device, includeGattService, _broadcaster.OnCentralConnected);
     }
 
     /// <summary> Resets the controller, reads what it can do and sets the random address </summary>
