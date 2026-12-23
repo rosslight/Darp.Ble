@@ -233,7 +233,7 @@ internal sealed class AclPacketQueue
                 dropped.AddRange(Drop(link));
             _links.Clear();
         }
-        Fail(dropped, reason);
+        Fail(dropped, TransportGone(reason));
     }
 
     private void Enqueue(Frame frame, bool isAnswer)
@@ -404,9 +404,9 @@ internal sealed class AclPacketQueue
     }
 
     private HciException Closed(ushort connectionHandle) =>
-        _closed is not null
-            ? new HciException("The HCI transport is gone", _closed)
-            : new HciException($"The link 0x{connectionHandle:X3} is down");
+        _closed is not null ? TransportGone(_closed) : new HciException($"The link 0x{connectionHandle:X3} is down");
+
+    private static HciException TransportGone(Exception reason) => new("The HCI transport is gone", reason);
 
     private sealed class Link(ushort connectionHandle)
     {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Data.AssignedNumbers;
@@ -733,6 +734,61 @@ public sealed class PeripheralTests
         disconnectRequested.ShouldBeTrue();
         sentMore.ShouldBeFalse();
         notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+    }
+
+    [Fact]
+    public async Task AnAnswerThatWaitsForABufferAsTheTransportFails_LeavesNoUnobservedException()
+    {
+        // Other tests run at the same time, so only what this failure caused counts
+        var reason = new IOException("The serial port is gone");
+        var found = new ConcurrentQueue<Exception>();
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await RunAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        found.ShouldBeEmpty();
+
+        // In a method of its own, so nothing keeps the failed task alive
+        async Task RunAsync()
+        {
+            await using var controller = new FakeController();
+            await using BleAdapter adapter = await HostAsync(controller);
+            LocalGattCharacteristic level = _level.ShouldNotBeNull();
+            var central = new FakeCentral(controller, 0x0001);
+            await central.ConnectAsync();
+            ConnectedCentral connected = await WaitForCentralAsync(adapter);
+            await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
+            controller.CompletePacketsAutomatically = false;
+            // The controller has 3 buffers
+            for (byte i = 0; i < 3; i++)
+                await level.NotifyAsync(connected, new[] { i }, Token);
+            // The CCCD is answered on the read loop, so its answer is queued when the transport fails
+            await central.SendAsync(0x0A, LevelCccd, 0x00);
+
+            controller.Fail(reason);
+
+            await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        }
+
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (Exception exception in args.Exception.Flatten().InnerExceptions)
+            {
+                if (ReferenceEquals(exception.GetBaseException(), reason))
+                    found.Enqueue(exception);
+            }
+        }
     }
 
     [Fact]

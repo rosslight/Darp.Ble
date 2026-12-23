@@ -1,6 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
@@ -267,5 +268,30 @@ public sealed class FlowControlTests
         await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask());
         // The controller freed the buffers of the link that went down
         second.WriteWithoutResponseAsync(new byte[] { 5 }, Token).IsCompletedSuccessfully.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ATransportThatFails_FailsAWaitingSend_WithAnHciException()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(
+            controller,
+            0xE0C5AA968B6E,
+            HciSettings.Default,
+            TimeProvider.System,
+            null
+        );
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
+        device.TryGetConnection(0x0001, out AclConnection? connection).ShouldBeTrue();
+        controller.CompletePacketsAutomatically = false;
+        for (byte i = 0; i < 3; i++)
+            await connection.SendGattPacketAsync(Command(i), onHandOff: null, Token);
+        Task waiting = connection.SendGattPacketAsync(Command(3), onHandOff: null, Token).AsTask();
+        var reason = new IOException("The serial port is gone");
+
+        controller.Fail(reason);
+
+        (await Should.ThrowAsync<HciException>(waiting)).InnerException.ShouldBe(reason);
     }
 }
