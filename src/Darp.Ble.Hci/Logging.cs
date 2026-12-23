@@ -4,6 +4,7 @@ using Darp.BinaryObjects;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
+using Darp.Ble.Hci.Payload.L2Cap;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Hci;
@@ -158,6 +159,60 @@ internal static partial class Logging
         string packetName,
         ushort connectionHandle,
         string message
+    );
+
+    [LoggerMessage(
+        EventId = 2010,
+        EventName = "L2CapFrameDropped",
+        Level = LogLevel.Warning,
+        Message = "Connection [0x{ConnectionHandle:X3}]: Dropped an L2CAP frame because {Reason}: {AssembledLength} bytes before packet {@Packet}"
+    )]
+    public static partial void LogL2CapFrameDropped(
+        this ILogger logger,
+        ushort connectionHandle,
+        string reason,
+        int assembledLength,
+        HciAclPacket packet
+    );
+
+    [LoggerMessage(
+        EventId = 2011,
+        EventName = "UnsupportedPacketBoundaryFlag",
+        Level = LogLevel.Warning,
+        Message = "Connection [0x{ConnectionHandle:X3}]: Got unsupported packet boundary flag for packet {@Packet}"
+    )]
+    public static partial void LogUnsupportedPacketBoundaryFlag(
+        this ILogger logger,
+        ushort connectionHandle,
+        HciAclPacket packet
+    );
+
+    [LoggerMessage(
+        EventId = 2012,
+        EventName = "SignalingPacketTransmission",
+        Level = LogLevel.Trace,
+        Message = "{Source} to {Destination}: [0x{ConnectionHandle:X3}]: {Code} with identifier {Identifier}"
+    )]
+    public static partial void LogSignalingPacketTransmission(
+        this ILogger logger,
+        string source,
+        string destination,
+        ushort connectionHandle,
+        L2CapSignalingCode code,
+        byte identifier
+    );
+
+    [LoggerMessage(
+        EventId = 2013,
+        EventName = "MalformedSignalingFrameDropped",
+        Level = LogLevel.Warning,
+        Message = "Connection [0x{ConnectionHandle:X3}]: Dropped a malformed signalling frame of {Length} bytes: {Start}"
+    )]
+    public static partial void LogMalformedSignalingFrameDropped(
+        this ILogger logger,
+        ushort connectionHandle,
+        int length,
+        string start
     );
 
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)

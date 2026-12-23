@@ -9,8 +9,8 @@ namespace Darp.Ble.Hci;
 /// <summary>
 /// Sends L2CAP frames in ACL packets as far as the controller's buffers allow.
 /// One frame at a time is split into packets, so the packets of two frames never interleave. Links take turns at frame
-/// boundaries, and answers of this host's ATT server go before other frames. A frame is handed off once its first packet
-/// got a buffer; from then on it is sent completely while its link is up.
+/// boundaries, and answers to the peer's ATT and signalling requests go before other frames. A frame is handed off once
+/// its first packet got a buffer; from then on it is sent completely while its link is up.
 /// </summary>
 /// <remarks>
 /// One thread at a time sends: it takes packets under the lock and hands them off and to the transport outside it, so
