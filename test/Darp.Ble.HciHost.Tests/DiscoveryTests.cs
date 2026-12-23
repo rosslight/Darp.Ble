@@ -141,6 +141,37 @@ public sealed class DiscoveryTests
         ).Message.ShouldContain("malformed");
     }
 
+    [Fact]
+    public async Task AFailedDiscovery_LeavesTheKnownCharacteristicsAsTheyAre()
+    {
+        await using var controller = new FakeController();
+        string first = Characteristic;
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByType, () => first),
+            Page(FindInformation, () => "0501" + "04000229"),
+            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
+        using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        await characteristic.EnableNotificationsAsync(Token);
+        Func<byte[], string?>? wellFormed = peripheral.Script;
+
+        // Another characteristic took the handle, but the declaration on the next page is too short
+        first = "0907" + "0200" + "1003001A2A";
+        peripheral.Script = pdu =>
+            wellFormed?.Invoke(pdu) is { } answer
+            && !(pdu[0] == ReadByType && answer.StartsWith("01", StringComparison.Ordinal))
+                ? answer
+                : "0904" + "0600" + "0207";
+        await Should.ThrowAsync<BleException>(DiscoverCharacteristicAsync(connection));
+        await peripheral.NotifyAsync(0x0003, [1]);
+
+        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
+    }
+
     [Theory]
     // No length
     [InlineData("11")]
@@ -181,6 +212,124 @@ public sealed class DiscoveryTests
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog());
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
         exception.Message.ShouldContain("malformed");
+    }
+
+    [Fact]
+    public async Task DiscoveringServicesAgain_FindsTheServiceThatTookTheHandles()
+    {
+        await using var controller = new FakeController();
+        string services = Service;
+        FakePeripheral peripheral = Scripted(controller, Page(ReadByGroupType, () => services));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        await connection.DiscoverServicesAsync(Token);
+
+        services = "1106" + "0100FFFF0A18";
+
+        (await connection.DiscoverServicesAsync(Token))
+            .ShouldHaveSingleItem()
+            .Uuid.ShouldBe(BleUuid.FromUInt16(0x180A));
+    }
+
+    [Fact]
+    public async Task DiscoveringCharacteristicsAgain_FindsTheOneThatTookTheHandle_WhoseNotificationsAreItsOwn()
+    {
+        await using var controller = new FakeController();
+        string characteristics = Characteristic;
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByType, () => characteristics),
+            Page(FindInformation, () => "0501" + "04000229"),
+            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic before = await DiscoverCharacteristicAsync(connection);
+        using NotificationStream<byte[]> streamBefore = before.Subscribe();
+        await before.EnableNotificationsAsync(Token);
+
+        characteristics = "0907" + "0200" + "1003001A2A";
+        RemoteGattCharacteristic after = await DiscoverCharacteristicAsync(connection);
+        using NotificationStream<byte[]> streamAfter = after.Subscribe();
+        await after.EnableNotificationsAsync(Token);
+        await peripheral.NotifyAsync(0x0003, [1]);
+
+        after.Uuid.ShouldBe(BleUuid.FromUInt16(0x2A1A));
+        after.Properties.ShouldBe(GattProperty.Notify);
+        (await streamAfter.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
+        await connection.DisconnectAsync(Token);
+        (await streamBefore.ToArrayAsync(Token).AsTask().WithWatchdog()).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task DiscoveringAgain_KeepsTheStreamsOfACharacteristicThatIsStillThere()
+    {
+        await using var controller = new FakeController();
+        string characteristics = Characteristic;
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByType, () => characteristics),
+            Page(FindInformation, () => "0501" + "04000229"),
+            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
+        using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        await characteristic.EnableNotificationsAsync(Token);
+
+        // It can be written now too, and another characteristic follows it, so its descriptors end earlier
+        characteristics = "0907" + "0200" + "1A0300192A" + "0600" + "0207001A2A";
+        RemoteGattCharacteristic again = await DiscoverCharacteristicAsync(connection);
+        await again.DiscoverDescriptorsAsync(Token);
+        await peripheral.NotifyAsync(0x0003, [1]);
+
+        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
+        again.Properties.ShouldBe(GattProperty.Read | GattProperty.Write | GattProperty.Notify);
+        Convert.ToHexString(peripheral.Received[^1]).ShouldBe("04" + "0500" + "0500");
+    }
+
+    [Fact]
+    public async Task DiscoveringDescriptorsAgain_FindsWhatTheCharacteristicHasNow()
+    {
+        await using var controller = new FakeController();
+        string descriptors = "0501" + "04000229";
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByType, () => Characteristic),
+            Page(FindInformation, () => descriptors)
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
+        await characteristic.DiscoverDescriptorsAsync(Token);
+
+        descriptors = "0501" + "04000129" + "05000229";
+
+        (await characteristic.DiscoverDescriptorsAsync(Token))
+            .Select(descriptor => descriptor.Uuid)
+            .ShouldBe([BleUuid.FromUInt16(0x2901), BleUuid.FromUInt16(0x2902)]);
+    }
+
+    [Fact]
+    public async Task EnablingNotificationsAfterDiscoveringAgain_WritesTheCccdWhereItIsNow()
+    {
+        await using var controller = new FakeController();
+        string descriptors = "0501" + "04000229";
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByType, () => Characteristic),
+            Page(FindInformation, () => descriptors),
+            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        await (await DiscoverCharacteristicAsync(connection)).DiscoverDescriptorsAsync(Token);
+
+        descriptors = "0501" + "04000129" + "05000229";
+        await (await DiscoverCharacteristicAsync(connection)).EnableNotificationsAsync(Token);
+
+        Convert.ToHexString(peripheral.Received[^1]).ShouldBe("12" + "0500" + "0100");
     }
 
     /// <summary> A peripheral that answers from the first of the scripts with an answer, else with the one service and nothing in it </summary>

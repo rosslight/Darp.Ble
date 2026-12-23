@@ -22,9 +22,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private readonly IConnectionSink _sink;
     private readonly Lock _lock = new();
 
-    // One object per attribute, so every discovery returns the same ones. Only discovery, one request at a time,
-    // touches services and descriptors; the read loop also looks up characteristics, so those need the lock
-    private readonly Dictionary<ushort, HciHostRemoteService> _services = [];
+    // The attributes found last, by handle: a discovery that finds the same one again returns the same object, and one
+    // that took over the handle gets its own. Only discovery, one request at a time, touches descriptors; the read
+    // loop also looks up characteristics, so those need the lock
     private readonly Dictionary<ushort, HciHostRemoteCharacteristic> _characteristics = [];
     private readonly Dictionary<ushort, HciHostRemoteDescriptor> _descriptors = [];
     private readonly IDisposable _hostSubscription;
@@ -85,7 +85,15 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
                 request
             )
             .ConfigureAwait(false);
-        return [.. declarations.Select(d => GetService(d.Handle, d.EndHandle, BleUuid.Read(d.Value.Span)))];
+        return
+        [
+            .. declarations.Select(d => new HciHostRemoteService(
+                this,
+                BleUuid.Read(d.Value.Span),
+                d.Handle,
+                d.EndHandle
+            )),
+        ];
     }
 
     /// <summary> Sends a write request; the core rejects values longer than one write carries </summary>
@@ -144,16 +152,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         return value.WrittenSpan[..Math.Min(value.WrittenCount, MaxValueLength)].ToArray();
     }
 
-    private HciHostRemoteService GetService(ushort start, ushort end, BleUuid uuid)
-    {
-        if (!_services.TryGetValue(start, out HciHostRemoteService? service))
-        {
-            service = new HciHostRemoteService(this, uuid, start, end);
-            _services.Add(start, service);
-        }
-        return service;
-    }
-
+    /// <summary> The object of a characteristic a discovery found: the known one while it is still the same characteristic </summary>
     public HciHostRemoteCharacteristic GetCharacteristic(
         ushort valueHandle,
         ushort endHandle,
@@ -163,22 +162,24 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         lock (_lock)
         {
-            if (!_characteristics.TryGetValue(valueHandle, out HciHostRemoteCharacteristic? characteristic))
+            if (_characteristics.TryGetValue(valueHandle, out HciHostRemoteCharacteristic? known) && known.Uuid == uuid)
             {
-                characteristic = new HciHostRemoteCharacteristic(this, valueHandle, endHandle, uuid, properties);
-                _characteristics.Add(valueHandle, characteristic);
+                known.Rediscovered(endHandle, properties);
+                return known;
             }
+            var characteristic = new HciHostRemoteCharacteristic(this, valueHandle, endHandle, uuid, properties);
+            _characteristics[valueHandle] = characteristic;
             return characteristic;
         }
     }
 
+    /// <summary> The object of a descriptor a discovery found: the known one while it is still the same descriptor </summary>
     public HciHostRemoteDescriptor GetDescriptor(ushort handle, BleUuid uuid)
     {
-        if (!_descriptors.TryGetValue(handle, out HciHostRemoteDescriptor? descriptor))
-        {
-            descriptor = new HciHostRemoteDescriptor(this, handle, uuid);
-            _descriptors.Add(handle, descriptor);
-        }
+        if (_descriptors.TryGetValue(handle, out HciHostRemoteDescriptor? known) && known.Uuid == uuid)
+            return known;
+        var descriptor = new HciHostRemoteDescriptor(this, handle, uuid);
+        _descriptors[handle] = descriptor;
         return descriptor;
     }
 
