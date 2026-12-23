@@ -84,14 +84,9 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
 
     public async Task StopScanAsync(CancellationToken cancellationToken)
     {
-        bool transportFailed;
         lock (_lock)
-        {
             _sink = null;
-            transportFailed = _transportFailed;
-        }
-        // Without a transport the controller does not scan either
-        if (transportFailed || !_mayScan)
+        if (HasTransportFailed || !_mayScan)
             return;
         try
         {
@@ -107,7 +102,21 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         {
             // The controller did not scan anymore, which is fine
         }
+        catch (BleException) when (HasTransportFailed)
+        {
+            // The transport failed meanwhile, and the scan ended with it
+        }
         _mayScan = false;
+    }
+
+    /// <summary> Whether the transport failed; without it the controller does not scan either </summary>
+    private bool HasTransportFailed
+    {
+        get
+        {
+            lock (_lock)
+                return _transportFailed;
+        }
     }
 
     /// <summary> The type the address was last heard with, if it was heard </summary>

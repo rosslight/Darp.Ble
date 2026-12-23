@@ -12,6 +12,9 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> Whatever goes wrong with a command, the app gets the documented exception of the operation </summary>
 public sealed class CommandFailureTests
 {
+    private const string StopScan = "Stop a scan";
+    private const string CloseAdapter = "Close the adapter while it scans";
+
     // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
 
@@ -88,10 +91,30 @@ public sealed class CommandFailureTests
             HciOpCode.HCI_LE_Set_Extended_Scan_Enable,
             WhileScanning((adapter, _) => adapter.Observer.ConfigureAsync(new BleScanParameters(), Token))
         ),
-        ["Stop a scan"] = (HciOpCode.HCI_LE_Set_Extended_Scan_Enable, WhileScanning((_, scan) => scan.StopAsync())),
+        [StopScan] = (HciOpCode.HCI_LE_Set_Extended_Scan_Enable, WhileScanning((_, scan) => scan.StopAsync())),
+        [CloseAdapter] = (
+            HciOpCode.HCI_LE_Set_Extended_Scan_Enable,
+            WhileScanning((adapter, _) => adapter.DisposeAsync().AsTask())
+        ),
     };
 
-    public static MatrixTheoryData<string, Failure> Cases => new(Operations.Keys, Enum.GetValues<Failure>());
+    public static TheoryData<string, Failure> Cases
+    {
+        get
+        {
+            var cases = new TheoryData<string, Failure>();
+            foreach (string operation in Operations.Keys)
+            {
+                foreach (Failure failure in Enum.GetValues<Failure>())
+                {
+                    // A scan ends with the transport, so stopping it succeeds
+                    if (operation is not (StopScan or CloseAdapter) || failure is not Failure.TransportLost)
+                        cases.Add(operation, failure);
+                }
+            }
+            return cases;
+        }
+    }
 
     [Theory]
     [MemberData(nameof(Cases))]
@@ -114,6 +137,23 @@ public sealed class CommandFailureTests
 
         Exception? exception = await Record.ExceptionAsync(() => running.WaitAsync(Watchdog, Token));
         exception.ShouldBeAssignableTo<BleException>();
+    }
+
+    [Fact]
+    public async Task ATransportLostWhileAScanStops_IsTheEndOfTheScan_SoClosingTheAdapterSucceeds()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Task scan = ScanAsync(adapter, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        controller.Hold(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, occurrence: 2);
+        controller.Fail(new IOException("The port is gone"));
+
+        await closing.WaitAsync(Watchdog, Token);
+        await scan.WaitAsync(Watchdog, Token);
     }
 
     /// <summary> Lets the next command of this kind fail </summary>
