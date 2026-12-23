@@ -88,7 +88,7 @@ public sealed class RemoteGattCharacteristic
     /// <returns> The descriptors, in the peripheral's order </returns>
     /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
-    /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
+    /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device, or the peripheral's answer was malformed; the connection stays open </exception>
     public async Task<IReadOnlyList<RemoteDescriptor>> DiscoverDescriptorsAsync(
         CancellationToken cancellationToken = default
     )

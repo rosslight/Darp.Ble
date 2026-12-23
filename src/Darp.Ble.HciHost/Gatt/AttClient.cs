@@ -21,6 +21,7 @@ internal sealed class AttClient(AclConnection connection)
 
     /// <summary> Sends one request as one transaction and waits for its answer </summary>
     /// <exception cref="GattException"> The peer answered with an ATT error </exception>
+    /// <exception cref="BleException"> The peer's answer is malformed, or the link ended </exception>
     public async Task<TResponse> QueryAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TRequest,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -50,6 +51,10 @@ internal sealed class AttClient(AclConnection connection)
             return response.Value;
         return response.Error.ErrorCode == expected ? null : throw Failed(request.OpCode, response.Error);
     }
+
+    /// <summary> The peer broke the protocol in its answer. Only the request fails: the next one gets an answer of its own </summary>
+    public static BleException MalformedAnswer(AttOpCode requestOpCode, string reason) =>
+        new($"The peer's answer to {requestOpCode} is malformed: {reason}");
 
     private static GattException Failed(AttOpCode requestOpCode, AttErrorRsp error) =>
         new((GattProtocolStatus)error.ErrorCode, $"The peer answered {requestOpCode} with {error.ErrorCode}");

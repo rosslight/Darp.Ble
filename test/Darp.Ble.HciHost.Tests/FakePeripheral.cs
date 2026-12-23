@@ -28,6 +28,9 @@ internal sealed class FakePeripheral(FakeController controller, ushort handle)
     /// <summary> Whether answers wait for <see cref="ReleaseAsync"/> </summary>
     public bool HoldAnswers { get; set; }
 
+    /// <summary> Answers a request with a PDU in hex, e.g. a malformed one; null answers it from the attribute table </summary>
+    public Func<byte[], string?>? Script { get; set; }
+
     /// <summary> The ATT PDUs the host sent on this link, reassembled, in order </summary>
     public List<byte[]> Received { get; } = [];
 
@@ -172,6 +175,8 @@ internal sealed class FakePeripheral(FakeController controller, ushort handle)
 
     private HciMessage? Answer(byte[] pdu)
     {
+        if (Script?.Invoke(pdu) is { } scripted)
+            return HciMessages.AttToHost(Handle, Convert.FromHexString(scripted));
         var opCode = (AttOpCode)pdu[0];
         ReadOnlySpan<byte> body = pdu.AsSpan(1);
         switch (opCode)

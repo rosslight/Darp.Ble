@@ -74,7 +74,8 @@ public sealed class BleCentral
     /// <returns> The connection once the link is up. The caller owns it; disposing the adapter ends it too </returns>
     /// <exception cref="BleConnectException">
     /// The peripheral could not be connected; <see cref="BleConnectException.Kind"/> says why. A link that goes down
-    /// before the connection is set up is <see cref="BleConnectErrorKind.Unreachable"/>, with the end as its inner exception
+    /// before the connection is set up, or a peripheral that answers its setup wrongly, is
+    /// <see cref="BleConnectErrorKind.Unreachable"/>, with the cause as its inner exception
     /// </exception>
     /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting </exception>
     public async Task<ConnectedPeripheral> ConnectAsync(
@@ -174,14 +175,14 @@ public sealed class BleCentral
         catch (Exception e)
         {
             await connection.DisposeAsync().ConfigureAwait(false);
-            // A link that ends this early failed to come up, e.g. a peer that never answered on it
-            if (e is BleDisconnectedException disconnected)
+            // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly
+            if (e is BleException failure)
             {
                 var failed = new BleConnectException(
                     BleConnectErrorKind.Unreachable,
-                    "The link went down before the connection was set up",
-                    disconnected.Info.NativeCode,
-                    disconnected
+                    $"The connection could not be set up: {failure.Message}",
+                    failure.NativeCode,
+                    failure
                 );
                 _logger.LogConnectFailed(peer, failed.Kind, _diagnostics.Exception(failed));
                 throw failed;
