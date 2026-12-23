@@ -247,6 +247,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             while (true)
             {
+                // Also when there is room: a command cancelled before it goes is not sent
+                cancellationToken.ThrowIfCancellationRequested();
                 Task room;
                 lock (_roomLock)
                 {
@@ -413,6 +415,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
                 // The owners of the connection learn why it ended before anything waiting on it fails
                 PublishMessage(evt);
+                // The controller could not take the link down, so it is still up
+                if (evt.Status is not HciCommandStatus.Success)
+                    break;
                 if (Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? connection))
                     connection.OnDisconnectEvent(evt);
                 Device.RemoveConnection(evt.ConnectionHandle, evt.Reason);

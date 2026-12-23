@@ -6,6 +6,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Gatt;
@@ -210,7 +211,11 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     [MessageSink]
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
     {
-        if (hciEvent.ConnectionHandle != _connection.ConnectionHandle)
+        // With another status the link is still up
+        if (
+            hciEvent.ConnectionHandle != _connection.ConnectionHandle
+            || hciEvent.Status is not HciCommandStatus.Success
+        )
             return;
         LinkDown(
             HciDisconnects.ToInfo(hciEvent.Reason),
@@ -310,8 +315,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         try
         {
-            if (!_down.Task.IsCompleted)
-                await DisconnectAsync().ConfigureAwait(false);
+            await HciDisconnects.DisconnectAsync(_connection, _down.Task).ConfigureAwait(false);
         }
         finally
         {
@@ -321,13 +325,5 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
             _assemblerSubscription.Dispose();
             _hostSubscription.Dispose();
         }
-    }
-
-    private async Task DisconnectAsync()
-    {
-        await HciDisconnects.RequestAsync(_device, _connection.ConnectionHandle).ConfigureAwait(false);
-        await _down
-            .Task.WaitAsync(HciDisconnects.CompletionTimeout(_connection), _device.TimeProvider, CancellationToken.None)
-            .ConfigureAwait(false);
     }
 }

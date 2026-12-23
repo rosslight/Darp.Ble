@@ -24,6 +24,9 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     // Guards the fields below: the read loop serves the central while the app adds services and notifies
     private readonly Lock _lock = new();
 
+    // The last disconnect of the link
+    private Task? _disconnecting;
+
     // The value of each CCCD for this central; reset with every connection
     private readonly Dictionary<GattCharacteristicDefinition, ushort> _configurations = [];
     private ushort _serviceChangedConfiguration;
@@ -243,6 +246,19 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
             onHandOff: null,
             cancellationToken
         );
+    }
+
+    /// <summary> Takes the link down and waits until it is. A disconnect on its way is shared: the controller may refuse a second one </summary>
+    public Task DisconnectAsync()
+    {
+        lock (_lock)
+        {
+            if (_disconnecting is { IsCompleted: false } running)
+                return running;
+            Task disconnecting = HciDisconnects.DisconnectAsync(Connection, Down);
+            _disconnecting = disconnecting;
+            return disconnecting;
+        }
     }
 
     /// <summary> The link went down; returns false when it was down already </summary>

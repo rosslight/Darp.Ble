@@ -62,17 +62,9 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     public void SetGapIdentity(string deviceName, AppearanceValues appearance) =>
         _database.Identity = (deviceName, appearance);
 
-    public async Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken)
-    {
-        var link = (HciHostCentralLink)central;
-        if (link.Down.IsCompleted)
-            return;
-        await HciDisconnects.RequestAsync(_device, link.Connection.ConnectionHandle).ConfigureAwait(false);
-        // The core learns the end from Disconnection Complete, through OnCentralDisconnected
-        await link
-            .Down.WaitAsync(HciDisconnects.CompletionTimeout(link.Connection), _device.TimeProvider, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    // The core learns the end from Disconnection Complete, through OnCentralDisconnected
+    public Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken) =>
+        ((HciHostCentralLink)central).DisconnectAsync().WaitAsync(cancellationToken);
 
     [MessageSink]
     private void OnConnectionComplete(HciLeEnhancedConnectionCompleteV1Event hciEvent)
@@ -126,6 +118,9 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     [MessageSink]
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
     {
+        // With another status the link is still up
+        if (hciEvent.Status is not HciCommandStatus.Success)
+            return;
         HciHostCentralLink? link;
         lock (_lock)
         {
@@ -162,15 +157,15 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     // A central that leaves an indication unconfirmed failed its ATT transaction; its link goes down
     private void OnIndicationTimeout(HciHostCentralLink link) => _ = DisconnectTimedOutAsync(link);
 
-    private async Task DisconnectTimedOutAsync(HciHostCentralLink link)
+    private static async Task DisconnectTimedOutAsync(HciHostCentralLink link)
     {
         try
         {
-            await HciDisconnects.RequestAsync(_device, link.Connection.ConnectionHandle).ConfigureAwait(false);
+            await link.DisconnectAsync().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is BleException or Hci.Exceptions.HciException)
+        catch (Exception exception) when (exception is BleException or Hci.Exceptions.HciException or TimeoutException)
         {
-            // The transport failed or the controller refused; the link ends with the transport
+            // The controller did not take the link down; it lasts until the central or the app ends it
         }
     }
 

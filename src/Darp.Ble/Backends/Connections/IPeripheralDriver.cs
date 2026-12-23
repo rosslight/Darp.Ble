@@ -40,6 +40,6 @@ public interface IPeripheralDriver
     /// <summary> Ends the connection of a central </summary>
     /// <param name="central"> The connection reported to the sink </param>
     /// <param name="cancellationToken"> Cancels waiting for the link to go down </param>
-    /// <returns> A task that completes once the link is down </returns>
+    /// <returns> A task that completes once the link is down; it fails when the link could not be taken down, which <see cref="Connections.ConnectedCentral.DisconnectAsync"/> reports to the app </returns>
     Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken);
 }

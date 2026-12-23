@@ -27,6 +27,9 @@ public sealed class ConnectedCentral
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    // Why the driver could not take the link down; set before _disconnected completes
+    private Exception? _takeDownFailure;
+
     // Completes after the link is down, the handlers returned and the states were disposed; adapter disposal waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -86,7 +89,7 @@ public sealed class ConnectedCentral
     /// </remarks>
     public int MaxNotificationLength => AttPayload.MaxLength(_connection.Mtu);
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended; also when the backend could not take the link down, which <see cref="DisconnectAsync"/> reports </summary>
     /// <remarks>
     /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned.
     /// So a handler of this central can await it
@@ -97,10 +100,13 @@ public sealed class ConnectedCentral
     /// <remarks> Waits as long as <see cref="Disconnected"/>, so a handler of this central can await it </remarks>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its link is down </returns>
+    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same, and calling it again fails the same way </exception>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
         await _disconnected.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_takeDownFailure is { } failure)
+            throw BleException.TakeDownFailed(failure);
     }
 
     /// <summary> Ends the connection and waits until its handlers returned and its states were disposed </summary>
@@ -327,7 +333,8 @@ public sealed class ConnectedCentral
         }
         catch (Exception e)
         {
-            // The connection is over either way; whoever waits learns it through Disconnected
+            // The connection is over either way; DisconnectAsync reports the failure
+            _takeDownFailure = e;
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
         bool counted;

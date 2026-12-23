@@ -43,6 +43,7 @@ public sealed class AclConnection : IDisposable
         PeerAddress = peerAddress;
         Role = role;
         Logger = loggerFactory?.CreateLogger<AclConnection>();
+        DisconnectToken = _disconnectSource.Token;
         Assembler = new L2CapAssembler(connectionHandle, loggerFactory?.CreateLogger<L2CapAssembler>());
         _subscription = Assembler.Subscribe(new AclConnectionSubscription(this));
     }
@@ -75,8 +76,8 @@ public sealed class AclConnection : IDisposable
     /// <summary>Gets the ACL packet queue used to send packets on this connection.</summary>
     internal AclPacketQueue AclPacketQueue => Device.Host.AclPacketQueue;
 
-    /// <summary>Gets a token that is canceled when the connection is disconnected.</summary>
-    public CancellationToken DisconnectToken => _disconnectSource.Token;
+    /// <summary>Gets a token that is canceled when the connection is disconnected; valid after the connection was disposed too.</summary>
+    public CancellationToken DisconnectToken { get; }
 
     /// <summary>Gets the last disconnection reason reported by the controller, if available.</summary>
     public HciCommandStatus? LastDisconnectionReason { get; private set; }
