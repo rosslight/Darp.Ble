@@ -2,8 +2,6 @@ using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Exceptions;
-using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
@@ -71,8 +69,14 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                await CancelAsync(attempt).ConfigureAwait(false);
-                throw;
+                if (await CancelAsync(attempt).ConfigureAwait(false) is not { } failure)
+                    throw;
+                // Still the caller's cancellation, with what may be left of the attempt as its cause
+                throw new OperationCanceledException(
+                    "Connecting was cancelled, but the controller may go on with it",
+                    failure,
+                    cancellationToken
+                );
             }
         }
         finally
@@ -131,58 +135,58 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
     }
 
     /// <summary> Cancels the attempt at the controller; a link that came up meanwhile is taken down again </summary>
-    private async Task CancelAsync(ConnectAttempt attempt)
+    /// <returns> Why the controller may still connect or keep the link; null when nothing is left of the attempt </returns>
+    private async Task<BleException?> CancelAsync(ConnectAttempt attempt)
     {
+        BleException? failure = null;
         try
         {
             await _device
-                .Host.QueryCommandCompletionAsync<
-                    HciLeCreateConnectionCancelCommand,
-                    HciLeCreateConnectionCancelResult
-                >(default, CancellationToken.None)
+                .RunAsync<HciLeCreateConnectionCancelCommand, HciLeCreateConnectionCancelResult>(
+                    default,
+                    "cancel connecting",
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
         }
-        catch (HciCommandFailedException e) when (e.Status is HciCommandStatus.CommandDisallowed)
+        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
         {
             // The attempt ended meanwhile, and its event is on the way
         }
-        catch (HciCommandFailedException e)
+        catch (BleException e)
         {
-            throw new BleConnectException(
-                BleConnectErrorKind.Rejected,
-                $"The controller could not cancel connecting: {e.Status}",
-                (int)e.Status,
-                e
-            );
+            // The controller may go on connecting, so the end of the attempt decides
+            failure = e;
         }
-        finally
-        {
-            // Also after a refusal: the controller may go on connecting
-            await TakeDownRacedLinkAsync(attempt).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary> Waits for the end of a cancelled attempt and takes its link down if it came up </summary>
-    private async Task TakeDownRacedLinkAsync(ConnectAttempt attempt)
-    {
-        HciHostConnectionDriver? raced;
+        HciHostConnectionDriver raced;
         try
         {
             raced = await attempt
                 .Task.WaitAsync(_device.Settings.CommandTimeout, _device.TimeProvider, CancellationToken.None)
                 .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is OperationCanceledException or BleConnectException or TimeoutException)
+        catch (Exception e) when (e is OperationCanceledException or BleConnectException)
         {
-            return;
+            return null;
+        }
+        catch (TimeoutException e)
+        {
+            return failure
+                ?? new BleException(
+                    "The controller did not report the end of the cancelled attempt",
+                    isTransient: true,
+                    nativeCode: null,
+                    e
+                );
         }
         try
         {
             await raced.DisposeAsync().ConfigureAwait(false);
+            return null;
         }
-        catch (Exception e) when (e is BleException or Hci.Exceptions.HciException or TimeoutException)
+        catch (BleException e)
         {
-            // The controller did not take the link down; the caller cancelled and gets that
+            return e;
         }
     }
 }

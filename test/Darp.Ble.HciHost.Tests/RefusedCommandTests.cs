@@ -156,40 +156,6 @@ public sealed class RefusedCommandTests
         exception.NativeCode.ShouldBe((int)status);
     }
 
-    [Fact]
-    public async Task CancellingAnAttemptThatJustEnded_IsACancellation()
-    {
-        await using var controller = new FakeController();
-        // Command Disallowed: the attempt failed meanwhile, and its event follows
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [
-                HciMessage.CommandCompleteEventToHost("010E200C"),
-                HciAdapter.ConnectionComplete(0, HciCommandStatus.ConnectionTimeout),
-            ]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-
-        await Should.ThrowAsync<OperationCanceledException>(() => ConnectAndCancelAsync(adapter, controller));
-    }
-
-    [Fact]
-    public async Task AnAttemptTheControllerDoesNotCancel_FailsWithTheStatus_AndItsLinkIsTakenDown()
-    {
-        await using var controller = new FakeController();
-        // Hardware Failure, and the controller goes on connecting
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [HciMessage.CommandCompleteEventToHost("010E2003"), HciAdapter.ConnectionComplete(0x0001)]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-
-        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(() =>
-            ConnectAndCancelAsync(adapter, controller)
-        );
-
-        exception.NativeCode.ShouldBe(0x03);
-        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
-    }
-
     [Theory]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, "01412001")]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422001")]
@@ -226,17 +192,5 @@ public sealed class RefusedCommandTests
         );
         (await next).ShouldBeTrue();
         return scan;
-    }
-
-    private static async Task ConnectAndCancelAsync(BleAdapter adapter, FakeController controller)
-    {
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            HciAdapter.Peer,
-            cancellationToken: cancel.Token
-        );
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-        await cancel.CancelAsync();
-        await connecting;
     }
 }

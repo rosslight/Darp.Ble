@@ -77,6 +77,10 @@ public sealed class BleCentral
     /// before the connection is set up, or a peripheral that answers its setup wrongly, is
     /// <see cref="BleConnectErrorKind.Unreachable"/>, with the cause as its inner exception
     /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled. When the backend could not take the attempt back, its inner
+    /// exception is the <see cref="BleException"/> that says why; the adapter may then still connect to the peripheral
+    /// </exception>
     /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting </exception>
     public async Task<ConnectedPeripheral> ConnectAsync(
         BleAddress address,
@@ -140,6 +144,11 @@ public sealed class BleCentral
         catch (BleConnectException e)
         {
             _logger.LogConnectFailed(peer, e.Kind, _diagnostics.Exception(e));
+            throw;
+        }
+        catch (OperationCanceledException e) when (e.InnerException is BleException cleanup)
+        {
+            _logger.LogConnectionCleanupFailed(peer, _diagnostics.Exception(cleanup));
             throw;
         }
         finally

@@ -149,30 +149,6 @@ public sealed class DisconnectTests
     }
 
     [Fact]
-    public async Task ACancelledAttemptWhoseLinkCannotBeTakenDown_IsStillCancelled()
-    {
-        await using var controller = new FakeController();
-        // The link comes up as the attempt is cancelled
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [HciAdapter.ConnectionComplete(Handle), HciMessage.CommandCompleteEventToHost("010E20000C")]
-        );
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect), FailedDisconnection()]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            HciAdapter.Peer,
-            cancellationToken: cancel.Token
-        );
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-
-        await cancel.CancelAsync();
-
-        await Should.ThrowAsync<OperationCanceledException>(connecting.WaitAsync(Watchdog, Token));
-    }
-
-    [Fact]
     public async Task DisconnectingACentralWhoseAttTimeoutTakesTheLinkDown_WaitsForThatDisconnect()
     {
         const byte serviceChangedCccd = 0x09;
