@@ -1,6 +1,7 @@
 using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Transport;
 using Microsoft.Win32.SafeHandles;
 
@@ -66,6 +67,9 @@ internal sealed class HciHostAdapterSource(
                 BleOpenErrorKind.NotAvailable,
                 $"The HCI controller '{Name}' could not be set up: {e.Message}",
                 isTransient: e is TimeoutException or IOException or UnauthorizedAccessException,
+                nativeCode: e is HciCommandFailedException rejected
+                    ? (int)rejected.Status
+                    : (e as BleException)?.NativeCode,
                 innerException: e
             );
         }

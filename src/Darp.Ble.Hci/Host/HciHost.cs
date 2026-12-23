@@ -72,6 +72,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary>Resets the controller and applies the required host configuration.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the host is ready for use.</returns>
+    /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
     public async Task ResetAsync(CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
@@ -84,15 +85,15 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             _isResetDoneAtLeastOnce = true;
 
             // Read information about the controller
-            await this.QueryCommandCompletionAsync<
-                HciReadLocalSupportedCommandsCommand,
-                HciReadLocalSupportedCommandsResult
-            >(token)
+            await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
+                    default,
+                    token
+                )
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            await RunOptionalCommandAsync<
                 HciLeReadLocalSupportedFeaturesCommand,
                 HciLeReadLocalSupportedFeaturesResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
             HciReadLocalVersionInformationResult version = await this.QueryCommandCompletionAsync<
                 HciReadLocalVersionInformationCommand,
@@ -106,10 +107,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 );
             }
 
-            await this.QueryCommandCompletionAsync<
-                HciReadLocalSupportedFeaturesCommand,
-                HciReadLocalSupportedFeaturesResult
-            >(token)
+            await RunOptionalCommandAsync<HciReadLocalSupportedFeaturesCommand, HciReadLocalSupportedFeaturesResult>(
+                    default,
+                    token
+                )
                 .ConfigureAwait(false);
 
             await this.QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
@@ -124,17 +125,14 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            var data = await this.QueryCommandCompletionAsync<
-                HciLeReadBufferSizeCommandV1,
-                HciLeReadBufferSizeResultV1
-            >(token)
-                .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            (ushort aclPacketLength, int aclPacketCount) = await ReadAclBufferSizeAsync(token).ConfigureAwait(false);
+            // Not every controller has the LE data packet length extension; links work without it, only slower
+            await RunOptionalCommandAsync<
                 HciLeReadSuggestedDefaultDataLengthCommand,
                 HciLeReadSuggestedDefaultDataLengthResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
-            await this.QueryCommandCompletionAsync<
+            await RunOptionalCommandAsync<
                 HciLeWriteSuggestedDefaultDataLengthCommand,
                 HciLeWriteSuggestedDefaultDataLengthResult
             >(
@@ -146,11 +144,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            _leAclPacketQueue = new AclPacketQueue(
-                _transportLayer,
-                data.LeAclDataPacketLength,
-                data.TotalNumLeAclDataPackets
-            );
+            _leAclPacketQueue = new AclPacketQueue(_transportLayer, aclPacketLength, aclPacketCount);
         }
         catch (Exception e)
         {
@@ -161,6 +155,42 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         finally
         {
             activity?.Dispose();
+        }
+    }
+
+    /// <summary> Reads the length and number of the ACL packets the controller can buffer for LE links </summary>
+    private async Task<(ushort PacketLength, int PacketCount)> ReadAclBufferSizeAsync(CancellationToken token)
+    {
+        var le = await this.QueryCommandCompletionAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+                token
+            )
+            .ConfigureAwait(false);
+        if (le is { LeAclDataPacketLength: > 0, TotalNumLeAclDataPackets: > 0 })
+            return (le.LeAclDataPacketLength, le.TotalNumLeAclDataPackets);
+        // Zero: LE links share the BR/EDR buffers (Core Vol 4 Part E 7.8.2)
+        var shared = await this.QueryCommandCompletionAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(token)
+            .ConfigureAwait(false);
+        if (shared is { AclDataPacketLength: > 0, TotalNumAclDataPackets: > 0 })
+            return (shared.AclDataPacketLength, shared.TotalNumAclDataPackets);
+        throw new HciException("The controller has no buffers for ACL data");
+    }
+
+    /// <summary> Runs a setup command nothing depends on, so the controller may reject it; its answer is in the log and the traces </summary>
+    private async Task RunOptionalCommandAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
+    >(TCommand command, CancellationToken cancellationToken)
+        where TCommand : IHciCommand
+        where TResponse : unmanaged, ICommandStatusResult, IBinaryReadable<TResponse>
+    {
+        try
+        {
+            await this.QueryCommandCompletionAsync<TCommand, TResponse>(command, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (HciCommandFailedException)
+        {
+            // Whatever the reason, the setup goes on without it
         }
     }
 
@@ -194,7 +224,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
     /// <typeparam name="TCommand"> The type of the command </typeparam>
     /// <typeparam name="TResponse"> The type of the parameters of the response packet </typeparam>
-    /// <returns> The parameters of the response packet </returns>
+    /// <returns> The parameters of the response packet, of a command the controller accepted </returns>
+    /// <exception cref="HciCommandFailedException"> The controller refused the command, whichever event told it </exception>
     public async Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -211,16 +242,22 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         try
         {
             if (!TResponse.TryReadLittleEndian(response.ReturnParameters.Span, out TResponse? parameters))
+            {
+                // A refusal may carry the status alone
+                if (response.ReturnParameters.Span is [not (byte)HciCommandStatus.Success and var status, ..])
+                    throw new HciCommandFailedException(TCommand.OpCode, (HciCommandStatus)status);
                 throw new HciException("Command failed because response could not be read");
+            }
 
             activity?.SetDeconstructedTags("Response.Parameters", parameters, orderEntries: true, writeRawBytes: false);
             if (parameters.Status is not HciCommandStatus.Success)
-                activity?.SetStatus(ActivityStatusCode.Error);
+                throw new HciCommandFailedException(TCommand.OpCode, parameters.Status);
             return parameters;
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity?.AddException(e);
+            activity?.SetStatus(ActivityStatusCode.Error, e.Message);
             throw;
         }
         finally

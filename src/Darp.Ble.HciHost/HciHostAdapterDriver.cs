@@ -1,6 +1,7 @@
 using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Connections;
@@ -80,8 +81,17 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
 
     public BleAddress RandomAddress => BleAddress.CreateRandomAddress((Data.UInt48)_device.Address);
 
-    public Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken) =>
-        _device.SetRandomAddressAsync(address.Value, cancellationToken);
+    public async Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _device.SetRandomAddressAsync(address.Value, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HciCommandFailedException e)
+        {
+            throw HciCommands.Failed(e.Status, "set the random address", e);
+        }
+    }
 
     public ValueTask DisposeAsync()
     {
