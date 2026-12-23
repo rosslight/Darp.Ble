@@ -71,32 +71,21 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     /// <summary> Reads the primary service declarations page by page </summary>
     public async Task<IReadOnlyList<IRemoteServiceDriver>> DiscoverServicesAsync(GattRequest request)
     {
-        List<IRemoteServiceDriver> services = [];
-        ushort start = 0x0001;
-        while (!request.IsAbandoned)
-        {
-            AttReadByGroupTypeRsp? page = await Client
-                .QueryUnlessAsync<AttReadByGroupTypeReq<ushort>, AttReadByGroupTypeRsp>(
-                    new AttReadByGroupTypeReq<ushort>
-                    {
-                        StartingHandle = start,
-                        EndingHandle = 0xFFFF,
-                        AttributeGroupType = 0x2800,
-                    },
-                    AttErrorCode.AttributeNotFoundError,
-                    request
-                )
-                .ConfigureAwait(false);
-            if (page is not { AttributeDataList.Length: > 0 } response)
-                break;
-            foreach ((ushort handle, ushort endGroup, ReadOnlyMemory<byte> uuid) in response.AttributeDataList)
-                services.Add(GetService(handle, endGroup, BleUuid.Read(uuid.Span)));
-            ushort end = response.AttributeDataList[^1].EndGroup;
-            if (end is 0xFFFF)
-                break;
-            start = (ushort)(end + 1);
-        }
-        return services;
+        IReadOnlyList<DiscoveredAttribute> declarations = await Client
+            .DiscoverAsync<AttReadByGroupTypeReq<ushort>, AttReadByGroupTypeRsp>(
+                0x0001,
+                0xFFFF,
+                start => new AttReadByGroupTypeReq<ushort>
+                {
+                    StartingHandle = start,
+                    EndingHandle = 0xFFFF,
+                    AttributeGroupType = 0x2800,
+                },
+                page => page.AttributeDataList.Select(a => new DiscoveredAttribute(a.Handle, a.EndGroup, a.Value)),
+                request
+            )
+            .ConfigureAwait(false);
+        return [.. declarations.Select(d => GetService(d.Handle, d.EndHandle, BleUuid.Read(d.Value.Span)))];
     }
 
     /// <summary> Sends a write request; the core rejects values longer than one write carries </summary>

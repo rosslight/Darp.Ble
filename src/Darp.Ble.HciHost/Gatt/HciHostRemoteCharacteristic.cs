@@ -57,33 +57,24 @@ internal sealed class HciHostRemoteCharacteristic(
             .ConfigureAwait(false);
     }
 
+    /// <summary> Asks for the attributes behind the value page by page </summary>
     private async Task<IReadOnlyList<HciHostRemoteDescriptor>> GetDescriptorsAsync(GattRequest request)
     {
         if (_descriptors is { } known)
             return known;
-        List<HciHostRemoteDescriptor> descriptors = [];
-        var start = (ushort)(ValueHandle + 1);
-        while (start <= _endHandle && start > ValueHandle && !request.IsAbandoned)
-        {
-            AttFindInformationRsp? page = await _connection
-                .Client.QueryUnlessAsync<AttFindInformationReq, AttFindInformationRsp>(
-                    new AttFindInformationReq { StartingHandle = start, EndingHandle = _endHandle },
-                    AttErrorCode.AttributeNotFoundError,
-                    request
-                )
-                .ConfigureAwait(false);
-            if (page is not { InformationData.Length: > 0 } response)
-                break;
-            foreach ((ushort handle, ReadOnlyMemory<byte> uuid) in response.InformationData.Span)
-                descriptors.Add(_connection.GetDescriptor(handle, BleUuid.Read(uuid.Span)));
-            ushort last = response.InformationData.Span[^1].Handle;
-            if (last >= _endHandle)
-                break;
-            start = (ushort)(last + 1);
-        }
-        // An abandoned discovery may be incomplete, so the next one asks again
-        if (!request.IsAbandoned)
-            _descriptors = descriptors;
-        return descriptors;
+        // A value at the last handle has nothing behind it
+        if (ValueHandle >= _endHandle)
+            return [];
+        IReadOnlyList<DiscoveredAttribute> attributes = await _connection
+            .Client.DiscoverAsync<AttFindInformationReq, AttFindInformationRsp>(
+                (ushort)(ValueHandle + 1),
+                _endHandle,
+                start => new AttFindInformationReq { StartingHandle = start, EndingHandle = _endHandle },
+                page => page.InformationData.ToArray().Select(a => new DiscoveredAttribute(a.Handle, a.Handle, a.Uuid)),
+                request
+            )
+            .ConfigureAwait(false);
+        _descriptors = [.. attributes.Select(a => _connection.GetDescriptor(a.Handle, BleUuid.Read(a.Value.Span)))];
+        return _descriptors;
     }
 }
