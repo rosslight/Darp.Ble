@@ -42,7 +42,7 @@ internal sealed class HciHostAdapterSource(
         try
         {
             return await HciHostAdapterDriver
-                .OpenAsync(device, _includeGattService, cancellationToken)
+                .OpenAsync(device, _includeGattService, context.LoggerFactory, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
