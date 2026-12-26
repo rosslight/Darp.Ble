@@ -137,7 +137,28 @@ public sealed class BleCentral
         var events = new ConnectionEvents();
         IConnectionDriver driver;
         // The adapter's scans pause until the link is up
-        await _observer.PauseAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _observer.PauseAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (BleException e)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BleConnectErrorKind kind = e switch
+            {
+                { NativeCode: not null } => BleConnectErrorKind.Rejected,
+                { IsTransient: true } => BleConnectErrorKind.TimedOut,
+                _ => BleConnectErrorKind.Unreachable,
+            };
+            var failed = new BleConnectException(
+                kind,
+                $"The adapter's scans could not be paused: {e.Message}",
+                e.NativeCode,
+                e
+            );
+            _logger.LogConnectFailed(peer, failed.Kind, _diagnostics.Exception(failed));
+            throw failed;
+        }
         try
         {
             driver = await _driver.ConnectAsync(address, parameters, events, cancellationToken).ConfigureAwait(false);
