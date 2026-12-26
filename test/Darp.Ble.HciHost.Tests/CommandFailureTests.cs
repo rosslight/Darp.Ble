@@ -96,30 +96,49 @@ public sealed class CommandFailureTests
         ),
     };
 
-    public static TheoryData<string, Failure> Cases
+    // Ending something never fails; the log says what the controller did not undo
+    private static readonly string[] Endings = [RemoveSet, StopScan, CloseAdapter];
+
+    public static TheoryData<string, Failure> Cases => WithEveryFailure(Operations.Keys.Except(Endings));
+
+    public static TheoryData<string, Failure> EndingCases => WithEveryFailure(Endings);
+
+    private static TheoryData<string, Failure> WithEveryFailure(IEnumerable<string> operations)
     {
-        get
+        var cases = new TheoryData<string, Failure>();
+        foreach (string operation in operations)
         {
-            var cases = new TheoryData<string, Failure>();
-            foreach (string operation in Operations.Keys)
-            {
-                foreach (Failure failure in Enum.GetValues<Failure>())
-                {
-                    // A scan and an advertising set end with the transport, so ending them succeeds
-                    if (
-                        operation is not (RemoveSet or StopScan or CloseAdapter)
-                        || failure is not Failure.TransportLost
-                    )
-                        cases.Add(operation, failure);
-                }
-            }
-            return cases;
+            foreach (Failure failure in Enum.GetValues<Failure>())
+                cases.Add(operation, failure);
         }
+        return cases;
     }
 
     [Theory]
     [MemberData(nameof(Cases))]
     public async Task ACommandThatFails_ReachesTheAppAsABleException(string operation, Failure failure)
+    {
+        Exception? exception = await FailAsync(operation, failure);
+
+        BleException failed = exception.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
+        // Only a controller that refuses gives a status
+        failed.NativeCode.ShouldBeNull();
+        // Trying to connect again may always help
+        failed.IsTransient.ShouldBe(failure is Failure.NoAnswer || failed is BleConnectException);
+    }
+
+    [Theory]
+    [MemberData(nameof(EndingCases))]
+    public async Task ACommandThatFails_DoesNotFailEndingWhatItBelongsTo(string operation, Failure failure)
+    {
+        Exception? exception = await FailAsync(operation, failure);
+
+        exception.ShouldBeNull();
+    }
+
+    /// <summary> Runs the operation while its command fails </summary>
+    /// <returns> What the operation threw; null when it succeeded </returns>
+    private static async Task<Exception?> FailAsync(string operation, Failure failure)
     {
         (HciOpCode opCode, Func<BleAdapter, FakeController, Task<Func<Task>>> prepare) = Operations[operation];
         var time = new FakeTimeProvider();
@@ -136,12 +155,7 @@ public sealed class CommandFailureTests
         if (failure is Failure.TransportLost)
             controller.Fail(new IOException("The port is gone"));
 
-        Exception? exception = await Record.ExceptionAsync(() => running.WaitAsync(Watchdog, Token));
-        BleException failed = exception.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
-        // Only a controller that refuses gives a status
-        failed.NativeCode.ShouldBeNull();
-        // Trying to connect again may always help
-        failed.IsTransient.ShouldBe(failure is Failure.NoAnswer || failed is BleConnectException);
+        return await Record.ExceptionAsync(() => running.WaitAsync(Watchdog, Token));
     }
 
     [Fact]
@@ -215,7 +229,7 @@ public sealed class CommandFailureTests
         public async Task StopAsync()
         {
             await Cancel.CancelAsync();
-            await Scan;
+            await Should.ThrowAsync<OperationCanceledException>(Scan);
         }
     }
 }

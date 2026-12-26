@@ -24,6 +24,9 @@ internal sealed class TestAdapterDriver : IBleAdapterDriver
     /// <summary> When true, disposal waits for <see cref="CompleteDisposal"/> </summary>
     public bool HoldDisposal { get; init; }
 
+    /// <summary> What disposal throws; it succeeds when null </summary>
+    public Exception? DisposalFailure { get; init; }
+
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
 
     public int DisposeCount { get; private set; }
@@ -42,5 +45,7 @@ internal sealed class TestAdapterDriver : IBleAdapterDriver
         DisposeCount++;
         if (HoldDisposal)
             await _allowDisposal.Task.ConfigureAwait(false);
+        if (DisposalFailure is not null)
+            throw DisposalFailure;
     }
 }

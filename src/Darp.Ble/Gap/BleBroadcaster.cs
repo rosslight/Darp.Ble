@@ -134,26 +134,14 @@ public sealed class BleBroadcaster
             set.CloseAdmission();
     }
 
-    /// <summary> Closes admission, waits for creations in flight, then disposes every set; tries all of them even if one fails </summary>
+    /// <summary> Closes admission, waits for creations in flight, then disposes every set </summary>
     internal async Task DisposeAsync()
     {
         await _creations.CloseAndWaitAsync().ConfigureAwait(false);
         AdvertisingSet[] sets;
         lock (_lock)
             sets = [.. _sets];
-        List<Exception>? failures = null;
         foreach (AdvertisingSet set in sets)
-        {
-            try
-            {
-                await set.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                (failures ??= []).Add(e);
-            }
-        }
-        if (failures is not null)
-            throw new AggregateException("Not every advertising set could be disposed", failures);
+            await set.DisposeAsync().ConfigureAwait(false);
     }
 }

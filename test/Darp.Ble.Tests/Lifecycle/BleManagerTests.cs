@@ -1,3 +1,4 @@
+using Darp.Ble.Gap;
 using Darp.Ble.Mock;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -116,6 +117,57 @@ public sealed class BleManagerTests
         driver.DisposeCount.ShouldBe(1);
         driver.CompleteDisposal();
         await Should.ThrowAsync<InvalidOperationException>(() => opening);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenTheBackendFailsEveryStep_RunsThemAllAndLogsEachFailure()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        var observer = new Scanning.TestObserverDriver { StopFailure = new BleException("The radio still scans") };
+        var broadcaster = new Advertising.TestBroadcasterDriver();
+        var driver = new TestAdapterDriver
+        {
+            Observer = observer,
+            Broadcaster = broadcaster,
+            DisposalFailure = new IOException("The port does not close"),
+        };
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), loggerFactory);
+        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
+        BleAdapter adapter = await adapters[0].OpenAsync(Token);
+        Scanning.ScanSession scan = await Scanning.ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            observer,
+            Scanning.TestAdvertisements.Get(0)
+        );
+        for (var i = 0; i < 2; i++)
+        {
+            await adapter.Broadcaster.StartAdvertisingAsync(
+                AdvertisingData.Empty,
+                TimeSpan.FromSeconds(1),
+                cancellationToken: Token
+            );
+        }
+        broadcaster.Failing.UnionWith(["stop", "dispose"]);
+
+        await adapter.DisposeAsync();
+
+        (await scan.MoveNextAsync()).ShouldBeFalse();
+        driver.DisposeCount.ShouldBe(1);
+        RecordingLoggerFactory.Entry[] warnings =
+        [
+            .. loggerFactory.Entries.Where(entry => entry.Level >= LogLevel.Warning),
+        ];
+        warnings
+            .Select(entry => entry.EventId.Name)
+            .ShouldBe([
+                "ScanStopFailed",
+                "AdvertisingCleanupFailed",
+                "AdvertisingCleanupFailed",
+                "AdvertisingCleanupFailed",
+                "AdvertisingCleanupFailed",
+                "AdapterCleanupFailed",
+            ]);
+        warnings.ShouldAllBe(entry => entry.Exception != null);
     }
 
     [Fact]

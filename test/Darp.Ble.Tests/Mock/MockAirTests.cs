@@ -2,6 +2,8 @@ using Darp.Ble.Data;
 using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
+using Darp.Ble.Tests.Lifecycle;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -369,22 +371,27 @@ public sealed class MockAirTests
     }
 
     [Fact]
-    public async Task FailedBackgroundWork_FailsDisposingTheMockAdapter()
+    public async Task FailedBackgroundWork_IsLogged_AndTheMockAdapterStillCloses()
     {
+        var loggerFactory = new RecordingLoggerFactory();
         var failure = new InvalidOperationException("The sensor broke");
-        BleAdapter adapter = await OpenAsync(options =>
-            options.AddPeripheral(
-                (_, background) =>
-                {
-                    background.Run(_ => Task.FromException(failure));
-                    return Task.CompletedTask;
-                }
-            )
+        BleAdapter adapter = await OpenAsync(
+            options =>
+                options.AddPeripheral(
+                    (_, background) =>
+                    {
+                        background.Run(_ => Task.FromException(failure));
+                        return Task.CompletedTask;
+                    }
+                ),
+            loggerFactory
         );
 
-        AggregateException thrown = await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask());
+        await adapter.DisposeAsync();
 
-        thrown.InnerExceptions.ShouldBe([failure]);
+        RecordingLoggerFactory.Entry entry = loggerFactory.Entries.Single(entry => entry.Level > LogLevel.Debug);
+        entry.EventId.Name.ShouldBe("BackgroundWorkFailed");
+        entry.Exception.ShouldBeSameAs(failure);
     }
 
     [Fact]
@@ -416,7 +423,7 @@ public sealed class MockAirTests
         );
         await started.Task;
 
-        await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask());
+        await adapter.DisposeAsync();
 
         workEnded.Task.IsCompletedSuccessfully.ShouldBeTrue();
         BleAdapter peripheral = await opened.Task;
@@ -444,14 +451,16 @@ public sealed class MockAirTests
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
 
-        AggregateException thrown = await Should.ThrowAsync<AggregateException>(() => adapters[0].OpenAsync(Token));
+        InvalidOperationException thrown = await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapters[0].OpenAsync(Token)
+        );
 
-        thrown.InnerExceptions[0].ShouldBe(setupFailure);
+        thrown.ShouldBeSameAs(setupFailure);
     }
 
-    private async Task<BleAdapter> OpenAsync(Action<MockBackendOptions> configure)
+    private async Task<BleAdapter> OpenAsync(Action<MockBackendOptions> configure, ILoggerFactory? loggerFactory = null)
     {
-        var manager = new BleManager(builder => builder.AddMock(configure), timeProvider: _time);
+        var manager = new BleManager(builder => builder.AddMock(configure), loggerFactory, _time);
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);
     }

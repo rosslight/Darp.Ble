@@ -1,4 +1,5 @@
 using Darp.Ble.Data;
+using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
@@ -62,6 +63,34 @@ public sealed class AdapterTests
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
 
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
+    }
+
+    [Fact]
+    public async Task ClosingAnAdapterWhoseControllerFellSilent_CompletesAndClosesThePort()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        ValueTask<bool> scanning = scan.MoveNextAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: Token
+        );
+        controller.Hold(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        controller.Hold(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
+        controller.Hold(HciOpCode.HCI_LE_Remove_Advertising_Set);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await HciAdapter.TimeOutAsync(closing, time);
+
+        await closing.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        (await scanning).ShouldBeFalse();
+        controller.IsClosed.ShouldBeTrue();
     }
 
     [Fact]

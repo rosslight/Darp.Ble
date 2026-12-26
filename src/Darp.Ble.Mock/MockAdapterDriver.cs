@@ -12,6 +12,7 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
 {
     private readonly List<BleAdapter> _peripherals = [];
     private readonly CancellationTokenSource _closing = new();
+    private readonly ILogger _logger;
 
     // Runs once the adapter is disposed, so its source can be opened again
     private readonly Action _closed;
@@ -30,6 +31,7 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
     {
         _closed = closed;
         _range = range;
+        _logger = loggerFactory.CreateLogger<MockAdapterDriver>();
         Background = new MockBackgroundWork(
             air.TimeProvider,
             loggerFactory.CreateLogger<MockBackgroundWork>(),
@@ -82,36 +84,36 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
             link.Lose(reason);
     }
 
-    /// <summary> Stops the background work, then disposes the simulated peripherals; tries all of them even if one fails </summary>
+    /// <summary> Stops the background work, then disposes the simulated peripherals </summary>
     public async ValueTask DisposeAsync()
     {
         _range?.Quit(this);
         PeripheralDriver.Close();
-        List<Exception> failures = [];
-        // The work may still use the peripherals, so it ends first, also when one of its cancellation callbacks throws
+        try
+        {
+            // The work may still use the peripherals, so it ends first
+            await StopBackgroundWorkAsync().ConfigureAwait(false);
+            foreach (BleAdapter peripheral in _peripherals)
+                await peripheral.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _closed();
+        }
+    }
+
+    private async Task StopBackgroundWorkAsync()
+    {
         try
         {
             await _closing.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            failures.AddRange(e is AggregateException callbacks ? callbacks.InnerExceptions : [e]);
+            // A cancellation callback of the work threw; the work was cancelled all the same
+            _logger.LogBackgroundWorkFailed(e);
         }
-        failures.AddRange(await Background.WhenStoppedAsync().ConfigureAwait(false));
+        await Background.WhenStoppedAsync().ConfigureAwait(false);
         _closing.Dispose();
-        foreach (BleAdapter peripheral in _peripherals)
-        {
-            try
-            {
-                await peripheral.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                failures.Add(e);
-            }
-        }
-        _closed();
-        if (failures.Count > 0)
-            throw new AggregateException("Not every mock peripheral ended cleanly", failures);
     }
 }

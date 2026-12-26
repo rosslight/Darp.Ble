@@ -54,6 +54,23 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task StartAdvertisingAsync_WhenRemovingTheSetFailsToo_ThrowsWhyItDidNotStart()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        _driver.Failing.UnionWith(["start", "dispose"]);
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapter.Broadcaster.StartAdvertisingAsync(
+                AdvertisingData.Empty,
+                TimeSpan.FromSeconds(1),
+                cancellationToken: Token
+            )
+        );
+
+        exception.Message.ShouldBe("The controller rejected start");
+    }
+
+    [Fact]
     public async Task SetAdvertisingParametersAsync_WhileAdvertising_Throws()
     {
         await using BleAdapter adapter = await OpenAsync();

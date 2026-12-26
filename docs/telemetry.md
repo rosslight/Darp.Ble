@@ -50,15 +50,18 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1000 | AdapterOpened | Debug | Adapter {AdapterName} of backend {Backend} opened |
 | 1001 | AdapterDisposed | Debug | Adapter {AdapterName} of backend {Backend} disposed |
 | 1002 | AdapterOpenFailed | Warning | Adapter {AdapterName} of backend {Backend} could not be opened: {Kind} |
+| 1003 | AdapterCleanupFailed | Warning | The driver of adapter {AdapterName} of backend {Backend} could not be released completely |
 | 1100 | ScanStarted | Debug | Radio scan started ({ScanType}) |
 | 1101 | ScanStopped | Debug | Radio scan stopped |
 | 1102 | ScanReconfigured | Warning | Scan settings changed while scanning, from {Previous} to {Current}; the radio scan restarts |
 | 1103 | ScanFailed | Warning | Scan failed |
 | 1104 | ScanQueueOverflow | Warning | A scan ended because its queue of {Capacity} advertisements was full |
+| 1105 | ScanStopFailed | Warning | The radio scan could not be stopped after its last scan ended; the radio may still scan |
 | 1200 | AdvertisingStarted | Debug | Advertising set {Address} started |
 | 1201 | AdvertisingStopped | Debug | Advertising set {Address} stopped |
 | 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again after its central disconnected |
 | 1203 | AdvertisingFailed | Warning | Advertising set {Address} stopped because of an error |
+| 1204 | AdvertisingCleanupFailed | Warning | Stopping or removing the disposed advertising set {Address} failed |
 | 1300 | Connecting | Debug | Connecting to {Address} |
 | 1301 | Connected | Debug | Connected to {Address} |
 | 1302 | ConnectFailed | Warning | Connecting to {Address} failed: {Kind} |

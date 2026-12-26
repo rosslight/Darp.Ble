@@ -42,7 +42,7 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     {
         if (HoldDisposal is not null)
             await HoldDisposal.Task.ConfigureAwait(false);
-        Calls.Add("dispose");
+        await Record("dispose").ConfigureAwait(false);
     }
 
     private Task Record(string operation)

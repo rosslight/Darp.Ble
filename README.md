@@ -68,7 +68,7 @@ With WinRT it is `builder.AddWinRT()` (namespace `Darp.Ble.WinRT`), and the app 
 ### Open an adapter
 
 A `BleManager` lists the adapters of the backends you register. Opening one returns a ready `BleAdapter`, or throws a `BleOpenException` whose `Kind` says why (`NotAvailable`, `Disabled`, `MissingPermission`).
-You own the adapter: disposing it closes it.
+You own the adapter: disposing it closes it. That never throws for a failure of the backend, e.g. a controller that does not answer; what could not be ended or released is logged as a warning.
 
 ```csharp
 var bleManager = new BleManager(builder => builder.AddMock());
@@ -118,7 +118,7 @@ The [examples](https://github.com/rosslight/Darp.Ble/tree/main/examples) are sin
 ### Scan
 
 `adapter.Observer.ScanAsync()` scans while you enumerate it. Every call has its own queue, so a slow loop only delays itself, and all scans of an adapter share one radio scan.
-Ending the loop, cancelling the token, or disposing the adapter ends the scan. The radio settings belong to the observer and apply to every scan.
+Ending the loop, cancelling the token, or disposing the adapter ends the scan; a radio that cannot stop is only logged. The radio settings belong to the observer and apply to every scan.
 
 ```csharp
 await adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active });
@@ -131,7 +131,7 @@ A queue holds 10,000 advertisements and drops the oldest when full. `ScanAsync(n
 
 ### Advertise
 
-`adapter.Broadcaster.StartAdvertisingAsync(data, interval)` starts an advertising set right away; `CreateAdvertisingSetAsync(parameters, data)` creates one to start later. Disposing the set stops advertising.
+`adapter.Broadcaster.StartAdvertisingAsync(data, interval)` starts an advertising set right away; `CreateAdvertisingSetAsync(parameters, data)` creates one to start later. Disposing the set stops advertising and only logs when that fails; `StopAsync` throws.
 
 ```csharp
 await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertisingAsync(

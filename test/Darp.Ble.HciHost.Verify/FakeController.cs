@@ -275,8 +275,12 @@ public sealed class FakeController : ITransportLayer
         }
     }
 
+    /// <summary> Whether the host closed the transport </summary>
+    public bool IsClosed { get; private set; }
+
     async ValueTask IAsyncDisposable.DisposeAsync()
     {
+        IsClosed = true;
         _toHost.Writer.TryComplete();
         _aclToController.Writer.TryComplete();
         if (_loop is not null)

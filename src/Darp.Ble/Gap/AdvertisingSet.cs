@@ -209,33 +209,43 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Stops advertising and removes the set. Calling it again waits for the same disposal </summary>
+    /// <remarks> Only logs when the backend could not stop or remove the set. <see cref="StopAsync"/> throws when the backend fails to stop it </remarks>
     /// <returns> A task that completes once the set is removed </returns>
     public ValueTask DisposeAsync() => new(_disposal.Value);
 
     private async Task DisposeCoreAsync()
     {
         await _operations.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        lock (_lock)
+            _isDisposed = true;
+        // Closed first: a central connecting now admits no restart that disposal would wait for
+        CloseAdmission();
         try
         {
-            lock (_lock)
-                _isDisposed = true;
-            // Closed first: a central connecting now admits no restart that disposal would wait for
-            CloseAdmission();
             await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // The set is over either way, and removing it may still work
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
         }
         finally
         {
             _operations.Release();
-            try
-            {
-                await _restarts.CloseAndWaitAsync().ConfigureAwait(false);
-                await _driver.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                // Only now, so adapter disposal waits for this set's driver
-                _broadcaster.Remove(this);
-            }
+        }
+        await _restarts.CloseAndWaitAsync().ConfigureAwait(false);
+        try
+        {
+            await _driver.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
+        }
+        finally
+        {
+            // Only now, so adapter disposal waits for this set's driver
+            _broadcaster.Remove(this);
         }
     }
 

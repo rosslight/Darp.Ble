@@ -89,7 +89,7 @@ public sealed class RefusedCommandTests
     }
 
     [Fact]
-    public async Task AScanTheControllerDoesNotStop_FailsTheEndOfTheScan_AndClosingTheAdapterStopsItAgain()
+    public async Task AScanTheControllerDoesNotStop_EndsForTheApp_AndClosingTheAdapterStopsItAgain()
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -97,11 +97,10 @@ public sealed class RefusedCommandTests
         // Hardware Failure
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422003");
 
-        BleException exception = await Should.ThrowAsync<BleException>(() => scan.DisposeAsync().AsTask());
+        await scan.DisposeAsync();
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422000");
         await adapter.DisposeAsync();
 
-        exception.NativeCode.ShouldBe(0x03);
         controller.Commands.Count(command => command == HciOpCode.HCI_LE_Set_Extended_Scan_Enable).ShouldBe(3);
     }
 
