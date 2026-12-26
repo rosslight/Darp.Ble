@@ -42,7 +42,7 @@ public interface IRemoteCharacteristicDriver
 
     /// <summary> Discovers the descriptors of the characteristic </summary>
     /// <param name="request"> Reports each transaction, e.g. each page; check <see cref="GattRequest.IsAbandoned"/> before the next one </param>
-    /// <returns> The descriptors, in handle order; the same objects on every discovery </returns>
+    /// <returns> The descriptors, in handle order as the peer has them now; the same object for the same descriptor every time </returns>
     Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request);
 
     /// <summary> Writes the client characteristic configuration descriptor to turn notifications on or off </summary>

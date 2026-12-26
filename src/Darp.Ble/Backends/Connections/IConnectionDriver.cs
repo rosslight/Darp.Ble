@@ -13,7 +13,7 @@ namespace Darp.Ble.Backends;
 /// and the callers get <see cref="BleDisconnectedException"/> </item>
 /// <item> The peer answered with an ATT error: <see cref="GattException"/> with the status; the connection stays </item>
 /// <item> The platform or radio refused the operation, e.g. the app may not use the device: <see cref="BleException"/>; the
-/// connection stays and the caller gets the exception as is </item>
+/// connection stays and the caller gets the exception as is. The same goes for an answer of the peer that is malformed </item>
 /// </list>
 /// Disposing it ends this app's connection and must end every task still running. It fails when the link could not be taken
 /// down, which <see cref="ConnectedPeripheral.DisconnectAsync"/> reports to the app

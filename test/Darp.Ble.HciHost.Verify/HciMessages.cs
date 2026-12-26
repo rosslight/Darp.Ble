@@ -130,9 +130,11 @@ public static class HciMessages
         );
 
     public static HciMessage AttToHost<TAttPdu>(ushort connectionHandle, TAttPdu attPdu)
-        where TAttPdu : IAttPdu, IBinaryWritable
+        where TAttPdu : IAttPdu, IBinaryWritable => AttToHost(connectionHandle, attPdu.ToArrayLittleEndian());
+
+    /// <summary> An ATT PDU given as its bytes, which may be malformed </summary>
+    public static HciMessage AttToHost(ushort connectionHandle, byte[] attBytes)
     {
-        byte[] attBytes = attPdu.ToArrayLittleEndian();
         var l2CapPayload = new byte[4 + attBytes.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(l2CapPayload, (ushort)attBytes.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(l2CapPayload.AsSpan(2), 0x0004);

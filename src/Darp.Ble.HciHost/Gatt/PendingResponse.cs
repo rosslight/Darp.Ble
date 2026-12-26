@@ -6,7 +6,10 @@ using Darp.Utils.Messaging;
 
 namespace Darp.Ble.HciHost.Gatt;
 
-/// <summary> Waits for the answer of one ATT request: its response or an error response for its opcode </summary>
+/// <summary>
+/// Waits for the answer of one ATT request: its response or an error response for its opcode. An answer that cannot be
+/// read fails the request; the transaction is over all the same, so the link can carry the next one
+/// </summary>
 internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode, GattRequest gattRequest)
     : IPendingResponse
     where TResponse : IAttPdu
@@ -45,5 +48,21 @@ internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode
             return;
         _gattRequest.OnTransactionAnswered();
         _answer.TrySetResult(answer);
+    }
+
+    /// <summary> The assembler passes a PDU on as it is when it cannot read it </summary>
+    [MessageSink]
+    private void OnUnreadPdu(L2CapPdu pdu)
+    {
+        if (pdu.ChannelId is not 0x0004 || pdu.Pdu.Length == 0 || _answer.Task.IsCompleted)
+            return;
+        var opCode = (AttOpCode)pdu.Pdu[0];
+        if (opCode != TResponse.ExpectedOpCode && opCode is not AttOpCode.ATT_ERROR_RSP)
+            return;
+        // As far as an error response can be read, it has to name this request
+        if (opCode is AttOpCode.ATT_ERROR_RSP && pdu.Pdu.Length > 1 && (AttOpCode)pdu.Pdu[1] != _requestOpCode)
+            return;
+        _gattRequest.OnTransactionAnswered();
+        Fail(AttClient.MalformedAnswer(_requestOpCode, $"the {opCode} of {pdu.Pdu.Length} bytes cannot be read"));
     }
 }

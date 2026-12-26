@@ -20,51 +20,44 @@ internal sealed class HciHostRemoteService(HciHostConnectionDriver connection, B
     /// <summary> Reads the characteristic declarations page by page </summary>
     public async Task<IReadOnlyList<IRemoteCharacteristicDriver>> DiscoverCharacteristicsAsync(GattRequest request)
     {
-        List<(ushort Declaration, GattProperty Properties, ushort ValueHandle, BleUuid Uuid)> declarations = [];
-        ushort next = _start;
-        while (next <= _end && !request.IsAbandoned)
+        IReadOnlyList<DiscoveredAttribute> declarations = await _connection
+            .Client.DiscoverAsync<AttReadByTypeReq<ushort>, AttReadByTypeRsp>(
+                _start,
+                _end,
+                start => new AttReadByTypeReq<ushort>
+                {
+                    StartingHandle = start,
+                    EndingHandle = _end,
+                    AttributeType = 0x2803,
+                },
+                page => page.AttributeDataList.Select(a => new DiscoveredAttribute(a.Handle, a.Handle, a.Value)),
+                request
+            )
+            .ConfigureAwait(false);
+        // Properties (1), value handle (2) and a UUID as ATT sends it. Checked before any characteristic changes, so a
+        // failed discovery leaves the known ones as they are
+        foreach (DiscoveredAttribute declaration in declarations)
         {
-            AttReadByTypeRsp? page = await _connection
-                .Client.QueryUnlessAsync<AttReadByTypeReq<ushort>, AttReadByTypeRsp>(
-                    new AttReadByTypeReq<ushort>
-                    {
-                        StartingHandle = next,
-                        EndingHandle = _end,
-                        AttributeType = 0x2803,
-                    },
-                    AttErrorCode.AttributeNotFoundError,
-                    request
-                )
-                .ConfigureAwait(false);
-            if (page is not { AttributeDataList.Length: > 0 } response)
-                break;
-            foreach ((ushort handle, ReadOnlyMemory<byte> value) in response.AttributeDataList)
+            if (declaration.Value.Length is not (3 + 2 or 3 + 16))
             {
-                ReadOnlySpan<byte> declaration = value.Span;
-                declarations.Add(
-                    (
-                        handle,
-                        (GattProperty)declaration[0],
-                        BinaryPrimitives.ReadUInt16LittleEndian(declaration[1..]),
-                        BleUuid.Read(declaration[3..])
-                    )
+                throw AttClient.MalformedAnswer(
+                    AttOpCode.ATT_READ_BY_TYPE_REQ,
+                    $"a characteristic declaration of {declaration.Value.Length} bytes"
                 );
             }
-            ushort last = response.AttributeDataList[^1].Handle;
-            if (last >= _end)
-                break;
-            next = (ushort)(last + 1);
         }
-        // The caller gave up: a partial list would give its characteristics wrong ends, so nothing is kept
-        if (request.IsAbandoned)
-            throw new OperationCanceledException("The characteristic discovery was abandoned");
         var characteristics = new IRemoteCharacteristicDriver[declarations.Count];
         for (var i = 0; i < declarations.Count; i++)
         {
-            (_, GattProperty properties, ushort valueHandle, BleUuid uuid) = declarations[i];
+            ReadOnlySpan<byte> declaration = declarations[i].Value.Span;
             // A characteristic's descriptors end before the next declaration
-            ushort endHandle = i + 1 < declarations.Count ? (ushort)(declarations[i + 1].Declaration - 1) : _end;
-            characteristics[i] = _connection.GetCharacteristic(valueHandle, endHandle, uuid, properties);
+            ushort endHandle = i + 1 < declarations.Count ? (ushort)(declarations[i + 1].Handle - 1) : _end;
+            characteristics[i] = _connection.GetCharacteristic(
+                BinaryPrimitives.ReadUInt16LittleEndian(declaration[1..]),
+                endHandle,
+                BleUuid.Read(declaration[3..]),
+                (GattProperty)declaration[0]
+            );
         }
         return characteristics;
     }
