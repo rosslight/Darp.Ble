@@ -22,7 +22,12 @@ internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode
 
     public Task<AttResponse<TResponse>> Task => _answer.Task;
 
-    public void Fail(Exception exception) => _answer.TrySetException(exception);
+    public void Fail(Exception exception)
+    {
+        _answer.TrySetException(exception);
+        // Nobody awaits the answer of a request that never left; reading the exception marks it as observed
+        _ = _answer.Task.Exception;
+    }
 
     [MessageSink]
     private void OnPdu<T>(T pdu)

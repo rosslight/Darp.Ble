@@ -116,10 +116,12 @@ internal sealed class AttClient(AclConnection connection)
     public static BleException MalformedAnswer(AttOpCode requestOpCode, string reason) =>
         new($"The peer's answer to {requestOpCode} is malformed: {reason}");
 
-    private static GattException Failed(AttOpCode requestOpCode, AttErrorRsp error) =>
+    /// <summary> The peer refused a request </summary>
+    public static GattException Failed(AttOpCode requestOpCode, AttErrorRsp error) =>
         new((GattProtocolStatus)error.ErrorCode, $"The peer answered {requestOpCode} with {error.ErrorCode}");
 
-    private async Task<AttResponse<TResponse>> SendAsync<
+    /// <summary> Like <see cref="QueryAsync{TRequest,TResponse}"/>, but leaves it to the caller what an ATT error means </summary>
+    public async Task<AttResponse<TResponse>> SendAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TRequest,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
     >(TRequest request, GattRequest gattRequest)

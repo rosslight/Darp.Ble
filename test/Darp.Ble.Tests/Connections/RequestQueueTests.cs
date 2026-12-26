@@ -109,6 +109,69 @@ public sealed class RequestQueueTests
     }
 
     [Fact]
+    public async Task ARequestThatFailsAfterItsCallerGaveUp_LeavesNoUnobservedException()
+    {
+        var failure = new IOException("The link is down");
+
+        IReadOnlyList<Exception> unobserved = await UnobservedExceptions.FindAsync(RunAsync, e =>
+            ReferenceEquals(e, failure)
+        );
+
+        unobserved.ShouldBeEmpty();
+
+        async Task RunAsync()
+        {
+            await using BleAdapter adapter = await OpenAsync();
+            (ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync(adapter);
+            using var cancellation = new CancellationTokenSource();
+            Task discovery = connection.DiscoverServicesAsync(cancellation.Token);
+            PendingRequest request = await driver.NextRequestAsync(Token);
+            request.Send();
+            await cancellation.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(discovery);
+            request.Fail(failure);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedRequestsCancelledWhileTheLinkGoesDown_LeaveNoUnobservedException()
+    {
+        // No other test uses this code
+        var info = new DisconnectInfo(DisconnectReason.TransportLost, NativeCode: 0x7A11);
+
+        IReadOnlyList<Exception> unobserved = await UnobservedExceptions.FindAsync(
+            async () =>
+            {
+                // A cancel and the end have to meet at one request, which takes a few connections
+                for (var i = 0; i < 30; i++)
+                    await new RequestQueueTests().CancelQueuedRequestsWhileTheLinkGoesDownAsync(info);
+            },
+            e => e is BleDisconnectedException disconnected && disconnected.Info == info
+        );
+
+        unobserved.ShouldBeEmpty();
+    }
+
+    private async Task CancelQueuedRequestsWhileTheLinkGoesDownAsync(DisconnectInfo info)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync(adapter);
+        Task running = connection.DiscoverServicesAsync(Token);
+        await driver.NextRequestAsync(Token);
+        using var cancellation = new CancellationTokenSource();
+        Task[] queued = [.. Enumerable.Range(0, 100).Select(_ => connection.DiscoverServicesAsync(cancellation.Token))];
+
+        Task cancelling = Task.Run(cancellation.Cancel, Token);
+        Task ending = Task.Run(() => driver.Sink.OnDisconnected(info), Token);
+        await Task.WhenAll(cancelling, ending).WithWatchdog();
+
+        await Should.ThrowAsync<BleDisconnectedException>(running);
+        // Each one ended by the cancel or by the link
+        foreach (Task request in queued)
+            await Should.ThrowAsync<Exception>(request);
+    }
+
+    [Fact]
     public async Task APeerThatStopsAnswering_EndsTheConnectionAfterTheAttTimeoutOfItsTransaction()
     {
         await using BleAdapter adapter = await OpenAsync();

@@ -19,6 +19,7 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\UnobservedExceptions.cs" Link="UnobservedExceptions.cs" />
     <Compile Include="..\Shared\Watchdog.cs" Link="Watchdog.cs" />
   </ItemGroup>
   <ItemGroup>
