@@ -82,7 +82,7 @@ public sealed class BleAdapterInfo
         }
         catch
         {
-            await driver.DisposeAsync().ConfigureAwait(false);
+            await BleAdapter.ReleaseAsync(driver, Backend, Name, _logger).ConfigureAwait(false);
             throw;
         }
     }

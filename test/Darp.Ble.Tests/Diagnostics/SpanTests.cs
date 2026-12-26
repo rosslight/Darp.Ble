@@ -140,7 +140,7 @@ public sealed class SpanTests
         (await first).ShouldBeTrue();
         observer.StopFailure = new BleException("The radio does not stop");
 
-        await Should.ThrowAsync<BleException>(() => scan.DisposeAsync().AsTask());
+        await scan.DisposeAsync();
 
         Activity scanSpan = spans.Single("Scan");
         scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
@@ -167,7 +167,7 @@ public sealed class SpanTests
         {
             await cancel.CancelAsync();
 
-            await Should.ThrowAsync<BleException>(() => pending.AsTask());
+            await Should.ThrowAsync<OperationCanceledException>(() => pending.AsTask());
             Activity scanSpan = spans.Single("Scan");
             scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
             scanSpan.GetTagItem("darp.ble.outcome").ShouldBe("error");

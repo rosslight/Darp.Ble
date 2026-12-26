@@ -1,4 +1,5 @@
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
 using Shouldly;
@@ -246,6 +247,28 @@ public sealed class BleObserverTests
         await Should.ThrowAsync<OperationCanceledException>(next.AsTask());
         await scan.DisposeAsync();
         _driver.StopCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ARadioThatDoesNotStop_LeavesTheExceptionOfTheLoop_AndTheNextScanStopsItFirst()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        var stopFailure = new BleException("Stop rejected");
+        _driver.StopFailure = stopFailure;
+
+        FormatException exception = await Should.ThrowAsync<FormatException>(async () =>
+        {
+            await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+            throw new FormatException("The app failed");
+        });
+        _driver.StopFailure = null;
+        await using ScanSession next = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+
+        exception.Message.ShouldBe("The app failed");
+        loggerFactory.Entries.Single(entry => entry.Level is LogLevel.Warning).Exception.ShouldBeSameAs(stopFailure);
+        _driver.StopCount.ShouldBe(2);
+        _driver.Starts.Count.ShouldBe(2);
     }
 
     [Fact]

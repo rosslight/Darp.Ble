@@ -8,6 +8,7 @@ namespace Darp.Ble.Backends;
 public interface IBroadcasterDriver
 {
     /// <summary> Creates a stopped advertising set </summary>
+    /// <remarks> When it fails, the driver removes what it created and throws why creating failed, also when removing fails too </remarks>
     /// <param name="parameters"> The validated parameters; the driver rounds the intervals to the controller's units </param>
     /// <param name="data"> The advertising data </param>
     /// <param name="scanResponseData"> The scan response data, if the set has one </param>

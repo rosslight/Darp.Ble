@@ -10,6 +10,7 @@ public interface IBleAdapterSource
     string? Name { get; }
 
     /// <summary> Opens the adapter and returns its driver once it is ready to use </summary>
+    /// <remarks> When it fails, the source releases what it opened and throws why opening failed, also when releasing fails too </remarks>
     /// <param name="context"> The services of the <see cref="BleManager"/> that opens the adapter </param>
     /// <param name="cancellationToken"> Cancels opening </param>
     /// <returns> The driver of the opened adapter; the core owns it from here on </returns>

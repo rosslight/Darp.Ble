@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
@@ -112,45 +111,49 @@ public sealed class BleAdapter : IAsyncDisposable
     }
 
     /// <summary> Closes the adapter: ends its scans, advertising and connections, disconnects its centrals, then releases its driver. Calling it again waits for the same disposal </summary>
+    /// <remarks> Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer </remarks>
     /// <returns> A task that completes once the driver is disposed </returns>
     public ValueTask DisposeAsync() => new(_disposal.Value);
 
     private async Task DisposeCoreAsync()
     {
+        var steps = new DisposalSteps();
         // Nothing new may start while the adapter shuts down
-        _operations.Close();
-        _observer?.CloseAdmission();
-        _broadcaster?.CloseAdmission();
-        _central?.CloseAdmission();
-        _peripheral?.CloseAdmission();
-        // Every step runs even if an earlier one fails
-        List<Exception> failures = [];
+        steps.Run(_operations.Close);
         if (_observer is not null)
-            await RunStepAsync(_observer.DisposeAsync, failures).ConfigureAwait(false);
+            steps.Run(_observer.CloseAdmission);
         if (_broadcaster is not null)
-            await RunStepAsync(_broadcaster.DisposeAsync, failures).ConfigureAwait(false);
+            steps.Run(_broadcaster.CloseAdmission);
         if (_central is not null)
-            await RunStepAsync(_central.DisposeAsync, failures).ConfigureAwait(false);
+            steps.Run(_central.CloseAdmission);
         if (_peripheral is not null)
-            await RunStepAsync(_peripheral.DisposeAsync, failures).ConfigureAwait(false);
-        await _operations.CloseAndWaitAsync().ConfigureAwait(false);
-        await RunStepAsync(() => _driver.DisposeAsync().AsTask(), failures).ConfigureAwait(false);
-        _logger.LogAdapterDisposed(Backend, Name);
-        if (failures.Count == 1)
-            ExceptionDispatchInfo.Throw(failures[0]);
-        if (failures.Count > 1)
-            throw new AggregateException("Disposing the adapter failed in several steps", failures);
+            steps.Run(_peripheral.CloseAdmission);
+        // Every step runs: a role left open would leave its connections and the calls that wait for them hanging
+        if (_observer is not null)
+            await steps.RunAsync(_observer.DisposeAsync).ConfigureAwait(false);
+        if (_broadcaster is not null)
+            await steps.RunAsync(_broadcaster.DisposeAsync).ConfigureAwait(false);
+        if (_central is not null)
+            await steps.RunAsync(_central.DisposeAsync).ConfigureAwait(false);
+        if (_peripheral is not null)
+            await steps.RunAsync(_peripheral.DisposeAsync).ConfigureAwait(false);
+        await steps.RunAsync(_operations.CloseAndWaitAsync).ConfigureAwait(false);
+        await steps.RunAsync(() => ReleaseAsync(_driver, Backend, Name, _logger)).ConfigureAwait(false);
+        steps.Run(() => _logger.LogAdapterDisposed(Backend, Name));
+        steps.ThrowIfAnyFailed();
     }
 
-    private static async Task RunStepAsync(Func<Task> step, List<Exception> failures)
+    /// <summary> Disposes the driver of an adapter that closes or could not be created; a failure of the driver is only logged </summary>
+    internal static async Task ReleaseAsync(IBleAdapterDriver driver, string backend, string? name, ILogger logger)
     {
         try
         {
-            await step().ConfigureAwait(false);
+            await driver.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            failures.Add(e);
+            // The adapter is closed for the app either way
+            logger.LogAdapterCleanupFailed(backend, name, e);
         }
     }
 

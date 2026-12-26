@@ -5,6 +5,7 @@ using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Connections;
 using Darp.Ble.HciHost.Gap;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost;
 
@@ -22,14 +23,19 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         HciDevice device,
         bool includeGattService,
         int maxAdvertisingDataLength,
-        int numberOfAdvertisingSets
+        int numberOfAdvertisingSets,
+        ILoggerFactory loggerFactory
     )
     {
         _device = device;
         _observer = new HciHostObserverDriver(device);
         _central = new HciHostCentralDriver(device, _observer);
-        _broadcaster = new HciHostBroadcasterDriver(device, maxAdvertisingDataLength, numberOfAdvertisingSets, () =>
-            RandomAddress
+        _broadcaster = new HciHostBroadcasterDriver(
+            device,
+            maxAdvertisingDataLength,
+            numberOfAdvertisingSets,
+            () => RandomAddress,
+            loggerFactory.CreateLogger<HciHostBroadcasterDriver>()
         );
         _peripheral = new HciHostPeripheralDriver(device, includeGattService, _broadcaster.OnCentralConnected);
     }
@@ -38,6 +44,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     public static async Task<HciHostAdapterDriver> OpenAsync(
         HciDevice device,
         bool includeGattService,
+        ILoggerFactory loggerFactory,
         CancellationToken cancellationToken
     )
     {
@@ -60,7 +67,8 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
             device,
             includeGattService,
             maxDataLength.MaxAdvertisingDataLength,
-            sets.NumSupportedAdvertisingSets
+            sets.NumSupportedAdvertisingSets,
+            loggerFactory
         );
     }
 

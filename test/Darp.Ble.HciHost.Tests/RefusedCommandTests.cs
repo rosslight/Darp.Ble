@@ -8,6 +8,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -89,20 +90,24 @@ public sealed class RefusedCommandTests
     }
 
     [Fact]
-    public async Task AScanTheControllerDoesNotStop_FailsTheEndOfTheScan_AndClosingTheAdapterStopsItAgain()
+    public async Task AScanTheControllerDoesNotStop_EndsForTheApp_AndClosingTheAdapterStopsItAgain()
     {
+        var loggerFactory = new RecordingLoggerFactory();
         await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: loggerFactory);
         IAsyncEnumerator<IGapAdvertisement> scan = await StartScanAsync(adapter, controller);
         // Hardware Failure
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422003");
 
-        BleException exception = await Should.ThrowAsync<BleException>(() => scan.DisposeAsync().AsTask());
+        await scan.DisposeAsync();
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422000");
         await adapter.DisposeAsync();
 
-        exception.NativeCode.ShouldBe(0x03);
         controller.Commands.Count(command => command == HciOpCode.HCI_LE_Set_Extended_Scan_Enable).ShouldBe(3);
+        loggerFactory
+            .Entries.Single(entry => entry.EventId.Id == 1105)
+            .Exception.ShouldBeOfType<BleException>()
+            .NativeCode.ShouldBe(0x03);
     }
 
     /// <summary> The forms in which a controller refuses to disconnect, which it normally answers with Command Status </summary>

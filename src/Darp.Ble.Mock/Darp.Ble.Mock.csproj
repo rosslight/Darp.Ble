@@ -8,6 +8,9 @@
     <ProjectReference Include="..\Darp.Ble\Darp.Ble.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Darp.Ble\DisposalSteps.cs" Link="DisposalSteps.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Darp.Ble.Tests" />
   </ItemGroup>
 </Project>

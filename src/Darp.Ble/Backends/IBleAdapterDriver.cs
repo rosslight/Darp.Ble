@@ -4,6 +4,7 @@ using Darp.Ble.Data;
 namespace Darp.Ble.Backends;
 
 /// <summary> The driver of an opened adapter. The core wraps it in a <see cref="BleAdapter"/> and disposes it once </summary>
+/// <remarks> Disposing it releases everything it can, also when a part of it fails. The core only logs the failure, as the adapter is closed for the app either way </remarks>
 [Experimental(Experiments.Backends)]
 public interface IBleAdapterDriver : IAsyncDisposable
 {

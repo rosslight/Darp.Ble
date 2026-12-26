@@ -357,6 +357,35 @@ public sealed class ConnectedCentral
 
     private async Task TeardownAsync(DisconnectInfo info, bool takeLinkDown, Task handlersReturned, ITimer slowHandlers)
     {
+        // Every step runs, also when the app's logger throws: disposal and the app wait for the end of this connection
+        var steps = new DisposalSteps();
+        await steps.RunAsync(CancelHandlersAsync).ConfigureAwait(false);
+        if (takeLinkDown)
+            await steps.RunAsync(TakeLinkDownAsync).ConfigureAwait(false);
+        bool counted;
+        lock (_lock)
+            counted = _counted;
+        if (counted)
+            Telemetry.Connections.Add(-1, Tags());
+        steps.Run(() => _logger.LogCentralDisconnected(Peer, info.Reason));
+        // Before the handlers returned: a handler that awaits the end of its own central must not wait for itself
+        _disconnected.TrySetResult(info);
+
+        // A handler that ignores its token delays only the release of this connection's state
+        await steps.RunAsync(() => handlersReturned).ConfigureAwait(false);
+        await steps.RunAsync(() => slowHandlers.DisposeAsync().AsTask()).ConfigureAwait(false);
+        await steps.RunAsync(_notifications.CloseAndWaitAsync).ConfigureAwait(false);
+        await steps.RunAsync(DisposeStatesAsync).ConfigureAwait(false);
+        _lifetime.Dispose();
+        _handlerTurn.Dispose();
+        _notifyTurn.Dispose();
+        _peripheral.Remove(_connection);
+        _released.TrySetResult();
+        steps.ThrowIfAnyFailed();
+    }
+
+    private async Task CancelHandlersAsync()
+    {
         try
         {
             // Here, not in End: cancellation callbacks of the app must not run on the driver's thread
@@ -367,10 +396,13 @@ public sealed class ConnectedCentral
             // A failing callback of the app must not keep the link up
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
+    }
+
+    private async Task TakeLinkDownAsync()
+    {
         try
         {
-            if (takeLinkDown)
-                await _driver.DisconnectAsync(_connection, CancellationToken.None).ConfigureAwait(false);
+            await _driver.DisconnectAsync(_connection, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -378,25 +410,6 @@ public sealed class ConnectedCentral
             _takeDownFailure = e;
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
-        bool counted;
-        lock (_lock)
-            counted = _counted;
-        if (counted)
-            Telemetry.Connections.Add(-1, Tags());
-        _logger.LogCentralDisconnected(Peer, info.Reason);
-        // Before the handlers returned: a handler that awaits the end of its own central must not wait for itself
-        _disconnected.TrySetResult(info);
-
-        // A handler that ignores its token delays only the release of this connection's state
-        await handlersReturned.ConfigureAwait(false);
-        await slowHandlers.DisposeAsync().ConfigureAwait(false);
-        await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
-        await DisposeStatesAsync().ConfigureAwait(false);
-        _lifetime.Dispose();
-        _handlerTurn.Dispose();
-        _notifyTurn.Dispose();
-        _peripheral.Remove(_connection);
-        _released.TrySetResult();
     }
 
     /// <summary> The connection ends: the request gets no answer, as the link is going down </summary>

@@ -52,6 +52,7 @@ public sealed class BleObserver
         ScanAsync(_defaultQueue, cancellationToken);
 
     /// <summary> Scans while enumerated. Each call has its own queue; ending the loop ends this scan </summary>
+    /// <remarks> Only logs when the radio could not stop after the last scan ended; the next scan stops it first </remarks>
     /// <param name="queue"> The queue of this scan </param>
     /// <param name="cancellationToken"> Ends the scan </param>
     /// <returns> The advertisements, in the order they were received </returns>
@@ -91,26 +92,14 @@ public sealed class BleObserver
             }
             finally
             {
-                await RemoveAsync(listener, span).ConfigureAwait(false);
+                // Never throws, which would replace the exception that ends the loop
+                if (await _coordinator.RemoveListenerAsync(listener).ConfigureAwait(false) is { } stopFailure)
+                    span?.Fail(stopFailure);
             }
         }
         finally
         {
             span?.End(cancellationToken.IsCancellationRequested);
-        }
-    }
-
-    /// <summary> Ends the scan's part in the radio scan; a failure to stop the radio also fails the scan's span </summary>
-    private async Task RemoveAsync(ItemQueue<IGapAdvertisement> listener, ScanSpan? span)
-    {
-        try
-        {
-            await _coordinator.RemoveListenerAsync(listener).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            span?.Fail(e);
-            throw;
         }
     }
 

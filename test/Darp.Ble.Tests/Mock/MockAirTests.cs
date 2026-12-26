@@ -2,6 +2,9 @@ using Darp.Ble.Data;
 using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
+using Darp.Ble.Testing;
+using Darp.Ble.Tests.Lifecycle;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -369,56 +372,101 @@ public sealed class MockAirTests
     }
 
     [Fact]
-    public async Task FailedBackgroundWork_FailsDisposingTheMockAdapter()
+    public async Task FailedBackgroundWork_IsLogged_AndTheMockAdapterStillCloses()
     {
+        var loggerFactory = new RecordingLoggerFactory();
         var failure = new InvalidOperationException("The sensor broke");
-        BleAdapter adapter = await OpenAsync(options =>
-            options.AddPeripheral(
-                (_, background) =>
-                {
-                    background.Run(_ => Task.FromException(failure));
-                    return Task.CompletedTask;
-                }
-            )
+        BleAdapter adapter = await OpenAsync(
+            options =>
+                options.AddPeripheral(
+                    (_, background) =>
+                    {
+                        background.Run(_ => Task.FromException(failure));
+                        return Task.CompletedTask;
+                    }
+                ),
+            loggerFactory
         );
 
-        AggregateException thrown = await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask());
+        await adapter.DisposeAsync();
 
-        thrown.InnerExceptions.ShouldBe([failure]);
+        RecordingLoggerFactory.Entry entry = loggerFactory.Entries.Single(entry => entry.Level > LogLevel.Debug);
+        entry.EventId.Name.ShouldBe("BackgroundWorkFailed");
+        entry.Exception.ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task BackgroundWorkWhoseFailureCannotBeLogged_StillLetsThePeripheralsClose()
+    {
+        var loggingFailure = new InvalidOperationException("Logging failed");
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Id == 4000)
+                throw loggingFailure;
+        });
+        var opened = new TaskCompletionSource<BleAdapter>();
+        BleAdapter adapter = await OpenAsync(
+            options =>
+                options.AddPeripheral(
+                    (peripheral, background) =>
+                    {
+                        opened.SetResult(peripheral);
+                        background.Run(_ => Task.FromException(new InvalidOperationException("The sensor broke")));
+                        return Task.CompletedTask;
+                    }
+                ),
+            loggerFactory
+        );
+
+        await adapter.DisposeAsync();
+
+        loggerFactory
+            .Entries.Single(entry => entry.EventId.Name is "AdapterCleanupFailed")
+            .Exception.ShouldBeSameAs(loggingFailure);
+        BleAdapter peripheral = await opened.Task;
+        await Should.ThrowAsync<ObjectDisposedException>(() =>
+            peripheral.Broadcaster.StartAdvertisingAsync(SensorData, Interval, cancellationToken: Token)
+        );
     }
 
     [Fact]
     public async Task ACancellationCallbackThatThrows_StillStopsTheWorkAndDisposesThePeripheral()
     {
+        var loggerFactory = new RecordingLoggerFactory();
         var opened = new TaskCompletionSource<BleAdapter>();
         var started = new TaskCompletionSource();
         var workEnded = new TaskCompletionSource();
-        BleAdapter adapter = await OpenAsync(options =>
-            options.AddPeripheral(
-                (peripheral, background) =>
-                {
-                    opened.SetResult(peripheral);
-                    background.Run(async cancellationToken =>
+        BleAdapter adapter = await OpenAsync(
+            options =>
+                options.AddPeripheral(
+                    (peripheral, background) =>
                     {
-                        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                        using CancellationTokenRegistration broken = cancellationToken.Register(() =>
+                        opened.SetResult(peripheral);
+                        background.Run(async cancellationToken =>
                         {
-                            cancelled.SetResult();
-                            throw new InvalidOperationException("The callback broke");
+                            var cancelled = new TaskCompletionSource(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                            using CancellationTokenRegistration broken = cancellationToken.Register(() =>
+                            {
+                                cancelled.SetResult();
+                                throw new InvalidOperationException("The callback broke");
+                            });
+                            started.SetResult();
+                            await cancelled.Task;
+                            workEnded.SetResult();
                         });
-                        started.SetResult();
-                        await cancelled.Task;
-                        workEnded.SetResult();
-                    });
-                    return Task.CompletedTask;
-                }
-            )
+                        return Task.CompletedTask;
+                    }
+                ),
+            loggerFactory
         );
         await started.Task;
 
-        await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask());
+        await adapter.DisposeAsync();
 
         workEnded.Task.IsCompletedSuccessfully.ShouldBeTrue();
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 4000).ShouldBe(1);
         BleAdapter peripheral = await opened.Task;
         await Should.ThrowAsync<ObjectDisposedException>(() =>
             peripheral.Broadcaster.StartAdvertisingAsync(SensorData, Interval, cancellationToken: Token)
@@ -428,6 +476,7 @@ public sealed class MockAirTests
     [Fact]
     public async Task OpenAsync_WhenSetupFailsAfterStartingWorkThatFailsToo_KeepsTheSetupsException()
     {
+        var loggerFactory = new RecordingLoggerFactory();
         var setupFailure = new InvalidOperationException("Setup failed");
         var manager = new BleManager(
             builder =>
@@ -440,18 +489,22 @@ public sealed class MockAirTests
                         }
                     )
                 ),
-            timeProvider: _time
+            loggerFactory,
+            _time
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
 
-        AggregateException thrown = await Should.ThrowAsync<AggregateException>(() => adapters[0].OpenAsync(Token));
+        InvalidOperationException thrown = await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapters[0].OpenAsync(Token)
+        );
 
-        thrown.InnerExceptions[0].ShouldBe(setupFailure);
+        thrown.ShouldBeSameAs(setupFailure);
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 4000).ShouldBe(1);
     }
 
-    private async Task<BleAdapter> OpenAsync(Action<MockBackendOptions> configure)
+    private async Task<BleAdapter> OpenAsync(Action<MockBackendOptions> configure, ILoggerFactory? loggerFactory = null)
     {
-        var manager = new BleManager(builder => builder.AddMock(configure), timeProvider: _time);
+        var manager = new BleManager(builder => builder.AddMock(configure), loggerFactory, _time);
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);
     }
