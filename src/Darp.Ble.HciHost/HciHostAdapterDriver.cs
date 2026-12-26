@@ -96,11 +96,18 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         }
         finally
         {
-            // Also when the app's logger throws, or the transport would stay open
-            _observer.Dispose();
-            _central.Dispose();
-            _peripheral.Dispose();
-            await _device.DisposeAsync().ConfigureAwait(false);
+            // Also when the app's logger throws, or links and the transport would stay open
+            try
+            {
+                // After the sets are removed, so a link that comes up meanwhile is taken down too
+                await _central.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _observer.Dispose();
+                _peripheral.Dispose();
+                await _device.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 }

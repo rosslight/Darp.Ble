@@ -4,6 +4,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -263,6 +264,91 @@ public sealed class LeftoverAttemptTests
 
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
         (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+    }
+
+    /// <summary> The app learns that connecting failed before the controller was asked to take the link down </summary>
+    [Fact]
+    public async Task ClosingTheAdapterOnceConnectingFailed_WaitsUntilTheLinkToAnotherPeerIsDown()
+    {
+        await using var controller = new FakeController();
+        using var isClosing = new ManualResetEventSlim();
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            // Logged before the link is taken down
+            if (entry.EventId.Name == "UnownedLink")
+                isClosing.Wait(Watchdog, CancellationToken.None);
+        });
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
+        controller.Answer(Connect, _ => [Accepted, HciAdapter.ConnectionComplete(Late, peer: Other)]);
+        await Should.ThrowAsync<BleConnectException>(
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
+        );
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        bool isClosedTooEarly = controller.IsClosed;
+        isClosing.Set();
+        await closing.WaitAsync(Watchdog, Token);
+
+        isClosedTooEarly.ShouldBeFalse();
+        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+    }
+
+    [Fact]
+    public async Task ClosingTheAdapter_WaitsUntilALateLinkIsDown()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        await controller.PushAsync(LateLink);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        controller.IsClosed.ShouldBeFalse();
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(Late, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
+        await closing.WaitAsync(Watchdog, Token);
+
+        controller.IsClosed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ALinkThatComesUpWhileTheAdapterCloses_IsTakenDownToo()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        await controller.PushAsync(LateLink);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Next)).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 2).WaitAsync(Watchdog, Token);
+
+        foreach (ushort handle in new[] { Late, Next })
+        {
+            await controller.PushAsync(
+                HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost)
+            );
+        }
+        await closing.WaitAsync(Watchdog, Token);
+    }
+
+    [Fact]
+    public async Task ClosingTheAdapter_CompletesWhenTheControllerDoesNotTakeALateLinkDown()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        await controller.PushAsync(LateLink);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await HciAdapter.TimeOutAsync(closing, time);
+
+        await closing.WaitAsync(Watchdog, Token);
+        controller.IsClosed.ShouldBeTrue();
     }
 
     [Fact]
