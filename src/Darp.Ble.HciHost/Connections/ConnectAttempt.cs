@@ -19,7 +19,10 @@ internal sealed class ConnectAttempt(IConnectionSink sink, BleAddress peer)
     public bool HasEnded => _end.Task.IsCompleted;
 
     /// <summary> Whether the controller was asked to connect and did not refuse, so it reports the end of the attempt at some point </summary>
-    public bool MayRun { get; set; }
+    public bool IsStarted { get; set; }
+
+    /// <summary> Whether the controller may still connect </summary>
+    public bool MayRun => IsStarted && !HasEnded;
 
     /// <summary> The link that came up; null once <see cref="TakeLinkAsync"/> returned it </summary>
     public HciHostConnectionDriver? UntakenLink { get; private set; }

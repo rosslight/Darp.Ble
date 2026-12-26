@@ -133,7 +133,7 @@ public sealed class RefusedCommandTests
                     ConnectionHandle = 0x0001,
                     Reason = HciCommandStatus.RemoteUserTerminatedConnection,
                 },
-                Token
+                cancellationToken: Token
             )
         );
 

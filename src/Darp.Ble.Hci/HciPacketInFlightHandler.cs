@@ -29,6 +29,7 @@ internal sealed partial class HciPacketInFlightHandler<
     public async Task<(TResponse Response, Activity? Activity)> QueryAsync(
         TCommand command,
         TimeSpan timeout,
+        Action? onSent,
         CancellationToken cancellationToken
     )
     {
@@ -78,6 +79,7 @@ internal sealed partial class HciPacketInFlightHandler<
             {
                 _subscription = _host.Subscribe(this);
                 _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport);
+                onSent?.Invoke();
                 // Once sent, the controller acts on the command; the answer is awaited whatever the caller does,
                 // so the caller learns what the controller did, e.g. that it started to connect
                 TResponse result = await _completionSource.Task.WaitAsync(deadline.Token).ConfigureAwait(false);

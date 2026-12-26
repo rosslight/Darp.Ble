@@ -110,6 +110,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2101 | UnownedLink | Debug | The link 0x{ConnectionHandle:X3} came up, but no attempt to connect waits for it; taking it down |
 | 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which no attempt to connect waits for, could not be taken down |
 | 2103 | LateCommandAnswer | Warning | The controller answered {OpCode} only after the command had timed out; the answer is ignored |
+| 2104 | AttemptNotTakenBack | Warning | An attempt to connect failed and could not be taken back; the controller may go on with it |
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |

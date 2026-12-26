@@ -22,6 +22,14 @@ internal static partial class Logging
     public static partial void LogUnownedLinkStaysUp(this ILogger logger, ushort connectionHandle, Exception exception);
 
     [LoggerMessage(
+        EventId = 2104,
+        EventName = "AttemptNotTakenBack",
+        Level = LogLevel.Warning,
+        Message = "An attempt to connect failed and could not be taken back; the controller may go on with it"
+    )]
+    public static partial void LogAttemptNotTakenBack(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
         EventId = 2110,
         EventName = "AdvertisingSetCleanupFailed",
         Level = LogLevel.Warning,

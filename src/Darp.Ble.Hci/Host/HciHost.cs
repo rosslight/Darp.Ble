@@ -210,6 +210,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Query a command expecting a <typeparamref name="TEvent"/> </summary>
     /// <param name="command"> The command to be sent </param>
     /// <param name="timeout"> The timeout waiting for the response. If null, a timeout of 5000 is assumed </param>
+    /// <param name="onSent"> Called once the transport took the command, before the returned task ends. From then on the controller may act on it, whatever the task says. Must not block </param>
     /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
     /// <typeparam name="TCommand"> The type of the command </typeparam>
     /// <typeparam name="TEvent"> The type of the event packet </typeparam>
@@ -220,7 +221,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     public async Task<TEvent> QueryCommandAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TEvent
-    >(TCommand command, TimeSpan? timeout, CancellationToken cancellationToken)
+    >(TCommand command, TimeSpan? timeout, Action? onSent, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TEvent : IHciEvent<TEvent>
     {
@@ -228,7 +229,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         timeout ??= Device.Settings.CommandTimeout;
         using var handler = new HciPacketInFlightHandler<TCommand, TEvent>(this);
         (TEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, cancellationToken)
+            .QueryAsync(command, timeout.Value, onSent, cancellationToken)
             .ConfigureAwait(false);
         activity?.Dispose();
         return response;
@@ -255,7 +256,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         timeout ??= Device.Settings.CommandTimeout;
         using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(this);
         (HciCommandCompleteEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, cancellationToken)
+            .QueryAsync(command, timeout.Value, onSent: null, cancellationToken)
             .ConfigureAwait(false);
         try
         {

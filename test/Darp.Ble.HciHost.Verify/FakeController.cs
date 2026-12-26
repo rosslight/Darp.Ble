@@ -45,6 +45,9 @@ public sealed class FakeController : ITransportLayer
         Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
             [CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)]
         );
+        Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [HciMessage.CommandCompleteEventToHost("010E2000"), ConnectionCancelled()]
+        );
     }
 
     /// <summary> The answers to the host's setup, by opcode </summary>
@@ -220,6 +223,19 @@ public sealed class FakeController : ITransportLayer
             _sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
+
+    /// <summary> The end of the attempt to connect, which follows the answer to its cancellation </summary>
+    private static HciMessage ConnectionCancelled() =>
+        HciMessages.HciLeEnhancedConnectionCompleteEvent(
+            connectionHandle: 0,
+            HciLeConnectionRole.Central,
+            peerAddressType: 0,
+            peerAddress: 0,
+            connectionInterval: 0,
+            peripheralLatency: 0,
+            supervisionTimeout: 0,
+            status: HciCommandStatus.UnknownConnectionIdentifier
+        );
 
     void ITransportLayer.Enqueue(IHciPacket packet)
     {
