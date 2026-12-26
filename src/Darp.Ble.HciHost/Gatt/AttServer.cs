@@ -375,10 +375,27 @@ internal sealed partial class AttServer : IDisposable
             _link.OnIndicationConfirmed();
             return;
         }
-        // Every other request gets an answer
+        // Every other request gets an answer. One the server serves only comes here when its fields could not be read
         if (IsRequest(opCode) && _link.TryStartRequest())
-            Error(opCode, 0x0000, AttErrorCode.RequestNotSupportedError);
+        {
+            AttErrorCode error = IsServed(opCode)
+                ? AttErrorCode.InvalidPduError
+                : AttErrorCode.RequestNotSupportedError;
+            Error(opCode, 0x0000, error);
+        }
     }
+
+    /// <summary> The requests that are served when they are well-formed; the connection itself answers Exchange MTU </summary>
+    private static bool IsServed(AttOpCode opCode) =>
+        opCode
+            is AttOpCode.ATT_EXCHANGE_MTU_REQ
+                or AttOpCode.ATT_FIND_INFORMATION_REQ
+                or AttOpCode.ATT_FIND_BY_TYPE_VALUE_REQ
+                or AttOpCode.ATT_READ_BY_TYPE_REQ
+                or AttOpCode.ATT_READ_REQ
+                or AttOpCode.ATT_READ_BLOB_REQ
+                or AttOpCode.ATT_READ_BY_GROUP_TYPE_REQ
+                or AttOpCode.ATT_WRITE_REQ;
 
     /// <summary> Whether the peer waits for an answer: requests are the even opcodes without the command flag, but the confirmation </summary>
     internal static bool IsRequest(AttOpCode opCode) =>
