@@ -34,6 +34,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     // The longest value of an attribute
     private const int MaxValueLength = 512;
 
+    // How often the peer exchanged the MTU. Only the read loop changes it, before it passes on any later answer
+    private int _peerMtuExchanges;
+
     private readonly TaskCompletionSource<DisconnectInfo> _down = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -123,10 +126,12 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     /// <summary> Reads a value; while answers may be full, the rest follows with Read Blob from where they ended </summary>
     public async Task<byte[]> ReadAsync(ushort handle, GattRequest request)
     {
+        int exchangesAtStart = _peerMtuExchanges;
+        int fullAnswer = _connection.AttMtu - 1;
         AttReadRsp first = await Client
             .QueryAsync<AttReadReq, AttReadRsp>(new AttReadReq { AttributeHandle = handle }, request)
             .ConfigureAwait(false);
-        int fullAnswer = _connection.AttMtu - 1;
+        fullAnswer = FullAnswer(fullAnswer, exchangesAtStart);
         if (first.AttributeValue.Length < fullAnswer)
             return ToValue(first.AttributeValue.Span);
         var value = new ArrayBufferWriter<byte>();
@@ -135,6 +140,8 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         // A shorter part is the last one; an empty one ends a value that ended where an answer did
         while (part.Length >= fullAnswer && value.WrittenCount < MaxValueLength && !request.IsAbandoned)
         {
+            int exchangesBefore = _peerMtuExchanges;
+            fullAnswer = _connection.AttMtu - 1;
             AttResponse<AttReadBlobRsp> blob = await Client
                 .SendAsync<AttReadBlobReq, AttReadBlobRsp>(
                     new AttReadBlobReq { AttributeHandle = handle, ValueOffset = (ushort)value.WrittenCount },
@@ -146,13 +153,31 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
                 AttErrorCode error = blob.Error.ErrorCode;
                 if (!IsEndOfValue(error, isFirstBlob: value.WrittenCount == first.AttributeValue.Length))
                     throw AttClient.Failed(AttOpCode.ATT_READ_BLOB_REQ, blob.Error);
-                break;
+                if (
+                    error is AttErrorCode.InvalidOffsetError
+                    || _peerMtuExchanges == exchangesAtStart
+                    || request.IsAbandoned
+                )
+                    break;
+                // Since the peer exchanged the MTU, the refusal means that one answer of the new size holds the value
+                AttReadRsp whole = await Client
+                    .QueryAsync<AttReadReq, AttReadRsp>(new AttReadReq { AttributeHandle = handle }, request)
+                    .ConfigureAwait(false);
+                return ToValue(whole.AttributeValue.Span);
             }
+            fullAnswer = FullAnswer(fullAnswer, exchangesBefore);
             part = blob.Value.PartAttributeValue;
             value.Write(part.Span);
         }
         return ToValue(value.WrittenSpan);
     }
+
+    /// <summary>
+    /// The least length of an answer that may not be the last one. The peer may size an answer that crosses its MTU
+    /// exchange for the MTU before, the new one or the default one, so then every answer that fills the smallest counts
+    /// </summary>
+    private int FullAnswer(int fullAtRequest, int exchangesAtRequest) =>
+        _peerMtuExchanges == exchangesAtRequest ? fullAtRequest : MinimumMtu - 1;
 
     /// <summary> Copies a value; at a large MTU the answers can hold more than an attribute may </summary>
     private static byte[] ToValue(ReadOnlySpan<byte> read) => read[..Math.Min(read.Length, MaxValueLength)].ToArray();
@@ -213,6 +238,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     [MessageSink]
     private void OnExchangeMtuRequest(AttExchangeMtuReq request)
     {
+        _peerMtuExchanges++;
         _sink.OnMtuChanged(_connection.AttMtu);
     }
 

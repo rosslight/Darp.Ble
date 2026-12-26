@@ -4,6 +4,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -253,6 +254,85 @@ public sealed class GattClientTests
         GattException exception = await Should.ThrowAsync<GattException>(() => characteristic.ReadAsync(Token));
 
         exception.AttStatus.ShouldBe((GattProtocolStatus)error);
+    }
+
+    // The peer may size an answer that crosses its exchange for the MTU before, the default one or the new one
+    [Theory]
+    [InlineData(100, 23, 23, 65, AttOpCode.ATT_READ_REQ, 2)]
+    [InlineData(100, 65, 23, 65, AttOpCode.ATT_READ_REQ, 2)]
+    [InlineData(100, 65, 23, 247, AttOpCode.ATT_READ_REQ, 1)]
+    [InlineData(100, 65, 40, 40, AttOpCode.ATT_READ_REQ, 2)]
+    [InlineData(200, 65, 23, 65, AttOpCode.ATT_READ_BLOB_REQ, 3)]
+    // The whole value arrived, but it could be a part; it is not read twice, as reading may have an effect at the peer
+    [InlineData(30, 65, 65, 65, AttOpCode.ATT_READ_REQ, 1)]
+    // Too short to be a part at any MTU
+    [InlineData(21, 65, 65, 65, AttOpCode.ATT_READ_REQ, 0)]
+    public async Task AValue_IsReadWholeAndOnce_WhenThePeerExchangesTheMtuBeforeItAnswers(
+        int length,
+        ushort agreedMtu,
+        ushort answerMtu,
+        ushort newMtu,
+        AttOpCode answeredLate,
+        int blobs
+    )
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = LongValues(controller, Counting(length));
+        peripheral.Mtu = agreedMtu;
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await FirstCharacteristicAsync(connection);
+        peripheral.HoldAnswers = true;
+        // Runs before the peripheral builds its answer
+        peripheral.Script = pdu =>
+        {
+            if (pdu[0] == (byte)answeredLate)
+                peripheral.Mtu = answerMtu;
+            return null;
+        };
+        Task<byte[]> reading = characteristic.ReadAsync(Token);
+        await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
+        if (answeredLate is AttOpCode.ATT_READ_BLOB_REQ)
+        {
+            await peripheral.ReleaseAsync();
+            await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_BLOB_REQ);
+        }
+        peripheral.Script = null;
+
+        await ExchangeMtuAsync(controller, peripheral, newMtu);
+
+        (await reading.WithWatchdog()).ShouldBe(Counting(length));
+        peripheral.Received.Count(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_REQ).ShouldBe(1);
+        peripheral.Received.Count(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_BLOB_REQ).ShouldBe(blobs);
+    }
+
+    [Fact]
+    public async Task AValue_IsReadWhole_WhenItIsNotLongAnymoreAtTheMtuThePeerRaised()
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = LongValues(controller, Counting(60));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await FirstCharacteristicAsync(connection);
+        peripheral.HoldAnswers = true;
+        Task<byte[]> reading = characteristic.ReadAsync(Token);
+        await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
+        // At the new MTU one answer holds the value
+        RefuseBlobs(peripheral, AttErrorCode.AttributeNotLongError, fromOffset: 0);
+
+        await ExchangeMtuAsync(controller, peripheral, newMtu: 65);
+
+        (await reading.WithWatchdog()).ShouldBe(Counting(60));
+    }
+
+    /// <summary> The peripheral exchanges the MTU, then sends the answer it held </summary>
+    private static async Task ExchangeMtuAsync(FakeController controller, FakePeripheral peripheral, ushort newMtu)
+    {
+        await controller.PushAsync(HciMessages.AttToHost(0x0001, new AttExchangeMtuReq { ClientRxMtu = newMtu }));
+        await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_EXCHANGE_MTU_RSP);
+        peripheral.Mtu = newMtu;
+        peripheral.HoldAnswers = false;
+        await peripheral.ReleaseAsync();
     }
 
     [Fact]
