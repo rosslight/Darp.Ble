@@ -249,6 +249,22 @@ public sealed class LeftoverAttemptTests
         controller.Commands.Take(2).ShouldBe([Cancel, Connect]);
     }
 
+    /// <summary> The controller runs one attempt at a time and is no longer connecting, so waiting on would never end </summary>
+    [Fact]
+    public async Task ALinkToAnotherPeer_IsTakenDown_AndEndsTheAttempt()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        controller.Answer(Connect, _ => [Accepted, HciAdapter.ConnectionComplete(Late, peer: Other)]);
+
+        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
+        );
+
+        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
+        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+    }
+
     [Fact]
     public async Task ATransportLostWhileConnecting_LeavesNoUnobservedException()
     {

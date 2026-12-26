@@ -204,6 +204,13 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
 #pragma warning disable CA2000 // Taking the link down disposes it
             link = new HciHostConnectionDriver(_device, connection, sink: null);
 #pragma warning restore CA2000
+            // The controller's one attempt ended with this link, so the link waited for does not come up any more
+            attempt?.Fail(
+                new BleConnectException(
+                    BleConnectErrorKind.Unreachable,
+                    "The controller connected to another device than the one asked for"
+                )
+            );
         }
         _ = TakeDownAsync(link);
     }
