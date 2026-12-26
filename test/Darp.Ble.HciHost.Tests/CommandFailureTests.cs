@@ -12,6 +12,7 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> Whatever goes wrong with a command, the app gets the documented exception of the operation </summary>
 public sealed class CommandFailureTests
 {
+    private const string RemoveSet = "Remove an advertising set";
     private const string StopScan = "Stop a scan";
     private const string CloseAdapter = "Close the adapter while it scans";
 
@@ -74,10 +75,7 @@ public sealed class CommandFailureTests
             HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS,
             WithSet(set => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token))
         ),
-        ["Remove an advertising set"] = (
-            HciOpCode.HCI_LE_Remove_Advertising_Set,
-            WithSet(set => set.DisposeAsync().AsTask())
-        ),
+        [RemoveSet] = (HciOpCode.HCI_LE_Remove_Advertising_Set, WithSet(set => set.DisposeAsync().AsTask())),
         ["Connect"] = (
             HciOpCode.HCI_LE_Extended_Create_Connection_V1,
             Direct(adapter => adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token))
@@ -107,8 +105,11 @@ public sealed class CommandFailureTests
             {
                 foreach (Failure failure in Enum.GetValues<Failure>())
                 {
-                    // A scan ends with the transport, so stopping it succeeds
-                    if (operation is not (StopScan or CloseAdapter) || failure is not Failure.TransportLost)
+                    // A scan and an advertising set end with the transport, so ending them succeeds
+                    if (
+                        operation is not (RemoveSet or StopScan or CloseAdapter)
+                        || failure is not Failure.TransportLost
+                    )
                         cases.Add(operation, failure);
                 }
             }
