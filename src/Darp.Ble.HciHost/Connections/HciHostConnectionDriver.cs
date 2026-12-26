@@ -254,8 +254,8 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void OnWriteRequest(AttWriteReq request) =>
         Error(request.OpCode, request.AttributeHandle, AttErrorCode.InvalidHandle);
 
-    // The other requests: 128-bit type queries find nothing either, the rest is not supported. Unanswered, the peripheral
-    // would run into its ATT timeout
+    // The other requests: 128-bit type queries find nothing either, the rest is malformed or not supported. Unanswered,
+    // the peripheral would run into its ATT timeout
     [MessageSink]
     private void OnUnknownPdu(L2CapPdu pdu)
     {
@@ -276,7 +276,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
                 NoGroups(start, end, BleUuid.Read(body[4..]));
             return;
         }
-        Error(opCode, 0x0000, AttErrorCode.RequestNotSupportedError);
+        Error(opCode, 0x0000, AttServer.RefusalOf(opCode));
     }
 
     /// <summary> A range starting at handle 1 that does not end before it starts holds nothing here </summary>

@@ -566,6 +566,24 @@ public sealed class CentralTests
         answer.PduBytes[^1].ShouldBe((byte)expected);
     }
 
+    [Theory]
+    [InlineData("0264")] // Exchange MTU
+    [InlineData("02640000")]
+    [InlineData("0A03")] // Read
+    [InlineData("0A0300FF")]
+    public async Task APeripheralsRequest_WhoseLengthDoesNotFitItsFields_IsAnInvalidPdu(string request)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
+
+        await controller.PushAsync(HciMessages.AttToHost(Handle, Convert.FromHexString(request)));
+
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Token);
+        // ACL header (4), L2CAP header (4), then the ATT PDU
+        Convert.ToHexString(answer.PduBytes[8..]).ShouldBe($"01{request[..2]}000004");
+    }
+
     /// <summary> An ATT PDU from the peripheral, as raw bytes </summary>
     private static HciMessage AttToHost(byte[] pdu)
     {
