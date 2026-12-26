@@ -43,4 +43,16 @@ internal static partial class Logging
         string? controllerName,
         Exception exception
     );
+
+    [LoggerMessage(
+        EventId = 2112,
+        EventName = "LeftoverAdvertisingSetStays",
+        Level = LogLevel.Warning,
+        Message = "Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise"
+    )]
+    public static partial void LogLeftoverAdvertisingSetStays(
+        this ILogger logger,
+        byte advertisingHandle,
+        Exception exception
+    );
 }

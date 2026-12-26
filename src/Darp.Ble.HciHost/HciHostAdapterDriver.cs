@@ -87,12 +87,20 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     public Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken) =>
         _device.ChangeRandomAddressAsync(address.Value, cancellationToken);
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        _observer.Dispose();
-        _broadcaster.Dispose();
-        _central.Dispose();
-        _peripheral.Dispose();
-        return _device.DisposeAsync();
+        try
+        {
+            // First, as it may still send commands
+            await _broadcaster.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // Also when the app's logger throws, or the transport would stay open
+            _observer.Dispose();
+            _central.Dispose();
+            _peripheral.Dispose();
+            await _device.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

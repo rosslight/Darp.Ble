@@ -1291,6 +1291,7 @@ Darp.Ble.Hci.Payload.HciCommandStatus.RemoteDeviceTerminatedConnectionDueToPower
 Darp.Ble.Hci.Payload.HciCommandStatus.RemoteUserTerminatedConnection = 19 -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Payload.HciCommandStatus.Success = 0 -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Payload.HciCommandStatus.UnacceptableConnectionParameters = 59 -> Darp.Ble.Hci.Payload.HciCommandStatus
+Darp.Ble.Hci.Payload.HciCommandStatus.UnknownAdvertisingIdentifier = 66 -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Payload.HciCommandStatus.UnknownConnectionIdentifier = 2 -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Payload.HciCommandStatus.UnknownHciCommand = 1 -> Darp.Ble.Hci.Payload.HciCommandStatus
 Darp.Ble.Hci.Payload.HciCommandStatus.UnspecifiedError = 31 -> Darp.Ble.Hci.Payload.HciCommandStatus
