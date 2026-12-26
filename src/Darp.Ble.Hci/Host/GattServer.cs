@@ -30,10 +30,6 @@ public sealed class GattServer(HciDevice device, ILogger<GattServer>? logger)
 
     internal void OnHciLeDataLengthChangeEvent(HciLeDataLengthChangeEvent hciEvent)
     {
-        _logger?.LogDebug(
-            "Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData}",
-            hciEvent.ConnectionHandle,
-            hciEvent
-        );
+        _logger?.LogDataLengthChanged(hciEvent.ConnectionHandle, hciEvent);
     }
 }

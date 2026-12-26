@@ -98,11 +98,7 @@ public sealed class AclConnection : IDisposable
     {
         if (hciEvent.ConnectionHandle != ConnectionHandle)
             return;
-        Logger?.LogDebug(
-            "AclConnection: Received disconnection event for connection 0x{ConnectionHandle:X}. Reason: {Reason}",
-            hciEvent.ConnectionHandle,
-            hciEvent.Reason
-        );
+        Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
         LastDisconnectionReason = hciEvent.Reason;
         _disconnectSource.Cancel();
     }

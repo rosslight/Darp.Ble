@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Darp.BinaryObjects;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Utils.Messaging;
@@ -41,7 +42,9 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         ReadOnlySpan<byte> fragment = packet.DataBytes.Span;
         switch (packet.PacketBoundaryFlag)
         {
-            case PacketBoundaryFlag.FirstAutoFlushable:
+            // Controllers are to start every frame with FirstAutoFlushable, but some use the flag of the host's own
+            // packets. It only ever marks a start, so the frame cannot be mistaken for a continuation
+            case PacketBoundaryFlag.FirstAutoFlushable or PacketBoundaryFlag.FirstNonAutoFlushable:
                 if (_frame.Count > 0)
                 {
                     LogDropped("its rest never arrived", packet);
@@ -97,22 +100,20 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
             case AttOpCode.ATT_ERROR_RSP when AttErrorRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_EXCHANGE_MTU_REQ when AttExchangeMtuReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_EXCHANGE_MTU_REQ when TryReadRequest(l2Cap.Pdu, out AttExchangeMtuReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_EXCHANGE_MTU_RSP when AttExchangeMtuRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_FIND_INFORMATION_REQ
-                when AttFindInformationReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_FIND_INFORMATION_REQ when TryReadRequest(l2Cap.Pdu, out AttFindInformationReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_FIND_INFORMATION_RSP
                 when AttFindInformationRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_FIND_BY_TYPE_VALUE_REQ
-                when AttFindByTypeValueReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_FIND_BY_TYPE_VALUE_REQ when TryReadRequest(l2Cap.Pdu, out AttFindByTypeValueReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_FIND_BY_TYPE_VALUE_RSP
@@ -120,34 +121,33 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
             // 128-bit types go on as the raw PDU
-            case AttOpCode.ATT_READ_BY_TYPE_REQ
-                when l2Cap.Pdu.Length == 7 && AttReadByTypeReq<ushort>.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_READ_BY_TYPE_REQ when TryReadRequest(l2Cap.Pdu, out AttReadByTypeReq<ushort> req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_READ_BY_TYPE_RSP when AttReadByTypeRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_READ_REQ when AttReadReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_READ_REQ when TryReadRequest(l2Cap.Pdu, out AttReadReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_READ_RSP when AttReadRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_READ_BLOB_REQ when AttReadBlobReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_READ_BLOB_REQ when TryReadRequest(l2Cap.Pdu, out AttReadBlobReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_READ_BLOB_RSP when AttReadBlobRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_READ_BY_GROUP_TYPE_REQ
-                when l2Cap.Pdu.Length == 7 && AttReadByGroupTypeReq<ushort>.TryReadLittleEndian(l2Cap.Pdu, out var req):
+                when TryReadRequest(l2Cap.Pdu, out AttReadByGroupTypeReq<ushort> req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_READ_BY_GROUP_TYPE_RSP
                 when AttReadByGroupTypeRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
-            case AttOpCode.ATT_WRITE_REQ when AttWriteReq.TryReadLittleEndian(l2Cap.Pdu, out var req):
+            case AttOpCode.ATT_WRITE_REQ when TryReadRequest(l2Cap.Pdu, out AttWriteReq req):
                 PublishEventPacketAndLog(req, l2Cap.Pdu);
                 break;
             case AttOpCode.ATT_WRITE_RSP when AttWriteRsp.TryReadLittleEndian(l2Cap.Pdu, out var rsp):
@@ -168,6 +168,11 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
                 break;
         }
     }
+
+    /// <summary> Reads a request that takes up the whole PDU. One with bytes left after its fields goes on as the raw PDU, as a truncated one does </summary>
+    private static bool TryReadRequest<T>(ReadOnlySpan<byte> pdu, out T request)
+        where T : struct, IAttPdu, IBinaryReadable<T> =>
+        T.TryReadLittleEndian(pdu, out request, out int bytesRead) && bytesRead == pdu.Length;
 
     private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes, bool shouldLog = true)
         where T : IAttPdu

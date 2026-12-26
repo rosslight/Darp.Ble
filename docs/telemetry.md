@@ -97,6 +97,10 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2011 | UnsupportedPacketBoundaryFlag | Warning | Connection [0x{ConnectionHandle:X3}]: Got unsupported packet boundary flag for packet {@Packet} |
 | 2012 | SignalingPacketTransmission | Trace | {Source} to {Destination}: [0x{ConnectionHandle:X3}]: {Code} with identifier {Identifier} |
 | 2013 | MalformedSignalingFrameDropped | Warning | Connection [0x{ConnectionHandle:X3}]: Dropped a malformed signalling frame of {Length} bytes: {Start} |
+| 2090 | ConnectionDisconnected | Debug | AclConnection: Received disconnection event for connection 0x{ConnectionHandle:X}. Reason: {Reason} |
+| 2091 | DataLengthChanged | Debug | Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData} |
+| 2092 | AclPacketWithoutConnection | Warning | Received acl packet for {ConnectionHandle} without an associated connection |
+| 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 

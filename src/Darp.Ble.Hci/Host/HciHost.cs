@@ -390,10 +390,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 {
                     using (_logger?.ForContext("PacketPayload", packet.Pdu.ToArray()))
                     {
-                        _logger?.LogWarning(
-                            "Received acl packet for {ConnectionHandle} without an associated connection",
-                            x.ConnectionHandle
-                        );
+                        _logger?.LogAclPacketWithoutConnection(x.ConnectionHandle);
                     }
                     break;
                 }
@@ -402,7 +399,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             default:
                 using (_logger?.ForContext("PacketPayload", packet.Pdu.ToArray()))
                 {
-                    _logger?.LogWarning("Unknown packet type {PacketType}", packet.PacketType);
+                    _logger?.LogUnknownPacketType(packet.PacketType);
                 }
                 break;
         }
