@@ -58,6 +58,8 @@ Darp.Ble.Hci.Exceptions.HciException
 Darp.Ble.Hci.Exceptions.HciException.HciException() -> void
 Darp.Ble.Hci.Exceptions.HciException.HciException(string! message) -> void
 Darp.Ble.Hci.Exceptions.HciException.HciException(string! message, System.Exception? innerException) -> void
+Darp.Ble.Hci.Exceptions.HciHardwareErrorException
+Darp.Ble.Hci.Exceptions.HciHardwareErrorException.HardwareCode.get -> byte
 Darp.Ble.Hci.HciDevice
 Darp.Ble.Hci.HciDevice.Address.get -> ulong
 Darp.Ble.Hci.HciDevice.DisposeAsync() -> System.Threading.Tasks.ValueTask
@@ -1062,6 +1064,16 @@ Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryWriteBigEndian(Syste
 Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryWriteLittleEndian(System.Span<byte> destination) -> bool
 Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.Equals(Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent other) -> bool
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.GetByteCount() -> int
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.HciHardwareErrorEvent() -> void
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.HardwareCode.get -> byte
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.HardwareCode.init -> void
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryWriteBigEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryWriteBigEndian(System.Span<byte> destination, out int bytesWritten) -> bool
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryWriteLittleEndian(System.Span<byte> destination) -> bool
+Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent
 Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.AdvertisingHandle.get -> byte
 Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.AdvertisingHandle.init -> void
@@ -1289,6 +1301,7 @@ Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.HCI_Command_Complete = 14 -> Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.HCI_Command_Status = 15 -> Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.HCI_Disconnection_Complete = 5 -> Darp.Ble.Hci.Payload.HciEventCode
+Darp.Ble.Hci.Payload.HciEventCode.HCI_Hardware_Error = 16 -> Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.HCI_LE_Meta = 62 -> Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.HCI_Number_Of_Completed_Packets = 19 -> Darp.Ble.Hci.Payload.HciEventCode
 Darp.Ble.Hci.Payload.HciEventCode.None = 0 -> Darp.Ble.Hci.Payload.HciEventCode
@@ -1732,6 +1745,7 @@ override Darp.Ble.Hci.Payload.Event.HciCommandCompleteEvent.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciCommandCompleteEvent<TParameters>.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciCommandStatusEvent.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.GetHashCode() -> int
+override Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciLeConnectionUpdateCompleteEvent.GetHashCode() -> int
 override Darp.Ble.Hci.Payload.Event.HciLeDataLengthChangeEvent.GetHashCode() -> int
@@ -2208,6 +2222,13 @@ static Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryReadLittleEnd
 static Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent value, out int bytesRead) -> bool
 static Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.operator !=(Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent left, Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent right) -> bool
 static Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.operator ==(Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent left, Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent right) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.EventCode.get -> Darp.Ble.Hci.Payload.HciEventCode
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent value) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent value, out int bytesRead) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent value) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.TryReadLittleEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent value, out int bytesRead) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.operator !=(Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent left, Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent right) -> bool
+static Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.operator ==(Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent left, Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent right) -> bool
 static Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.SubEventType.get -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
 static Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent value) -> bool
 static Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.TryReadBigEndian(System.ReadOnlySpan<byte> source, out Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent value, out int bytesRead) -> bool
@@ -2546,6 +2567,8 @@ static Darp.Ble.Hci.Payload.Result.HciSetExtendedScanParametersResult.operator =
 ~override Darp.Ble.Hci.Payload.Event.HciCommandStatusEvent.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Event.HciDisconnectionCompleteEvent.ToString() -> string
+~override Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.Equals(object obj) -> bool
+~override Darp.Ble.Hci.Payload.Event.HciHardwareErrorEvent.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.Equals(object obj) -> bool
 ~override Darp.Ble.Hci.Payload.Event.HciLeAdvertisingSetTerminatedEvent.ToString() -> string
 ~override Darp.Ble.Hci.Payload.Event.HciLeConnectionUpdateCompleteEvent.Equals(object obj) -> bool

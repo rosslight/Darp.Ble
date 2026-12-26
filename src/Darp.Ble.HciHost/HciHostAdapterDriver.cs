@@ -29,7 +29,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     {
         _device = device;
         _observer = new HciHostObserverDriver(device);
-        _central = new HciHostCentralDriver(device, _observer);
+        _central = new HciHostCentralDriver(device, _observer, loggerFactory.CreateLogger<HciHostCentralDriver>());
         _broadcaster = new HciHostBroadcasterDriver(
             device,
             maxAdvertisingDataLength,
@@ -91,6 +91,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     {
         _observer.Dispose();
         _broadcaster.Dispose();
+        _central.Dispose();
         _peripheral.Dispose();
         return _device.DisposeAsync();
     }

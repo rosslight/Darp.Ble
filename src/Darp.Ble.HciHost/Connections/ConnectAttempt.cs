@@ -1,85 +1,59 @@
 using Darp.Ble.Backends;
-using Darp.Ble.Connections;
 using Darp.Ble.Data;
-using Darp.Ble.Hci;
-using Darp.Ble.Hci.Host;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Utils.Messaging;
 
 namespace Darp.Ble.HciHost.Connections;
 
-/// <summary> Waits for the connection complete event of this adapter's attempt to connect to one peripheral as a central </summary>
-internal sealed partial class ConnectAttempt : IDisposable
+/// <summary> One attempt of this adapter to connect to a peripheral as a central. <see cref="HciHostCentralDriver"/> tells it how it ended </summary>
+internal sealed class ConnectAttempt(IConnectionSink sink, BleAddress peer)
 {
-    private readonly HciDevice _device;
-    private readonly IConnectionSink _sink;
-    private readonly BleAddress _peer;
-    private readonly IDisposable _subscription;
-    private readonly TaskCompletionSource<HciHostConnectionDriver> _result = new(
+    private readonly BleAddress _peer = peer;
+    private readonly TaskCompletionSource<HciHostConnectionDriver> _end = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
-    /// <summary> Listens from now on, so a fast connection complete event cannot be missed </summary>
-    public ConnectAttempt(HciDevice device, IConnectionSink sink, BleAddress peer)
+    /// <summary> Receives the events of the link </summary>
+    public IConnectionSink Sink { get; } = sink;
+
+    /// <summary> Whether the controller reported the end of the attempt, or is lost </summary>
+    public bool HasEnded => _end.Task.IsCompleted;
+
+    /// <summary> Whether the controller was asked to connect and did not refuse, so it reports the end of the attempt at some point </summary>
+    public bool MayRun { get; set; }
+
+    /// <summary> The link that came up; null once <see cref="TakeLinkAsync"/> returned it </summary>
+    public HciHostConnectionDriver? UntakenLink { get; private set; }
+
+    /// <summary> Whether a link the controller reports as up is the one this attempt waits for </summary>
+    public bool WaitsFor(HciLeEnhancedConnectionCompleteV1Event hciEvent) =>
+        !HasEnded && hciEvent.PeerAddress.ToUInt64() == _peer.Value.ToUInt64();
+
+    public void Succeed(HciHostConnectionDriver link)
     {
-        _device = device;
-        _sink = sink;
-        _peer = peer;
-        _subscription = device.Host.Subscribe(this);
-        device.Host.TransportFailed += OnTransportFailed;
+        UntakenLink = link;
+        _end.TrySetResult(link);
     }
 
-    public Task<HciHostConnectionDriver> Task => _result.Task;
-
-    private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args) =>
-        _result.TrySetException(
-            new BleConnectException(
-                BleConnectErrorKind.Unreachable,
-                "The HCI transport failed while connecting",
-                innerException: args.Exception
-            )
-        );
-
-    public void Dispose()
+    public void Fail(Exception exception)
     {
-        _device.Host.TransportFailed -= OnTransportFailed;
-        _subscription.Dispose();
+        _end.TrySetException(exception);
+        // Nobody waits for the end when the command to connect failed too; looking at the exception here observes it
+        _ = _end.Task.Exception;
     }
 
-    [MessageSink]
-    private void OnConnectionComplete(HciLeEnhancedConnectionCompleteV1Event hciEvent)
+    /// <summary> Waits for the link; the caller owns it from then on </summary>
+    /// <exception cref="Darp.Ble.Connections.BleConnectException"> The attempt ended without a link </exception>
+    /// <exception cref="TimeoutException"> The controller did not report the end of the attempt in time </exception>
+    public async Task<HciHostConnectionDriver> TakeLinkAsync(
+        TimeSpan timeout,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken
+    )
     {
-        if (_result.Task.IsCompleted)
-            return;
-        // Of a failed event only the status is valid; it is this attempt's, as the controller runs one at a time
-        if (hciEvent.Status is HciCommandStatus.UnknownConnectionIdentifier)
-        {
-            // The attempt was cancelled
-            _result.TrySetCanceled();
-            return;
-        }
-        if (hciEvent.Status is not HciCommandStatus.Success)
-        {
-            _result.TrySetException(
-                new BleConnectException(
-                    BleConnectErrorKind.Unreachable,
-                    $"The controller could not connect: {hciEvent.Status}",
-                    (int)hciEvent.Status
-                )
-            );
-            return;
-        }
-        // A link a central made to our peripheral role, or one to another peer, is not this attempt's
-        if (
-            hciEvent.Role is not HciLeConnectionRole.Central
-            || hciEvent.PeerAddress.ToUInt64() != _peer.Value.ToUInt64()
-        )
-            return;
-        if (!_device.TryGetConnection(hciEvent.ConnectionHandle, out AclConnection? connection))
-            return;
-#pragma warning disable CA2000 // The caller owns the driver; a cancelled caller disposes it
-        _result.TrySetResult(new HciHostConnectionDriver(_device, connection, _sink));
-#pragma warning restore CA2000
+        HciHostConnectionDriver link = await _end
+            .Task.WaitAsync(timeout, timeProvider, cancellationToken)
+            .ConfigureAwait(false);
+        UntakenLink = null;
+        return link;
     }
 }
