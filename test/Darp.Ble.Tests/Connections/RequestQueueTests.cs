@@ -572,6 +572,48 @@ public sealed class RequestQueueTests
         await Should.ThrowAsync<InvalidOperationException>(() => reading.WithWatchdog());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnablingAgain_ReachesTheDriver_OnlyWhenNotificationsMayBeOff(bool mayBeOff)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        Task first = characteristic.EnableNotificationsAsync(Token);
+        await AnswerNextAsync(driver);
+        await first;
+        int handedOver = driver.HandedOverCount;
+        driver.Characteristic.NotificationsMayBeOff = mayBeOff;
+
+        Task again = characteristic.EnableNotificationsAsync(Token);
+        if (mayBeOff)
+            await AnswerNextAsync(driver);
+        await again.WithWatchdog();
+
+        driver.HandedOverCount.ShouldBe(handedOver + (mayBeOff ? 1 : 0));
+    }
+
+    [Fact]
+    public async Task EnablingAgainThatFails_EndsTheStreams()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        Task first = characteristic.EnableNotificationsAsync(Token);
+        await AnswerNextAsync(driver);
+        await first;
+        Task<byte[]> reading = stream.FirstAsync(Token).AsTask();
+        driver.Characteristic.NotificationsMayBeOff = true;
+
+        Task again = characteristic.EnableNotificationsAsync(Token);
+        PendingRequest request = await driver.NextRequestAsync(Token);
+        request.Send();
+        request.Fail(new GattException(GattErrorKind.NotFound, "The characteristic is gone"));
+
+        await Should.ThrowAsync<GattException>(() => again);
+        await Should.ThrowAsync<InvalidOperationException>(() => reading.WithWatchdog());
+    }
+
     private static async Task AnswerNextAsync(TestConnectionDriver driver, object? result = null)
     {
         PendingRequest request = await driver.NextRequestAsync(Token);

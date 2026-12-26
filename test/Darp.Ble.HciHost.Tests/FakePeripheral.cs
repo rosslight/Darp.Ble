@@ -45,6 +45,13 @@ internal sealed class FakePeripheral(FakeController controller, ushort handle)
         return this;
     }
 
+    /// <summary> Removes every service, so the ones added next take over the handles from the first one on </summary>
+    public FakePeripheral RemoveServices()
+    {
+        _attributes.Clear();
+        return this;
+    }
+
     /// <summary> Changes the value of an attribute </summary>
     public void SetValue(ushort attributeHandle, byte[] value) => _attributes[attributeHandle - 1].Value = value;
 

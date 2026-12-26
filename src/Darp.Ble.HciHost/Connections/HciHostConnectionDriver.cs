@@ -22,13 +22,6 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 
     // Null for a link nobody waits for, which is only there to be taken down
     private readonly IConnectionSink? _sink;
-    private readonly Lock _lock = new();
-
-    // The attributes found last, by handle: a discovery that finds the same one again returns the same object, and one
-    // that took over the handle gets its own. Only discovery, one request at a time, touches descriptors; the read
-    // loop also looks up characteristics, so those need the lock
-    private readonly Dictionary<ushort, HciHostRemoteCharacteristic> _characteristics = [];
-    private readonly Dictionary<ushort, HciHostRemoteDescriptor> _descriptors = [];
     private readonly IDisposable _hostSubscription;
     private readonly IDisposable _assemblerSubscription;
     private const int MinimumMtu = 23;
@@ -60,6 +53,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 
     /// <summary> The ATT client of the link </summary>
     public AttClient Client { get; }
+
+    /// <summary> What the discoveries on this link found </summary>
+    public RemoteAttributes Attributes { get; } = new();
 
     public async Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request)
     {
@@ -93,27 +89,30 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
                 request
             )
             .ConfigureAwait(false);
-        return
-        [
-            .. declarations.Select(d => new HciHostRemoteService(
-                this,
-                BleUuid.Read(d.Value.Span),
-                d.Handle,
-                d.EndHandle
-            )),
-        ];
+        HciHostRemoteService[] services = Attributes.Update(
+            parent: null,
+            0x0001,
+            0xFFFF,
+            declarations,
+            (handle, uuid) => new HciHostRemoteService(this, handle, uuid)
+        );
+        foreach (HciHostRemoteCharacteristic characteristic in Attributes.Get<HciHostRemoteCharacteristic>())
+            characteristic.ForgetDescriptors();
+        return services;
     }
 
     /// <summary> Sends a write request; the core rejects values longer than one write carries </summary>
-    public Task WriteAsync(ushort handle, ReadOnlyMemory<byte> value, GattRequest request) =>
-        Client.QueryAsync<AttWriteReq, AttWriteRsp>(
-            new AttWriteReq { AttributeHandle = handle, AttributeValue = value },
-            request
-        );
+    public async Task WriteAsync(HciHostRemoteAttribute attribute, ReadOnlyMemory<byte> value, GattRequest request) =>
+        await Client
+            .QueryAsync<AttWriteReq, AttWriteRsp>(
+                new AttWriteReq { AttributeHandle = Attributes.HandleOf(attribute), AttributeValue = value },
+                request
+            )
+            .ConfigureAwait(false);
 
     /// <summary> Sends a write command, which the peer does not answer </summary>
     public ValueTask WriteCommandAsync(
-        ushort handle,
+        HciHostRemoteAttribute attribute,
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken,
         CancellationToken connectionClosed
@@ -121,7 +120,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         // Completes once the controller has a buffer for the command, which paces a loop of writes
         return _connection.SendGattPacketAsync(
-            new AttWriteCmd { Handle = handle, Value = value },
+            new AttWriteCmd { Handle = Attributes.HandleOf(attribute), Value = value },
             onHandOff: null,
             cancellationToken,
             connectionClosed
@@ -129,8 +128,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     }
 
     /// <summary> Reads a value; while answers may be full, the rest follows with Read Blob from where they ended </summary>
-    public async Task<byte[]> ReadAsync(ushort handle, GattRequest request)
+    public async Task<byte[]> ReadAsync(HciHostRemoteAttribute attribute, GattRequest request)
     {
+        ushort handle = Attributes.HandleOf(attribute);
         int exchangesAtStart = _peerMtuExchanges;
         int fullAnswer = _connection.AttMtu - 1;
         AttReadRsp first = await Client
@@ -197,45 +197,11 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         error is AttErrorCode.AttributeNotLongError or AttErrorCode.InvalidOffsetError
         || (isFirstBlob && error is AttErrorCode.RequestNotSupportedError);
 
-    /// <summary> The object of a characteristic a discovery found: the known one while it is still the same characteristic </summary>
-    public HciHostRemoteCharacteristic GetCharacteristic(
-        ushort valueHandle,
-        ushort endHandle,
-        BleUuid uuid,
-        GattProperty properties
-    )
-    {
-        lock (_lock)
-        {
-            if (_characteristics.TryGetValue(valueHandle, out HciHostRemoteCharacteristic? known) && known.Uuid == uuid)
-            {
-                known.Rediscovered(endHandle, properties);
-                return known;
-            }
-            var characteristic = new HciHostRemoteCharacteristic(this, valueHandle, endHandle, uuid, properties);
-            _characteristics[valueHandle] = characteristic;
-            return characteristic;
-        }
-    }
-
-    /// <summary> The object of a descriptor a discovery found: the known one while it is still the same descriptor </summary>
-    public HciHostRemoteDescriptor GetDescriptor(ushort handle, BleUuid uuid)
-    {
-        if (_descriptors.TryGetValue(handle, out HciHostRemoteDescriptor? known) && known.Uuid == uuid)
-            return known;
-        var descriptor = new HciHostRemoteDescriptor(this, handle, uuid);
-        _descriptors[handle] = descriptor;
-        return descriptor;
-    }
-
     [MessageSink]
     private void OnNotification(AttHandleValueNtf notification)
     {
-        HciHostRemoteCharacteristic? characteristic;
-        lock (_lock)
-            _characteristics.TryGetValue(notification.Handle, out characteristic);
         // Notifications of characteristics nobody discovered have no reader
-        if (characteristic is not null)
+        if (Attributes.TryFind(notification.Handle, out HciHostRemoteCharacteristic? characteristic))
             _sink?.OnNotification(characteristic, notification.Value.Span);
     }
 

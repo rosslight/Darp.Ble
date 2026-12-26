@@ -23,7 +23,7 @@ public sealed class RemoteDescriptor
     /// <summary> Reads the value </summary>
     /// <param name="cancellationToken"> Cancels the read; after it was sent, only the wait ends </param>
     /// <returns> The value </returns>
-    /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> A later discovery no longer found the descriptor (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     public Task<byte[]> ReadAsync(CancellationToken cancellationToken = default) =>
@@ -33,7 +33,7 @@ public sealed class RemoteDescriptor
     /// <param name="value"> The value; copied, so the caller may reuse the buffer at once </param>
     /// <param name="cancellationToken"> Cancels the write; after it was sent, only the wait ends </param>
     /// <returns> A task that completes once the peripheral accepted the value </returns>
-    /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> A later discovery no longer found the descriptor (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedPeripheral.MaxWritePayloadLength"/> </exception>

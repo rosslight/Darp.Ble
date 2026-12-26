@@ -14,6 +14,8 @@ internal sealed class TestRemoteCharacteristic(TestConnectionDriver connection) 
 
     public GattProperty Properties => GattProperty.Read | GattProperty.WriteWithoutResponse | GattProperty.Notify;
 
+    public bool NotificationsMayBeOff { get; set; }
+
     public async Task<byte[]> ReadAsync(GattRequest request) =>
         (byte[]?)await _connection.HandOver("read", request).Done.ConfigureAwait(false) ?? [];
 

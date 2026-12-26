@@ -25,7 +25,7 @@ public sealed class RemoteGattService
     /// <summary> Discovers the characteristics of the service </summary>
     /// <param name="cancellationToken"> Cancels discovery </param>
     /// <returns> The characteristics, in the peripheral's order </returns>
-    /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> A later discovery no longer found the service (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device, or the peripheral's answer was malformed; the connection stays open </exception>
     public async Task<IReadOnlyList<RemoteGattCharacteristic>> DiscoverCharacteristicsAsync(

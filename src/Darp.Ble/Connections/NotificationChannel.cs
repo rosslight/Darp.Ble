@@ -20,7 +20,7 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
     // The queues of the streams being read. A stream is only read while notifications are on or being enabled
     private readonly HashSet<ItemQueue<byte[]>> _reading = [];
 
-    // The peripheral's CCCD as the last write left it
+    // The peripheral's CCCD as the last write left it; off when enabling failed
     private bool _isOn;
 
     // Enables still running
@@ -98,7 +98,7 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
         }
     }
 
-    /// <summary> Writes the CCCD to turn notifications on, unless they are on when the request's turn comes </summary>
+    /// <summary> Writes the CCCD to turn notifications on, unless they are surely on when the request's turn comes </summary>
     public Task EnableAsync(ConnectedPeripheral connection, CancellationToken cancellationToken) =>
         SetAsync(connection, enabled: true, cancellationToken);
 
@@ -157,7 +157,7 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
             bool isOn;
             lock (_lock)
                 isOn = _isOn;
-            if (isOn != enabled)
+            if (isOn != enabled || (enabled && _driver.NotificationsMayBeOff))
                 await _driver.SetNotificationsAsync(enabled, request).ConfigureAwait(false);
             // The device's actual state, also when the caller gave up meanwhile
             lock (_lock)
@@ -166,6 +166,12 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
         catch (Exception e)
         {
             error = e;
+            // Notifications that were on before may be off by now, which is why the driver was asked again
+            if (enabled && e is not OperationCanceledException)
+            {
+                lock (_lock)
+                    _isOn = false;
+            }
             throw;
         }
         finally

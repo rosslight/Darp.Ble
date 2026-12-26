@@ -6,46 +6,47 @@ using Darp.Ble.HciHost.Connections;
 
 namespace Darp.Ble.HciHost.Gatt;
 
-/// <summary> A characteristic of the peer: its value handle and the handles of its descriptors up to its end </summary>
-internal sealed class HciHostRemoteCharacteristic(
-    HciHostConnectionDriver connection,
-    ushort valueHandle,
-    ushort endHandle,
-    BleUuid uuid,
-    GattProperty properties
-) : IRemoteCharacteristicDriver
+/// <summary> A characteristic of the peer: its value, and its descriptors behind it up to its end </summary>
+internal sealed class HciHostRemoteCharacteristic(HciHostConnectionDriver connection, ushort valueHandle, BleUuid uuid)
+    : HciHostRemoteAttribute(connection, valueHandle, uuid),
+        IRemoteCharacteristicDriver
 {
     private static readonly BleUuid CccdUuid = BleUuid.FromUInt16(0x2902);
 
-    private readonly HciHostConnectionDriver _connection = connection;
-
     // Only the connection's requests, one at a time, touch these
-    private ushort _endHandle = endHandle;
     private IReadOnlyList<HciHostRemoteDescriptor>? _descriptors;
 
-    public ushort ValueHandle { get; } = valueHandle;
+    // The CCCD as the last change of the notifications wrote it. Forgotten with the descriptors: the CCCD may have moved,
+    // and even at the same handle a service that was added again starts with notifications off
+    private HciHostRemoteDescriptor? _writtenCccd;
 
-    public BleUuid Uuid { get; } = uuid;
+    public GattProperty Properties { get; private set; }
 
-    public GattProperty Properties { get; private set; } = properties;
+    public bool NotificationsMayBeOff => _writtenCccd is null || !Connection.Attributes.IsFound(_writtenCccd);
 
-    public Task<byte[]> ReadAsync(GattRequest request) => _connection.ReadAsync(ValueHandle, request);
+    public Task<byte[]> ReadAsync(GattRequest request) => Connection.ReadAsync(this, request);
 
     public Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request) =>
-        _connection.WriteAsync(ValueHandle, value, request);
+        Connection.WriteAsync(this, value, request);
 
     public ValueTask WriteWithoutResponseAsync(
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken,
         CancellationToken connectionClosed
-    ) => _connection.WriteCommandAsync(ValueHandle, value, cancellationToken, connectionClosed);
+    ) => Connection.WriteCommandAsync(this, value, cancellationToken, connectionClosed);
 
-    /// <summary> A new discovery found the characteristic again; its properties and descriptors may have changed </summary>
-    public void Rediscovered(ushort endHandle, GattProperty properties)
+    /// <summary> A discovery found the characteristic, maybe again; its properties and descriptors may have changed </summary>
+    public void Discovered(GattProperty properties)
     {
         Properties = properties;
-        _endHandle = endHandle;
+        ForgetDescriptors();
+    }
+
+    /// <summary> The services were discovered again, so the descriptors may have changed too </summary>
+    public void ForgetDescriptors()
+    {
         _descriptors = null;
+        _writtenCccd = null;
     }
 
     public async Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request) =>
@@ -63,27 +64,32 @@ internal sealed class HciHostRemoteCharacteristic(
             ?? throw new InvalidOperationException(
                 $"The characteristic {Uuid} has no client characteristic configuration descriptor"
             );
-        await _connection
-            .WriteAsync(cccd.Handle, enabled ? new byte[] { 0x01, 0x00 } : new byte[] { 0x00, 0x00 }, request)
+        await Connection
+            .WriteAsync(cccd, enabled ? new byte[] { 0x01, 0x00 } : new byte[] { 0x00, 0x00 }, request)
             .ConfigureAwait(false);
+        _writtenCccd = cccd;
     }
 
     /// <summary> Asks for the attributes behind the value page by page </summary>
     private async Task<IReadOnlyList<HciHostRemoteDescriptor>> FindDescriptorsAsync(GattRequest request)
     {
+        var start = (ushort)(Connection.Attributes.HandleOf(this) + 1);
+        ushort end = Connection.Attributes.EndOf(this);
         // A value at the last handle has nothing behind it
-        if (ValueHandle >= _endHandle)
+        if (Handle >= end)
             return [];
-        IReadOnlyList<DiscoveredAttribute> attributes = await _connection
+        IReadOnlyList<DiscoveredAttribute> attributes = await Connection
             .Client.DiscoverAsync<AttFindInformationReq, AttFindInformationRsp>(
-                (ushort)(ValueHandle + 1),
-                _endHandle,
-                start => new AttFindInformationReq { StartingHandle = start, EndingHandle = _endHandle },
+                start,
+                end,
+                next => new AttFindInformationReq { StartingHandle = next, EndingHandle = end },
                 page => page.InformationData.ToArray().Select(a => new DiscoveredAttribute(a.Handle, a.Handle, a.Uuid)),
                 request
             )
             .ConfigureAwait(false);
-        _descriptors = [.. attributes.Select(a => _connection.GetDescriptor(a.Handle, BleUuid.Read(a.Value.Span)))];
+        _descriptors = Connection.Attributes.Update(this, start, end, attributes, (handle, uuid) =>
+            new HciHostRemoteDescriptor(Connection, handle, uuid)
+        );
         return _descriptors;
     }
 }

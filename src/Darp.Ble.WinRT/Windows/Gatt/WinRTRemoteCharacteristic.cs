@@ -27,6 +27,9 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 
     public GattProperty Properties { get; }
 
+    /// <summary> Windows does not tell, so enabling notifications again does nothing here </summary>
+    public bool NotificationsMayBeOff => false;
+
     public async Task<byte[]> ReadAsync(GattRequest request)
     {
         GattReadResult result = await NativeCall
