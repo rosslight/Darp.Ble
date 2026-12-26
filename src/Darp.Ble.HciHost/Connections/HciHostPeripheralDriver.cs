@@ -16,28 +16,29 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
 {
     private readonly HciDevice _device;
     private readonly AttributeDatabase _database;
+
+    // Called on the read loop with each link and its connection handle, once the core learned of it
+    private readonly Action<ushort, ICentralConnectionDriver> _onLinkAnnounced;
     private readonly Lock _lock = new();
     private readonly Dictionary<ushort, HciHostCentralLink> _links = [];
     private readonly IDisposable _subscription;
     private IGattServerSink? _sink;
     private bool _transportFailed;
 
-    public HciHostPeripheralDriver(HciDevice device, bool includeGattService)
+    public HciHostPeripheralDriver(
+        HciDevice device,
+        bool includeGattService,
+        Action<ushort, ICentralConnectionDriver> onLinkAnnounced
+    )
     {
         _device = device;
+        _onLinkAnnounced = onLinkAnnounced;
         _database = new AttributeDatabase(includeGattService);
         _subscription = device.Host.Subscribe(this);
         device.Host.TransportFailed += OnTransportFailed;
     }
 
     public void Attach(IGattServerSink sink) => _sink = sink;
-
-    /// <summary> The link of a central by its connection handle, e.g. for the advertising set it connected through </summary>
-    public HciHostCentralLink? Find(ushort connectionHandle)
-    {
-        lock (_lock)
-            return _links.GetValueOrDefault(connectionHandle);
-    }
 
     public Task AddServiceAsync(GattServiceDefinition service, CancellationToken cancellationToken)
     {
@@ -104,6 +105,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             _links[hciEvent.ConnectionHandle] = link;
         }
         sink.OnCentralConnected(link);
+        _onLinkAnnounced(hciEvent.ConnectionHandle, link);
         // The link may have gone down while the core learned of it; that end is reported now, after its start
         DisconnectInfo? ended;
         lock (_lock)

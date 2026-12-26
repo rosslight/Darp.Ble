@@ -48,14 +48,14 @@ internal sealed class FakeCentral
                 supervisionTimeout: 0x01F4
             )
         );
+        // The controller stops a connectable set once a central connected through it
         if (advertisingHandle is { } set)
-        {
-            // The controller stops a connectable set once a central connected through it
-            await _controller.PushAsync(
-                HciMessage.LeEventToHost([0x12, 0x00, set, (byte)Handle, (byte)(Handle >> 8), 0x00])
-            );
-        }
+            await EndSetAsync(set);
     }
+
+    /// <summary> The controller reports the end of the advertising set this central connected through </summary>
+    public Task EndSetAsync(byte advertisingHandle) =>
+        _controller.PushAsync(HciAdapter.SetTerminated(advertisingHandle, Handle));
 
     /// <summary> Sends a request and returns the host's answer; notifications on the way are collected </summary>
     public async Task<byte[]> RequestAsync(params byte[] pdu)

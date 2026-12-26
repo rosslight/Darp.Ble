@@ -40,6 +40,40 @@ public sealed class AutoRestartTests
     }
 
     [Fact]
+    public async Task ChangingTheParameters_WhileACentralIsConnected_KeepsTheRestart()
+    {
+        (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: true);
+        await using BleAdapter owned = adapter;
+        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+
+        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
+            BleConnectErrorKind.Unreachable
+        );
+        await connection.DisposeAsync();
+        IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
+        advertisement.Address.ShouldBe(set.RandomAddress);
+    }
+
+    [Fact]
+    public async Task StoppingTheSet_WhileACentralIsConnected_CancelsTheRestart()
+    {
+        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
+        await using BleAdapter owned = adapter;
+        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+
+        await set.StopAsync(Token);
+
+        await connection.DisposeAsync();
+        await central.Disconnected.WithWatchdog();
+        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
+            BleConnectErrorKind.Unreachable
+        );
+    }
+
+    [Fact]
     public async Task WithoutAutoRestart_TheSetStaysStopped_UntilItIsStartedAgain()
     {
         (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: false);

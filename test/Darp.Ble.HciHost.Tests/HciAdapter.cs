@@ -38,6 +38,21 @@ internal static class HciAdapter
         return adapter;
     }
 
+    /// <summary> The controller reports the end of an advertising set, by default because a central connected through it </summary>
+    public static HciMessage SetTerminated(
+        byte advertisingHandle,
+        ushort connectionHandle,
+        HciCommandStatus status = HciCommandStatus.Success
+    ) =>
+        HciMessage.LeEventToHost([
+            0x12,
+            (byte)status,
+            advertisingHandle,
+            (byte)connectionHandle,
+            (byte)(connectionHandle >> 8),
+            0x00,
+        ]);
+
     /// <summary> The controller reports the link as up </summary>
     public static HciMessage ConnectionComplete(
         ushort handle,

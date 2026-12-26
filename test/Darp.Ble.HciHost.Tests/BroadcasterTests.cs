@@ -1,5 +1,6 @@
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 using Shouldly;
 
@@ -9,6 +10,9 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class BroadcasterTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
+    private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
 
     private static readonly AdvertisingData Data = AdvertisingData.From(Convert.FromHexString("07FF4C0012020000"));
 
@@ -164,6 +168,199 @@ public sealed class BroadcasterTests
 
         controller.Commands.ShouldBe([HciOpCode.HCI_LE_Remove_Advertising_Set]);
     }
+
+    /// <summary> The controller reports the link and the end of its set in any order, also after the link is down again </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetThatAConnectionStopped_CanStartAgain_InAnyOrderOfTheEvents(bool setEndsBeforeTheLink)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter);
+        var central = new FakeCentral(controller, 0x0001);
+        if (setEndsBeforeTheLink)
+            await central.EndSetAsync(advertisingHandle: 0);
+        await central.ConnectAsync();
+        await central.DisconnectAsync();
+        if (!setEndsBeforeTheLink)
+            await central.EndSetAsync(advertisingHandle: 0);
+        controller.StartRecording();
+
+        await set.StartAsync(Token);
+
+        EnabledSets(controller).ShouldBe([true]);
+    }
+
+    [Fact]
+    public async Task AnAutoRestartingSetThatEndsBeforeItsLinkIsReported_WaitsUntilTheCentralLeft()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart: true);
+        var central = new FakeCentral(controller, 0x0001);
+        controller.StartRecording();
+
+        await central.EndSetAsync(advertisingHandle: 0);
+        await central.ConnectAsync();
+        // Long enough for a restart that does not wait
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldBeEmpty();
+        await central.DisconnectAsync();
+
+        await controller
+            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)
+            .WaitAsync(Watchdog, Token);
+    }
+
+    [Fact]
+    public async Task ALinkReportedAfterTheAppStartedTheSetAgain_DoesNotStopTheNewRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter);
+        var central = new FakeCentral(controller, 0x0001);
+        await central.EndSetAsync(advertisingHandle: 0);
+        await set.StopAsync(Token);
+        await set.StartAsync(Token);
+        await central.ConnectAsync();
+        controller.StartRecording();
+
+        await set.StopAsync(Token);
+
+        EnabledSets(controller).ShouldBe([false]);
+    }
+
+    [Fact]
+    public async Task AnEndReportedAfterTheAppStartedTheSetAgain_DoesNotStopTheNewRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter);
+        var central = new FakeCentral(controller, 0x0001);
+        await central.ConnectAsync();
+        await central.DisconnectAsync();
+        await set.StopAsync(Token);
+        await set.StartAsync(Token);
+        await central.EndSetAsync(advertisingHandle: 0);
+        controller.StartRecording();
+
+        await set.StopAsync(Token);
+
+        EnabledSets(controller).ShouldBe([false]);
+    }
+
+    /// <summary> The link of a set that is gone must not be taken for the link of the next set's central </summary>
+    [Fact]
+    public async Task ALinkWhoseSetWasDisposed_DoesNotRestartTheNextSetTooEarly()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        AdvertisingSet disposed = await StartConnectableAsync(adapter);
+        await disposed.DisposeAsync();
+        var first = new FakeCentral(controller, 0x0001);
+        await first.EndSetAsync(advertisingHandle: 0);
+        await first.ConnectAsync();
+        await first.DisconnectAsync();
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart: true);
+        var second = new FakeCentral(controller, 0x0001);
+        controller.StartRecording();
+
+        await second.EndSetAsync(advertisingHandle: 0);
+        await second.ConnectAsync();
+
+        // Long enough for a restart that does not wait
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ACentralThatConnectsWhileTheParametersChange_IsWaitedForBeforeTheRestart()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart: true);
+        var central = new FakeCentral(controller, 0x0001);
+        HciMessage enableComplete = HciMessage.CommandCompleteEventToHost("01392000");
+        // The central is faster than the stop
+        controller.Hold(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
+        controller.StartRecording();
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
+        await central.ConnectAsync(advertisingHandle: 0);
+        controller.Answer(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, _ => [enableComplete]);
+        await controller.PushAsync(enableComplete);
+        await changing.WaitAsync(Watchdog, Token);
+
+        EnabledSets(controller).ShouldBe([false]);
+        await central.DisconnectAsync();
+        await controller
+            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2)
+            .WaitAsync(Watchdog, Token);
+        EnabledSets(controller).ShouldBe([false, true]);
+    }
+
+    [Fact]
+    public async Task ASetTheControllerEndedWithAnError_CanStartAgain()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter);
+        await controller.PushAsync(
+            HciAdapter.SetTerminated(advertisingHandle: 0, connectionHandle: 0, HciCommandStatus.AdvertisingTimeout)
+        );
+        controller.StartRecording();
+
+        await set.StartAsync(Token);
+
+        EnabledSets(controller).ShouldBe([true]);
+    }
+
+    /// <summary> The transport fails before the adapter closes, or while closing waits for the answer to a command </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)]
+    [InlineData(HciOpCode.HCI_LE_Remove_Advertising_Set)]
+    public async Task ClosingAnAdapterThatLostItsController_WhileItAdvertised_DoesNotThrow(HciOpCode? waitingFor)
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await StartConnectableAsync(adapter);
+        var failure = new IOException("The serial port is gone");
+        Task closing;
+        if (waitingFor is { } opCode)
+        {
+            controller.Hold(opCode);
+            controller.StartRecording();
+            closing = adapter.DisposeAsync().AsTask();
+            await controller.WaitForCommandAsync(opCode);
+            controller.Fail(failure);
+        }
+        else
+        {
+            controller.Fail(failure);
+            closing = adapter.DisposeAsync().AsTask();
+        }
+
+        await Should.NotThrowAsync(() => closing.WaitAsync(Watchdog, Token));
+    }
+
+    private static Task<AdvertisingSet> StartConnectableAsync(BleAdapter adapter, bool autoRestart = false) =>
+        adapter.Broadcaster.StartAdvertisingAsync(
+            Data,
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            autoRestart: autoRestart,
+            cancellationToken: Token
+        );
+
+    /// <summary> What the host asked for with each Set Extended Advertising Enable, in order </summary>
+    private static IEnumerable<bool> EnabledSets(FakeController controller) =>
+        controller
+            .Messages.Where(message =>
+                message.Direction is HciDirection.HostToController && message.PduBytes[0] == 0x39
+            )
+            .Select(message => message.PduBytes[3] == 0x01);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {

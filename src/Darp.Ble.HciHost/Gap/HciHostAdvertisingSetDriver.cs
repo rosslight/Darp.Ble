@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 
@@ -13,6 +14,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     byte handle,
     int maxDataLength,
     IAdvertisingSetSink sink,
+    Func<int> nextRun,
     Action releaseHandle
 ) : IAdvertisingSetDriver
 {
@@ -21,15 +23,22 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> The controller's handle of the set </summary>
     public byte Handle { get; } = handle;
 
-    /// <summary> Learns when a central connected through the set, which stopped it </summary>
+    /// <summary> Learns when the controller stopped the set </summary>
     public IAdvertisingSetSink Sink { get; } = sink;
+
+    /// <summary> The number of the current run, so the end of an earlier one is not taken for its end </summary>
+    public int Run { get; private set; }
 
 #pragma warning disable CA2213 // The adapter owns the device
     private readonly HciDevice _device = device;
 #pragma warning restore CA2213
     private readonly byte _handle = handle;
+    private readonly Func<int> _nextRun = nextRun;
     private readonly Action _releaseHandle = releaseHandle;
     private bool _created;
+
+    // Set before the commands that wait for the controller fail
+    private bool _transportFailed;
 
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
 
@@ -45,19 +54,40 @@ internal sealed class HciHostAdvertisingSetDriver(
         await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task StartAsync(CancellationToken cancellationToken) =>
-        _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        Run = _nextRun();
+        return _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
             Enable(enabled: true),
             "start advertising",
             cancellationToken
         );
+    }
 
-    public Task StopAsync(CancellationToken cancellationToken) =>
-        _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
-            Enable(enabled: false),
-            "stop advertising",
-            cancellationToken
-        );
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _device
+                .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+                    Enable(enabled: false),
+                    "stop advertising",
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (HciException) when (_transportFailed)
+        {
+            // Without a transport the controller does not advertise either
+        }
+    }
+
+    /// <summary> The controller is lost, and the set with it </summary>
+    public void OnTransportFailed(Exception exception)
+    {
+        _transportFailed = true;
+        Sink.OnFailed(new BleException("The HCI transport failed while advertising", exception));
+    }
 
     /// <summary> The data must fit the controller and one command </summary>
     public static void CheckLength(AdvertisingData data, int maxLength, string name)
@@ -175,6 +205,10 @@ internal sealed class HciHostAdvertisingSetDriver(
                     )
                     .ConfigureAwait(false);
             }
+        }
+        catch (HciException) when (_transportFailed)
+        {
+            // The set went with the controller
         }
         finally
         {
