@@ -41,7 +41,9 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         ReadOnlySpan<byte> fragment = packet.DataBytes.Span;
         switch (packet.PacketBoundaryFlag)
         {
-            case PacketBoundaryFlag.FirstAutoFlushable:
+            // Controllers are to start every frame with FirstAutoFlushable, but some use the flag of the host's own
+            // packets. It only ever marks a start, so the frame cannot be mistaken for a continuation
+            case PacketBoundaryFlag.FirstAutoFlushable or PacketBoundaryFlag.FirstNonAutoFlushable:
                 if (_frame.Count > 0)
                 {
                     LogDropped("its rest never arrived", packet);

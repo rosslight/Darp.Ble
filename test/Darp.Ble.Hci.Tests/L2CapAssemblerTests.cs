@@ -24,6 +24,25 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:010203"]);
     }
 
+    /// <summary> Some controllers start frames with the flag that is meant for the host's own packets </summary>
+    [Fact]
+    public void AStartFragmentWithTheFlagOfTheHost_StartsAFrameToo()
+    {
+        Start("0300400001");
+        Start("0200400002", PacketBoundaryFlag.FirstNonAutoFlushable);
+        Continue("03");
+
+        _received.Pdus.ShouldBe(["0040:0203"]);
+    }
+
+    [Fact]
+    public void AFragmentWithTheReservedFlag_IsDropped()
+    {
+        Start("0100400001", (PacketBoundaryFlag)0b11);
+
+        _received.Pdus.ShouldBeEmpty();
+    }
+
     [Fact]
     public void AStartFragmentLongerThanItsFrame_IsDropped_WithWhatContinuesIt()
     {
@@ -78,8 +97,8 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:01", "0040:02"]);
     }
 
-    private void Start(string hexBytes) =>
-        _assembler.OnAclPacket(Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(hexBytes)));
+    private void Start(string hexBytes, PacketBoundaryFlag flag = PacketBoundaryFlag.FirstAutoFlushable) =>
+        _assembler.OnAclPacket(Packet(flag, Convert.FromHexString(hexBytes)));
 
     private void Continue(string hexBytes) =>
         _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(hexBytes)));
