@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Darp.Ble.Tests.Lifecycle;
+namespace Darp.Ble.Testing;
 
 /// <summary>
 /// Records every log entry; optionally fails every write to test what happens when logging throws, or runs a callback

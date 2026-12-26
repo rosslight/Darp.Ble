@@ -1,5 +1,6 @@
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shouldly;
@@ -189,6 +190,32 @@ public sealed class BleManagerTests
                 "AdapterCleanupFailed",
             ]);
         warnings.ShouldAllBe(entry => entry.Exception != null);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenTheAppsLoggerThrows_StillReleasesTheDriver()
+    {
+        var closing = false;
+        var observer = new Scanning.TestObserverDriver();
+        var driver = new TestAdapterDriver { Observer = observer };
+        var loggerFactory = new RecordingLoggerFactory(onLog: _ =>
+        {
+            if (closing)
+                throw new InvalidOperationException("Logging failed");
+        });
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), loggerFactory);
+        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
+        BleAdapter adapter = await adapters[0].OpenAsync(Token);
+        await Scanning.ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            observer,
+            Scanning.TestAdvertisements.Get(0)
+        );
+
+        closing = true;
+        await Should.ThrowAsync<InvalidOperationException>(() => adapter.DisposeAsync().AsTask());
+
+        driver.DisposeCount.ShouldBe(1);
     }
 
     [Fact]

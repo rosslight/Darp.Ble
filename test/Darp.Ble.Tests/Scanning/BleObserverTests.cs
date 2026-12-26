@@ -1,4 +1,5 @@
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
 using Shouldly;

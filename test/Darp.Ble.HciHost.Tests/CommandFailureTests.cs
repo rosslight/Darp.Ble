@@ -4,6 +4,8 @@ using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -131,19 +133,30 @@ public sealed class CommandFailureTests
     [MemberData(nameof(EndingCases))]
     public async Task ACommandThatFails_DoesNotFailEndingWhatItBelongsTo(string operation, Failure failure)
     {
-        Exception? exception = await FailAsync(operation, failure);
+        var loggerFactory = new RecordingLoggerFactory();
+
+        Exception? exception = await FailAsync(operation, failure, loggerFactory);
 
         exception.ShouldBeNull();
+        string warning = operation is RemoveSet ? "AdvertisingCleanupFailed" : "ScanStopFailed";
+        // A scan and an advertising set end with the transport, so nothing is left behind then
+        loggerFactory
+            .Entries.Count(entry => string.Equals(entry.EventId.Name, warning, StringComparison.Ordinal))
+            .ShouldBe(failure is Failure.TransportLost ? 0 : 1);
     }
 
     /// <summary> Runs the operation while its command fails </summary>
     /// <returns> What the operation threw; null when it succeeded </returns>
-    private static async Task<Exception?> FailAsync(string operation, Failure failure)
+    private static async Task<Exception?> FailAsync(
+        string operation,
+        Failure failure,
+        ILoggerFactory? loggerFactory = null
+    )
     {
         (HciOpCode opCode, Func<BleAdapter, FakeController, Task<Func<Task>>> prepare) = Operations[operation];
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: loggerFactory);
         Func<Task> run = await prepare(adapter, controller);
         Break(controller, opCode, failure);
         controller.StartRecording();

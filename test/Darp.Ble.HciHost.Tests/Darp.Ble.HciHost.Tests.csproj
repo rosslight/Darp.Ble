@@ -20,7 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\Watchdog.cs" Link="Watchdog.cs" />
-    <Compile Include="..\Darp.Ble.Tests\Lifecycle\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
+    <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Darp.Ble.HciHost\Darp.Ble.HciHost.csproj" />
