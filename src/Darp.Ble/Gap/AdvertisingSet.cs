@@ -218,34 +218,29 @@ public sealed class AdvertisingSet : IAsyncDisposable
         await _operations.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         lock (_lock)
             _isDisposed = true;
+        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
+        var steps = new DisposalSteps();
         // Closed first: a central connecting now admits no restart that disposal would wait for
-        CloseAdmission();
+        steps.Run(CloseAdmission);
+        await steps.RunAsync(() => RunCleanupAsync(() => StopCoreAsync(CancellationToken.None))).ConfigureAwait(false);
+        _operations.Release();
+        await steps.RunAsync(_restarts.CloseAndWaitAsync).ConfigureAwait(false);
+        await steps.RunAsync(() => RunCleanupAsync(() => _driver.DisposeAsync().AsTask())).ConfigureAwait(false);
+        // Only now, so adapter disposal waits for this set's driver
+        _broadcaster.Remove(this);
+        steps.ThrowIfAnyFailed();
+    }
+
+    /// <summary> Runs a step of the backend; the set is over either way, so its failure is only logged </summary>
+    private async Task RunCleanupAsync(Func<Task> step)
+    {
         try
         {
-            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            // The set is over either way, and removing it may still work
-            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
-        }
-        finally
-        {
-            _operations.Release();
-        }
-        await _restarts.CloseAndWaitAsync().ConfigureAwait(false);
-        try
-        {
-            await _driver.DisposeAsync().ConfigureAwait(false);
+            await step().ConfigureAwait(false);
         }
         catch (Exception e)
         {
             _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
-        }
-        finally
-        {
-            // Only now, so adapter disposal waits for this set's driver
-            _broadcaster.Remove(this);
         }
     }
 
@@ -272,9 +267,16 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 _pendingRestart = restart;
             }
         }
-        _logger.LogAdvertisingStopped(RandomAddress);
-        if (restart is not null)
-            _ = RestartAfterDisconnectAsync(central, restart);
+        try
+        {
+            _logger.LogAdvertisingStopped(RandomAddress);
+        }
+        finally
+        {
+            // Disposal waits for the restart admitted above, so it always runs
+            if (restart is not null)
+                _ = RestartAfterDisconnectAsync(central, restart);
+        }
     }
 
     /// <summary> The backend stopped the set because of an error. Called on the driver's thread </summary>
