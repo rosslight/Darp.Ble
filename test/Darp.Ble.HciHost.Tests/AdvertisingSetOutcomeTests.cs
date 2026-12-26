@@ -28,6 +28,9 @@ public sealed class AdvertisingSetOutcomeTests
         ["Dispose"] = set => set.DisposeAsync().AsTask(),
     };
 
+    // How long a command waits at most for the lost answer to an earlier one that timed out: half the command timeout
+    private static readonly TimeSpan LostAnswerWait = TimeSpan.FromSeconds(2.5);
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary> What an app may do with a set after its start or stop failed </summary>
@@ -74,7 +77,8 @@ public sealed class AdvertisingSetOutcomeTests
         sets.LoseNextAnswer(FakeAdvertisingSets.Remove);
         await TimeOutAsync(unanswered.DisposeAsync().AsTask(), time);
 
-        await using AdvertisingSet next = await StartAsync(adapter);
+        time.Advance(LostAnswerWait);
+        await using AdvertisingSet next = await StartAsync(adapter).WithWatchdog();
 
         sets.OnAir.ShouldBe([0]);
     }
@@ -147,6 +151,7 @@ public sealed class AdvertisingSetOutcomeTests
         exception.IsTransient.ShouldBeTrue();
         sets.OnAir.ShouldBe([0]);
 
+        time.Advance(LostAnswerWait);
         await OperationsByName[operation](set).WithWatchdog();
 
         sets.OnAir.ShouldBeEmpty();
@@ -182,6 +187,7 @@ public sealed class AdvertisingSetOutcomeTests
         await Should.ThrowAsync<BleException>(TimeOutAsync(set.StopAsync(Token), time));
         sets.OnAir.ShouldBeEmpty();
 
+        time.Advance(LostAnswerWait);
         await set.StartAsync(Token).WithWatchdog();
 
         sets.OnAir.ShouldBe([0]);
