@@ -22,8 +22,8 @@ internal sealed class FakePeripheral(FakeController controller, ushort handle)
 
     public ushort Handle { get; } = handle;
 
-    /// <summary> The MTU this peripheral agrees on </summary>
-    public ushort Mtu { get; init; } = 65;
+    /// <summary> The MTU this peripheral agrees on, which its answers fill at most </summary>
+    public ushort Mtu { get; set; } = 65;
 
     /// <summary> Whether answers wait for <see cref="ReleaseAsync"/> </summary>
     public bool HoldAnswers { get; set; }
@@ -158,19 +158,16 @@ internal sealed class FakePeripheral(FakeController controller, ushort handle)
             Received.Add(pdu);
             received = _received;
             _received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-        received.TrySetResult();
-        if (answer is null)
-            return;
-        lock (_lock)
-        {
-            if (HoldAnswers)
+            // Held before a test learns of the request, so it can release the answer right away
+            if (answer is not null && HoldAnswers)
             {
                 _held.Enqueue(answer);
-                return;
+                answer = null;
             }
         }
-        await _controller.PushAsync(answer);
+        received.TrySetResult();
+        if (answer is not null)
+            await _controller.PushAsync(answer);
     }
 
     private HciMessage? Answer(byte[] pdu)

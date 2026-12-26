@@ -3,9 +3,11 @@ using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Shouldly;
 
@@ -299,6 +301,63 @@ public sealed class FlowControlTests
         await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask());
         // The controller freed the buffers of the link that went down
         second.WriteWithoutResponseAsync(new byte[] { 5 }, Token).IsCompletedSuccessfully.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ARequestWaitingForABuffer_LeavesNoUnobservedException_WhenItsLinkGoesDown()
+    {
+        (await FindUnobservedAsync(RunAsync)).ShouldBeEmpty();
+
+        static async Task RunAsync(HciCommandStatus reason)
+        {
+            await using var controller = new FakeController();
+            (BleAdapter adapter, RemoteGattCharacteristic characteristic, FakePeripheral peripheral) =
+                await ConnectAsync(controller);
+            await using BleAdapter owned = adapter;
+            controller.CompletePacketsAutomatically = false;
+            for (byte i = 0; i < 3; i++)
+                await characteristic.WriteWithoutResponseAsync(new[] { i }, Token);
+            Task<byte[]> read = characteristic.ReadAsync(Token);
+            // Long enough for the request to wait for a buffer
+            await Task.Delay(50, Token);
+
+            await peripheral.DisconnectAsync(reason);
+
+            await Should.ThrowAsync<BleDisconnectedException>(read);
+        }
+    }
+
+    [Fact]
+    public async Task ARequestCancelledAfterItWasSent_LeavesNoUnobservedException_WhenItsLinkGoesDown()
+    {
+        (await FindUnobservedAsync(RunAsync)).ShouldBeEmpty();
+
+        static async Task RunAsync(HciCommandStatus reason)
+        {
+            await using var controller = new FakeController();
+            (BleAdapter adapter, RemoteGattCharacteristic characteristic, FakePeripheral peripheral) =
+                await ConnectAsync(controller);
+            await using BleAdapter owned = adapter;
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            peripheral.HoldAnswers = true;
+            Task<byte[]> read = characteristic.ReadAsync(cancel.Token);
+            await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
+            await cancel.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(read);
+
+            await peripheral.DisconnectAsync(reason);
+        }
+    }
+
+    /// <summary> Finds what an action that ends its link with the given reason leaves behind </summary>
+    private static Task<IReadOnlyList<Exception>> FindUnobservedAsync(Func<HciCommandStatus, Task> action)
+    {
+        // No other test uses this reason
+        const HciCommandStatus reason = HciCommandStatus.RemoteDeviceTerminatedConnectionDueToLowResources;
+        return UnobservedExceptions.FindAsync(
+            () => action(reason),
+            e => e.ToString().Contains(reason.ToString(), StringComparison.Ordinal)
+        );
     }
 
     [Fact]

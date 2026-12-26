@@ -148,6 +148,13 @@ internal sealed class RequestQueue
         {
             if (request.Cancel())
                 _logger.LogRequestAbandoned(_peer);
+            // Nobody waits for the result anymore; a failure is in the request's span and metric
+            _ = finished.ContinueWith(
+                task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
             throw;
         }
         catch (Exception e) when (IsClosed)
@@ -239,7 +246,11 @@ internal sealed class RequestQueue
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _closed.Cancel();
         foreach (Turn turn in dropped)
+        {
             turn.Granted.TrySetException(new BleDisconnectedException(info));
+            // A caller that cancels right now no longer waits; reading the exception marks it as observed
+            _ = turn.Granted.Task.Exception;
+        }
     }
 
     /// <summary> Waits until every operation ended, then releases the timer. Call after <see cref="Close"/> and once the driver ended its tasks </summary>
