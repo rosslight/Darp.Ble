@@ -144,7 +144,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            _leAclPacketQueue = new AclPacketQueue(_transportLayer, aclPacketLength, aclPacketCount);
+            _leAclPacketQueue = new AclPacketQueue(_transportLayer, aclPacketLength, aclPacketCount, OnTransportFailed);
         }
         catch (Exception e)
         {
@@ -201,6 +201,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <typeparam name="TCommand"> The type of the command </typeparam>
     /// <typeparam name="TEvent"> The type of the event packet </typeparam>
     /// <returns> The parameters of the response packet </returns>
+    /// <exception cref="HciCommandFailedException"> The controller refused the command, whichever event told it </exception>
+    /// <exception cref="TimeoutException"> The controller did not answer in time </exception>
+    /// <exception cref="HciException"> The transport failed or refused the command, or the answer could not be read </exception>
     public async Task<TEvent> QueryCommandAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TEvent
@@ -226,6 +229,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <typeparam name="TResponse"> The type of the parameters of the response packet </typeparam>
     /// <returns> The parameters of the response packet, of a command the controller accepted </returns>
     /// <exception cref="HciCommandFailedException"> The controller refused the command, whichever event told it </exception>
+    /// <exception cref="TimeoutException"> The controller did not answer in time </exception>
+    /// <exception cref="HciException"> The transport failed or refused the command, or the answer could not be read </exception>
     public async Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -345,7 +350,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             _transportLayer.Enqueue(packet);
         }
-        catch
+        catch (Exception e)
         {
             // The command never reached the controller, so the room is still there, unless the controller reported since
             lock (_roomLock)
@@ -353,7 +358,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 if (_roomReports == roomReport)
                     _room.TrySetResult();
             }
-            throw;
+            throw new HciException($"The HCI transport did not take {T.OpCode}", e);
         }
     }
 
@@ -409,25 +414,46 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Why the transport failed, once it did </summary>
     internal Exception? TransportFailure => Volatile.Read(ref _transportFailure);
 
+    /// <summary> The transport reported that it failed, or it refused an ACL packet, after which no link works any more </summary>
     private void OnTransportFailed(Exception exception)
     {
-        Volatile.Write(ref _transportFailure, exception);
-        // The owners of the links learn about it before anything waiting on the transport fails
-        TransportFailed?.Invoke(this, new HciTransportFailedEventArgs(exception));
-        _leAclPacketQueue?.Close(exception);
-        _transportGone.Cancel();
+        // Only the first failure counts: the transport may report the one that refused a packet too
+        if (Interlocked.CompareExchange(ref _transportFailure, exception, comparand: null) is not null)
+            return;
+        try
+        {
+            // The owners of the links learn about it before anything waiting on the transport fails. A transport that
+            // takes no more packets because the device was disposed did not fail
+            if (!Device.IsDisposed)
+                TransportFailed?.Invoke(this, new HciTransportFailedEventArgs(exception));
+        }
+        finally
+        {
+            _leAclPacketQueue?.Close(exception);
+            _transportGone.Cancel();
+        }
     }
+
+    /// <summary> Whether the event answers the reset, also when the controller refuses it with a Command Status </summary>
+    private static bool IsAnswerToReset(HciPacketEvent packet) =>
+        packet.EventCode switch
+        {
+            HciEventCode.HCI_Command_Complete => HciCommandCompleteEvent.TryReadLittleEndian(
+                packet.DataBytes.Span,
+                out var complete
+            )
+                && complete.CommandOpCode is HciOpCode.HCI_Reset,
+            HciEventCode.HCI_Command_Status => HciCommandStatusEvent.TryReadLittleEndian(
+                packet.DataBytes.Span,
+                out var status
+            )
+                && status.CommandOpCode is HciOpCode.HCI_Reset,
+            _ => false,
+        };
 
     private void OnReceivedHciEventPacket(HciPacketEvent packet)
     {
-        if (
-            !_isResetDoneAtLeastOnce
-            && (
-                packet.EventCode is not HciEventCode.HCI_Command_Complete
-                || HciCommandCompleteEvent.TryReadLittleEndian(packet.DataBytes.Span, out var completeEvent)
-                    && completeEvent.CommandOpCode is not HciOpCode.HCI_Reset
-            )
-        )
+        if (!_isResetDoneAtLeastOnce && !IsAnswerToReset(packet))
         {
             using (_logger?.ForContext("PacketPayload", packet.DataBytes.ToArray()))
             {

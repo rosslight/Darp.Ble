@@ -78,6 +78,9 @@ public sealed class FakeController : ITransportLayer
     /// <summary> Whether every ACL packet from the host is reported back as completed at once; turn off to hold the controller's buffers </summary>
     public bool CompletePacketsAutomatically { get; set; } = true;
 
+    /// <summary> What the transport throws for every ACL packet; it takes them when null </summary>
+    public Exception? AclFailure { get; set; }
+
     /// <summary> The traffic since the last <see cref="StartRecording"/>, in order </summary>
     public IReadOnlyList<HciMessage> Messages
     {
@@ -199,6 +202,8 @@ public sealed class FakeController : ITransportLayer
 
     void ITransportLayer.Enqueue(IHciPacket packet)
     {
+        if (packet.PacketType is HciPacketType.HciAclData && AclFailure is { } failure)
+            throw failure;
         // The host may reuse the packet's buffers once Enqueue returned, so the bytes are copied here
         var message = new HciMessage(HciDirection.HostToController, packet.PacketType, packet.ToArrayLittleEndian());
         Func<HciMessage, IEnumerable<HciMessage>>? answer = null;

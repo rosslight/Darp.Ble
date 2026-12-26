@@ -66,7 +66,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1304 | RequestAbandoned | Debug | A request to {Address} was abandoned after sending; the next request waits for its answer |
 | 1305 | AbandonedRequestCompleted | Debug | An abandoned request to {Address} ended after {Duration} |
 | 1306 | AttTimeout | Warning | {Address} did not answer within the ATT timeout; ending the connection |
-| 1307 | ConnectionCleanupFailed | Warning | Releasing the connection to {Address} failed |
+| 1307 | ConnectionCleanupFailed | Warning | Releasing the connection or the attempt to connect to {Address} failed |
 | 1400 | CentralConnected | Debug | Central {Address} connected |
 | 1401 | CentralDisconnected | Debug | Connection of central {Address} ended: {Reason} |
 | 1402 | HandlerFailed | Warning | A handler for central {Address} failed; answering with UnlikelyError |

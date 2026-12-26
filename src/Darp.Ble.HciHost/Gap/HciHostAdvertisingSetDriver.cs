@@ -2,7 +2,6 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 
@@ -76,7 +75,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 )
                 .ConfigureAwait(false);
         }
-        catch (HciException) when (_transportFailed)
+        catch (BleException) when (_transportFailed)
         {
             // Without a transport the controller does not advertise either
         }
@@ -206,7 +205,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                     .ConfigureAwait(false);
             }
         }
-        catch (HciException) when (_transportFailed)
+        catch (BleException) when (_transportFailed)
         {
             // The set went with the controller
         }

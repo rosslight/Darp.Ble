@@ -1786,7 +1786,7 @@ static Darp.Ble.Hci.HciSettings.operator !=(Darp.Ble.Hci.HciSettings? left, Darp
 static Darp.Ble.Hci.HciSettings.operator ==(Darp.Ble.Hci.HciSettings? left, Darp.Ble.Hci.HciSettings? right) -> bool
 static Darp.Ble.Hci.Host.HciHostExtensions.QueryCommandCompletionAsync<TCommand, TParameters>(this Darp.Ble.Hci.Host.HciHost! hciHost, TCommand command, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<TParameters>!
 static Darp.Ble.Hci.Host.HciHostExtensions.QueryCommandCompletionAsync<TCommand, TResponse>(this Darp.Ble.Hci.Host.HciHost! hciHost, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<TResponse>!
-static Darp.Ble.Hci.Host.HciHostExtensions.QueryCommandStatusAsync<TCommand>(this Darp.Ble.Hci.Host.HciHost! hciHost, TCommand command = default(TCommand), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Darp.Ble.Hci.Payload.HciCommandStatus>!
+static Darp.Ble.Hci.Host.HciHostExtensions.QueryCommandStatusAsync<TCommand>(this Darp.Ble.Hci.Host.HciHost! hciHost, TCommand command = default(TCommand), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Darp.Ble.Hci.Package.AttReadResult.operator !=(Darp.Ble.Hci.Package.AttReadResult left, Darp.Ble.Hci.Package.AttReadResult right) -> bool
 static Darp.Ble.Hci.Package.AttReadResult.operator ==(Darp.Ble.Hci.Package.AttReadResult left, Darp.Ble.Hci.Package.AttReadResult right) -> bool
 static Darp.Ble.Hci.Package.HciAclPacket.HeaderLength.get -> int

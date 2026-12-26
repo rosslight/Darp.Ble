@@ -146,7 +146,7 @@ internal static partial class Logging
         EventId = 1307,
         EventName = "ConnectionCleanupFailed",
         Level = LogLevel.Warning,
-        Message = "Releasing the connection to {Address} failed"
+        Message = "Releasing the connection or the attempt to connect to {Address} failed"
     )]
     public static partial void LogConnectionCleanupFailed(this ILogger logger, object address, Exception? exception);
 

@@ -15,6 +15,9 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> Commands the controller refuses, and the refusals that are fine </summary>
 public sealed class RefusedCommandTests
 {
+    // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
+    private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary> The forms in which a controller refuses the command to read the number of advertising sets </summary>
@@ -102,38 +105,55 @@ public sealed class RefusedCommandTests
         controller.Commands.Count(command => command == HciOpCode.HCI_LE_Set_Extended_Scan_Enable).ShouldBe(3);
     }
 
-    [Fact]
-    public async Task CancellingAnAttemptThatJustEnded_IsACancellation()
+    /// <summary> The forms in which a controller refuses to disconnect, which it normally answers with Command Status </summary>
+    public static TheoryData<HciMessage> StatusRefusals =>
+        [
+            FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed),
+            HciMessage.CommandCompleteEventToHost("0106040C"),
+        ];
+
+    [Theory]
+    [MemberData(nameof(StatusRefusals))]
+    public async Task ARefusedCommandAnsweredWithAStatus_FailsWithIt_WhicheverEventCarriesIt(HciMessage refusal)
     {
         await using var controller = new FakeController();
-        // Command Disallowed: the attempt failed meanwhile, and its event follows
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [
-                HciMessage.CommandCompleteEventToHost("010E200C"),
-                HciAdapter.ConnectionComplete(0, HciCommandStatus.ConnectionTimeout),
-            ]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [refusal]);
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        await device.InitializeAsync(Token);
 
-        await Should.ThrowAsync<OperationCanceledException>(() => ConnectAndCancelAsync(adapter, controller));
+        HciCommandFailedException exception = await Should.ThrowAsync<HciCommandFailedException>(() =>
+            device.Host.QueryCommandStatusAsync(
+                new HciDisconnectCommand
+                {
+                    ConnectionHandle = 0x0001,
+                    Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+                },
+                Token
+            )
+        );
+
+        exception.Status.ShouldBe(HciCommandStatus.CommandDisallowed);
     }
 
-    [Fact]
-    public async Task AnAttemptTheControllerDoesNotCancel_FailsWithTheStatus_AndItsLinkIsTakenDown()
+    [Theory]
+    [InlineData("0143200C", BleConnectErrorKind.Busy, HciCommandStatus.CommandDisallowed)]
+    [InlineData("01432001", BleConnectErrorKind.Rejected, HciCommandStatus.UnknownHciCommand)]
+    public async Task AnAttemptRefusedWithACommandComplete_FailsAtOnce(
+        string refusal,
+        BleConnectErrorKind kind,
+        HciCommandStatus status
+    )
     {
         await using var controller = new FakeController();
-        // Hardware Failure, and the controller goes on connecting
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [HciMessage.CommandCompleteEventToHost("010E2003"), HciAdapter.ConnectionComplete(0x0001)]
-        );
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Extended_Create_Connection_V1, refusal);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(() =>
-            ConnectAndCancelAsync(adapter, controller)
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
         );
 
-        exception.NativeCode.ShouldBe(0x03);
-        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
+        exception.Kind.ShouldBe(kind);
+        exception.NativeCode.ShouldBe((int)status);
     }
 
     [Theory]
@@ -172,17 +192,5 @@ public sealed class RefusedCommandTests
         );
         (await next).ShouldBeTrue();
         return scan;
-    }
-
-    private static async Task ConnectAndCancelAsync(BleAdapter adapter, FakeController controller)
-    {
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            HciAdapter.Peer,
-            cancellationToken: cancel.Token
-        );
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-        await cancel.CancelAsync();
-        await connecting;
     }
 }

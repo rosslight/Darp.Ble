@@ -132,28 +132,20 @@ public sealed class DisconnectTests
         }
     }
 
-    [Fact]
-    public async Task ACancelledAttemptWhoseLinkCannotBeTakenDown_IsStillCancelled()
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    public async Task ATransportThatRefusesAnAclPacket_EndsTheConnection(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
-        // The link comes up as the attempt is cancelled
-        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
-            [HciAdapter.ConnectionComplete(Handle), HciMessage.CommandCompleteEventToHost("010E20000C")]
-        );
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect), FailedDisconnection()]
-        );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            HciAdapter.Peer,
-            cancellationToken: cancel.Token
-        );
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        Link link = await ConnectAsync(adapter, controller, role);
+        controller.AclFailure = new IOException("The port is gone");
 
-        await cancel.CancelAsync();
+        // The connection answers the peer's request
+        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
 
-        await Should.ThrowAsync<OperationCanceledException>(connecting.WaitAsync(Watchdog, Token));
+        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.TransportLost);
     }
 
     [Fact]

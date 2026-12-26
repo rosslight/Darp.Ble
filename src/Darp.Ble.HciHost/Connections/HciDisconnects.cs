@@ -1,6 +1,5 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 
@@ -44,9 +43,16 @@ internal static class HciDisconnects
             // The link ended another way, e.g. with the transport
             return;
         }
-        await Task.WhenAny(down, attempt.Failed)
-            .WaitAsync(CompletionTimeout(connection), connection.Device.TimeProvider, CancellationToken.None)
-            .ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAny(down, attempt.Failed)
+                .WaitAsync(CompletionTimeout(connection), connection.Device.TimeProvider, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException e)
+        {
+            throw new BleException("The controller did not report the end of the link", isTransient: true, null, e);
+        }
         if (!down.IsCompleted)
             throw HciCommands.Failed(await attempt.Failed.ConfigureAwait(false), "disconnect");
     }
@@ -57,16 +63,16 @@ internal static class HciDisconnects
     /// </summary>
     private static async Task RequestAsync(AclConnection connection)
     {
-        HciCommandStatus status;
         try
         {
-            status = await connection
-                .Device.Host.QueryCommandStatusAsync(
+            await connection
+                .Device.StartAsync(
                     new HciDisconnectCommand
                     {
                         ConnectionHandle = connection.ConnectionHandle,
                         Reason = HciCommandStatus.RemoteUserTerminatedConnection,
                     },
+                    "disconnect",
                     // Withdraws the command while it waits behind others
                     connection.DisconnectToken
                 )
@@ -76,10 +82,10 @@ internal static class HciDisconnects
         {
             // The read loop may have cancelled the wait right here; what follows, up to the app's code, must not block it
             await Task.Yield();
-            return;
         }
-        // Unknown Connection Identifier: the link went down meanwhile, and its event is on the way
-        if (status is not (HciCommandStatus.Success or HciCommandStatus.UnknownConnectionIdentifier))
-            throw HciCommands.Failed(status, "disconnect");
+        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.UnknownConnectionIdentifier)
+        {
+            // The link went down meanwhile, and its event is on the way
+        }
     }
 }

@@ -104,4 +104,14 @@ internal static class HciAdapter
         await controller.PushAsync(ConnectionComplete(peripheral.Handle));
         return await connecting;
     }
+
+    /// <summary> Lets every wait for the controller time out until the operation ended, however many follow each other </summary>
+    public static async Task TimeOutAsync(Task operation, FakeTimeProvider time)
+    {
+        for (var i = 0; i < 100 && !operation.IsCompleted; i++)
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            time.Advance(TimeSpan.FromSeconds(1));
+        }
+    }
 }

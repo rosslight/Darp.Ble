@@ -226,6 +226,35 @@ public sealed class FlowControlTests
         controller.AclPackets.Select(packet => packet.Handle).ShouldBe([1, 2, 1, 2, 1, 2]);
     }
 
+    [Fact]
+    public async Task ATransportThatRefusesAWrite_FailsOnce_AlsoWhenASubscriberThrows()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
+        device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();
+        var failures = 0;
+        device.Host.TransportFailed += (_, _) =>
+        {
+            failures++;
+            throw new InvalidOperationException("The subscriber has a bug");
+        };
+        controller.AclFailure = new IOException("The port is gone");
+
+        await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await link.SendGattPacketAsync(Command(1), onHandOff: null, Token)
+        );
+
+        // Fails instead of waiting for the first write
+        await Should.ThrowAsync<HciException>(() =>
+            link.SendGattPacketAsync(Command(2), onHandOff: null, Token)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5), Token)
+        );
+        failures.ShouldBe(1);
+    }
+
     private static AttWriteCmd Command(byte value) => new() { Handle = 0x0003, Value = new[] { value } };
 
     [Fact]
