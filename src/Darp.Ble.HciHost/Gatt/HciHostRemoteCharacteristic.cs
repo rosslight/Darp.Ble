@@ -61,7 +61,8 @@ internal sealed class HciHostRemoteCharacteristic(HciHostConnectionDriver connec
         if (request.IsAbandoned)
             throw new OperationCanceledException("Notifications were not changed; the request was abandoned");
         HciHostRemoteDescriptor cccd = descriptors.FirstOrDefault(descriptor => descriptor.Uuid == CccdUuid)
-            ?? throw new InvalidOperationException(
+            ?? throw new GattException(
+                GattErrorKind.NotFound,
                 $"The characteristic {Uuid} has no client characteristic configuration descriptor"
             );
         await Connection
