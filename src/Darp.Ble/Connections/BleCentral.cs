@@ -79,7 +79,8 @@ public sealed class BleCentral
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken"/> was cancelled. When the backend could not take the attempt back, its inner
-    /// exception is the <see cref="BleException"/> that says why; the adapter may then still connect to the peripheral
+    /// exception is the <see cref="BleException"/> that says why; the adapter may then still connect to the peripheral.
+    /// HciHost takes such a link down once it comes up, unless the controller stopped taking commands
     /// </exception>
     /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting </exception>
     public async Task<ConnectedPeripheral> ConnectAsync(

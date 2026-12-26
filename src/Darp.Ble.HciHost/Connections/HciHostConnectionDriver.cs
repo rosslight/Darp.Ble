@@ -19,7 +19,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 {
     private readonly HciDevice _device;
     private readonly AclConnection _connection;
-    private readonly IConnectionSink _sink;
+
+    // Null for a link nobody waits for, which is only there to be taken down
+    private readonly IConnectionSink? _sink;
     private readonly Lock _lock = new();
 
     // The attributes found last, by handle: a discovery that finds the same one again returns the same object, and one
@@ -42,7 +44,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     );
 
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
-    public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink sink)
+    public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink)
     {
         _device = device;
         _connection = connection;
@@ -52,6 +54,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         _assemblerSubscription = connection.Assembler.Subscribe(this);
         device.Host.TransportFailed += OnTransportFailed;
     }
+
+    /// <summary> The controller's handle of the link </summary>
+    public ushort ConnectionHandle => _connection.ConnectionHandle;
 
     /// <summary> The ATT client of the link </summary>
     public AttClient Client { get; }
@@ -231,7 +236,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
             _characteristics.TryGetValue(notification.Handle, out characteristic);
         // Notifications of characteristics nobody discovered have no reader
         if (characteristic is not null)
-            _sink.OnNotification(characteristic, notification.Value.Span);
+            _sink?.OnNotification(characteristic, notification.Value.Span);
     }
 
     /// <summary> The peer exchanged the MTU, which counts for both directions. The connection subscribed first, so it has answered already </summary>
@@ -239,7 +244,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void OnExchangeMtuRequest(AttExchangeMtuReq request)
     {
         _peerMtuExchanges++;
-        _sink.OnMtuChanged(_connection.AttMtu);
+        _sink?.OnMtuChanged(_connection.AttMtu);
     }
 
     [MessageSink]
@@ -265,7 +270,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         if (!_down.TrySetResult(info))
             return;
-        _sink.OnDisconnected(info);
+        _sink?.OnDisconnected(info);
         Client.End(reason);
     }
 
