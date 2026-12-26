@@ -17,10 +17,13 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
     // Copy-on-write, so delivering a notification doesn't allocate beyond each stream's copy
     private ItemQueue<byte[]>[] _queues = [];
 
+    // The queues of the streams being read. A stream is only read while notifications are on or being enabled
+    private readonly HashSet<ItemQueue<byte[]>> _reading = [];
+
     // The peripheral's CCCD as the last write left it
     private bool _isOn;
 
-    // Enables still running; streams may be read meanwhile, and end if the last one left notifications off
+    // Enables still running
     private int _enabling;
 
     // Why the connection ended, once it did
@@ -60,16 +63,26 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
     }
 
     /// <summary> Throws unless notifications are on or being enabled; a stream that already ended can always be read to its end </summary>
-    public void EnsureCanListen(ItemQueue<byte[]> queue)
+    public void StartReading(ItemQueue<byte[]> queue)
     {
         lock (_lock)
         {
             if (_isOn || _enabling > 0 || queue.IsCompleted)
+            {
+                _reading.Add(queue);
                 return;
+            }
         }
         throw new InvalidOperationException(
             "Notifications are not enabled; call EnableNotificationsAsync before enumerating the stream"
         );
+    }
+
+    /// <summary> The stream is not read anymore, for now or for good </summary>
+    public void StopReading(ItemQueue<byte[]> queue)
+    {
+        lock (_lock)
+            _reading.Remove(queue);
     }
 
     /// <summary> A notification arrived; every stream gets its own copy. Called on the driver's thread </summary>
@@ -103,9 +116,7 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
             queues = _queues;
             _queues = [];
         }
-        Exception? error = ErrorOf(info);
-        foreach (ItemQueue<byte[]> queue in queues)
-            queue.Complete(error);
+        Complete(queues, ErrorOf(info));
     }
 
     private static BleDisconnectedException? ErrorOf(DisconnectInfo info) =>
@@ -143,10 +154,10 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
         Exception? error = null;
         try
         {
-            bool unchanged;
+            bool isOn;
             lock (_lock)
-                unchanged = _isOn == enabled;
-            if (!unchanged)
+                isOn = _isOn;
+            if (isOn != enabled)
                 await _driver.SetNotificationsAsync(enabled, request).ConfigureAwait(false);
             // The device's actual state, also when the caller gave up meanwhile
             lock (_lock)
@@ -166,17 +177,25 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
         }
     }
 
-    /// <summary> One enable ended; when notifications ended up off, the streams can never get anything and end </summary>
+    /// <summary>
+    /// One enable ended. When it was the last one and notifications are off, a stream being read would wait for nothing, so it
+    /// ends. The others end only when enabling failed: a caller that gave up says nothing about the streams of other users,
+    /// who may still enable notifications themselves
+    /// </summary>
     private void EndEnabling(Exception? error)
     {
-        bool off;
+        bool gaveUp = error is null or OperationCanceledException;
+        ItemQueue<byte[]>[] ending;
         lock (_lock)
         {
             _enabling--;
-            off = !_isOn && _enabling == 0;
+            if (_isOn || _enabling > 0)
+                return;
+            ending = gaveUp ? [.. _queues.Where(_reading.Contains)] : _queues;
+            _queues = gaveUp ? [.. _queues.Except(ending)] : [];
         }
-        if (off)
-            EndStreams(new InvalidOperationException("Enabling notifications failed", error));
+        string message = gaveUp ? "Enabling notifications was cancelled" : "Enabling notifications failed";
+        Complete(ending, new InvalidOperationException(message, error));
     }
 
     private void EndStreams(Exception error)
@@ -187,6 +206,11 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
             queues = _queues;
             _queues = [];
         }
+        Complete(queues, error);
+    }
+
+    private static void Complete(ItemQueue<byte[]>[] queues, Exception? error)
+    {
         foreach (ItemQueue<byte[]> queue in queues)
             queue.Complete(error);
     }

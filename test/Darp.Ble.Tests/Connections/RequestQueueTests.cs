@@ -510,6 +510,75 @@ public sealed class RequestQueueTests
         (await stream.FirstAsync(Token)).ShouldBe([7]);
     }
 
+    [Theory]
+    // While it waits for an earlier request, before the driver sent it, or after
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GivingUpEnabling_LeavesTheStreamOfAnotherUserOpen(bool isHandedOver, bool isSent)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using NotificationStream<byte[]> other = characteristic.Subscribe();
+        Task<byte[]> earlier = characteristic.ReadAsync(Token);
+        PendingRequest read = await driver.NextRequestAsync(Token);
+        read.Send();
+        using var givesUp = new CancellationTokenSource();
+        Task abandoned = characteristic.EnableNotificationsAsync(givesUp.Token);
+        PendingRequest? cccd = null;
+        if (isHandedOver)
+        {
+            read.Answer(Array.Empty<byte>());
+            cccd = await driver.NextRequestAsync(Token);
+        }
+        if (isSent)
+            cccd?.Send();
+
+        await givesUp.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => abandoned);
+        // How a driver ends a request that wrote nothing
+        cccd?.Fail(new OperationCanceledException());
+        if (!isHandedOver)
+            read.Answer(Array.Empty<byte>());
+        await earlier;
+        // Handed over once the abandoned request ended
+        Task<byte[]> later = characteristic.ReadAsync(Token);
+        await AnswerNextAsync(driver, Array.Empty<byte>());
+        await later;
+        Task enable = characteristic.EnableNotificationsAsync(Token);
+        await AnswerNextAsync(driver);
+        await enable;
+        driver.Sink.OnNotification(driver.Characteristic, [7]);
+
+        (await other.FirstAsync(Token)).ShouldBe([7]);
+    }
+
+    [Fact]
+    public async Task GivingUpTheOnlyEnable_EndsAStreamThatIsBeingRead()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        using var givesUp = new CancellationTokenSource();
+        Task enable = characteristic.EnableNotificationsAsync(givesUp.Token);
+        PendingRequest cccd = await driver.NextRequestAsync(Token);
+        Task<byte[]> reading = stream.FirstAsync(Token).AsTask();
+
+        await givesUp.CancelAsync();
+        cccd.Fail(new OperationCanceledException());
+        await Should.ThrowAsync<OperationCanceledException>(() => enable);
+
+        // Otherwise it would wait for notifications nobody turns on
+        await Should.ThrowAsync<InvalidOperationException>(() => reading.WithWatchdog());
+    }
+
+    private static async Task AnswerNextAsync(TestConnectionDriver driver, object? result = null)
+    {
+        PendingRequest request = await driver.NextRequestAsync(Token);
+        request.Send();
+        request.Answer(result);
+    }
+
     /// <summary> Waits for what the app saw while the driver's disposal is held, then lets the disposal go, also on a failure </summary>
     private static async Task<T> ReleasedAfter<T>(Task<T> seen, TestConnectionDriver driver)
     {

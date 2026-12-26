@@ -7,7 +7,8 @@ namespace Darp.Ble.Gatt;
 /// Enumerate it directly; enumerations one after another continue on the same queue, two at the same time throw.
 /// Ending an enumeration keeps the subscription; disposing drops it. The stream ends with its connection:
 /// normally when the app ended the connection, with a <see cref="BleDisconnectedException"/> when the link was lost.
-/// It also ends, with an <see cref="InvalidOperationException"/>, when notifications are disabled or enabling them failed.
+/// It also ends, with an <see cref="InvalidOperationException"/>, when notifications are disabled or enabling them failed,
+/// and while it is enumerated also when the last caller enabling them gave up.
 /// A full queue with <see cref="QueueFullMode.Fail"/>, the default (1,000 notifications, see <see cref="BleQueueDefaults.Notifications"/>),
 /// ends it after the queued values with a <see cref="BleQueueOverflowException"/>.
 /// A value the declaration of a typed stream cannot decode fails only that enumeration, with a <see cref="GattException"/>
@@ -49,7 +50,7 @@ public sealed class NotificationStream<T> : IAsyncEnumerable<T>, IDisposable
         }
         try
         {
-            _channel.EnsureCanListen(_queue);
+            _channel.StartReading(_queue);
             while (await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 // Every value taken is yielded, or the next enumeration would miss it; so cancellation is checked first
@@ -60,6 +61,7 @@ public sealed class NotificationStream<T> : IAsyncEnumerable<T>, IDisposable
         }
         finally
         {
+            _channel.StopReading(_queue);
             lock (_lock)
                 _isEnumerating = false;
         }
