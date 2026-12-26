@@ -256,6 +256,14 @@ internal static partial class Logging
     )]
     public static partial void LogUnknownPacketType(this ILogger logger, HciPacketType packetType);
 
+    [LoggerMessage(
+        EventId = 2100,
+        EventName = "HardwareError",
+        Level = LogLevel.Critical,
+        Message = "The controller reported the hardware error 0x{HardwareCode:X2}. It lost its links and works again once the adapter is closed and opened"
+    )]
+    public static partial void LogHardwareError(this ILogger logger, byte hardwareCode);
+
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {
         return logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { [name] = value });
