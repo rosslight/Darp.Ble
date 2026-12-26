@@ -9,6 +9,7 @@ namespace Darp.Ble.Gap;
 /// <summary> An advertising set: what an adapter advertises, and how </summary>
 /// <remarks>
 /// Its operations run one at a time. Its state changes only after the backend accepted a change.
+/// After a start or stop that failed, the backend may advertise or not, so the next operation that depends on it stops the set first.
 /// A central that connects through the set stops it; with autoRestart the set starts again once that central disconnected.
 /// A set the backend stopped because of an error, e.g. the radio turned off, stays stopped until it is started again
 /// </remarks>
@@ -31,6 +32,10 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     // Set before the driver starts, as a central may connect as soon as the set advertises
     private bool _isAdvertising;
+
+    // Set when a start or stop failed: the backend may advertise or not, whatever the flag above says. The next operation
+    // that depends on it stops the set first
+    private bool _isUncertain;
 
     // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
@@ -130,6 +135,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
                         "The parameters of an advertising set cannot change while it advertises"
                     );
                 }
+                // A start or stop that failed may have left the set on air
+                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                 await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
                 Parameters = parameters;
             },
@@ -205,7 +212,16 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(address);
         _broadcaster.Adapter.EnsureCanSetRandomAddress();
-        return RunAsync(() => _driver.SetRandomAddressAsync(address, cancellationToken), cancellationToken);
+        return RunAsync(
+            async () =>
+            {
+                // Only a set that a failed start or stop may have left on air; one that advertises is the app's to stop
+                if (!IsAdvertising)
+                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                await _driver.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     /// <summary> Stops advertising and removes the set. Calling it again waits for the same disposal </summary>
@@ -257,6 +273,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         CancellationTokenSource? restart = null;
         lock (_lock)
         {
+            _isUncertain = false;
             if (!_isAdvertising)
                 return;
             _isAdvertising = false;
@@ -284,6 +301,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         lock (_lock)
         {
+            _isUncertain = false;
             if (!_isAdvertising)
                 return;
             _isAdvertising = false;
@@ -334,12 +352,13 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
+    /// <summary> Whether the set advertises for sure; not after a stop that failed </summary>
     private bool IsAdvertising
     {
         get
         {
             lock (_lock)
-                return _isAdvertising;
+                return _isAdvertising && !_isUncertain;
         }
     }
 
@@ -363,13 +382,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
+        if (IsAdvertising)
+            return;
+        await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+        // Before the driver call: a central may connect as soon as the set advertises
         lock (_lock)
-        {
-            if (_isAdvertising)
-                return;
-            // Before the driver call: a central may connect as soon as the set advertises
             _isAdvertising = true;
-        }
         try
         {
             await _driver.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -377,21 +395,37 @@ public sealed class AdvertisingSet : IAsyncDisposable
         catch
         {
             lock (_lock)
+            {
                 _isAdvertising = false;
+                _isUncertain = true;
+            }
             throw;
         }
         _logger.LogAdvertisingStarted(RandomAddress);
     }
 
-    /// <summary> Stops the set if it advertises; a restart that waits for a central stays pending </summary>
+    /// <summary> Stops the set if it advertises, or may do so after a failure; a restart that waits for a central stays pending </summary>
     /// <returns> Whether this stopped the set; not when it was stopped already, or a connection or an error was faster </returns>
     private async Task<bool> StopCoreAsync(CancellationToken cancellationToken)
     {
-        if (!IsAdvertising)
-            return false;
-        await _driver.StopAsync(cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
+            if (!_isAdvertising && !_isUncertain)
+                return false;
+        }
+        try
+        {
+            await _driver.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_lock)
+                _isUncertain = true;
+            throw;
+        }
+        lock (_lock)
+        {
+            _isUncertain = false;
             if (!_isAdvertising)
                 return false;
             _isAdvertising = false;

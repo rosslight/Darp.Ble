@@ -35,7 +35,12 @@ internal sealed class HciHostAdvertisingSetDriver(
     private readonly byte _handle = handle;
     private readonly Func<int> _nextRun = nextRun;
     private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
+
+    // Not after a creation without an answer: such a set never advertises, and the next one on its handle configures it anew
     private bool _created;
+
+    // Whether a start was sent and not refused; until a stop succeeds, the controller may advertise
+    private bool _mayAdvertise;
 
     // Set before the commands that wait for the controller fail
     private bool _transportFailed;
@@ -54,14 +59,26 @@ internal sealed class HciHostAdvertisingSetDriver(
         await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         Run = _nextRun();
-        return RunEnableAsync(enabled: true, cancellationToken);
+        _mayAdvertise = true;
+        try
+        {
+            await RunEnableAsync(enabled: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is BleException { NativeCode: not null } or OperationCanceledException)
+        {
+            // Refused, or cancelled before it was sent; after any other failure the controller may advertise
+            _mayAdvertise = false;
+            throw;
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (!_mayAdvertise)
+            return;
         try
         {
             await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
@@ -70,6 +87,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         {
             // Without a transport the controller does not advertise either
         }
+        _mayAdvertise = false;
     }
 
     /// <summary> The controller is lost, and the set with it </summary>
