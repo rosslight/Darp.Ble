@@ -204,6 +204,57 @@ public sealed class GattClientTests
         descriptorValue.ShouldBe(Counting(length));
     }
 
+    private static async Task<RemoteGattCharacteristic> FirstCharacteristicAsync(ConnectedPeripheral connection) =>
+        (await (await connection.DiscoverServiceAsync(0x180A, Token)).DiscoverCharacteristicsAsync(Token))[0];
+
+    /// <summary> Lets the peripheral refuse to continue a value from the given offset on </summary>
+    private static void RefuseBlobs(FakePeripheral peripheral, AttErrorCode error, int fromOffset) =>
+        peripheral.Script = pdu =>
+            pdu[0] == (byte)AttOpCode.ATT_READ_BLOB_REQ
+            && BinaryPrimitives.ReadUInt16LittleEndian(pdu.AsSpan(3)) >= fromOffset
+                ? Convert.ToHexString([(byte)AttOpCode.ATT_ERROR_RSP, pdu[0], pdu[1], pdu[2], (byte)error])
+                : null;
+
+    [Theory]
+    [InlineData(22, AttErrorCode.AttributeNotLongError)]
+    [InlineData(22, AttErrorCode.InvalidOffsetError)]
+    // A peer without Read Blob
+    [InlineData(22, AttErrorCode.RequestNotSupportedError)]
+    [InlineData(44, AttErrorCode.AttributeNotLongError)]
+    [InlineData(44, AttErrorCode.InvalidOffsetError)]
+    public async Task AValueThatEndsWithAFullAnswer_IsRead_WhenThePeerRefusesToContinue(int length, AttErrorCode error)
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = LongValues(controller, Counting(length));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await FirstCharacteristicAsync(connection);
+        RefuseBlobs(peripheral, error, fromOffset: length);
+
+        byte[] value = await characteristic.ReadAsync(Token);
+
+        value.ShouldBe(Counting(length));
+    }
+
+    [Theory]
+    [InlineData(22, AttErrorCode.ReadNotPermittedError)]
+    [InlineData(44, AttErrorCode.UnlikelyErrorError)]
+    // The peer answered a Read Blob before, so it supports the request
+    [InlineData(44, AttErrorCode.RequestNotSupportedError)]
+    public async Task AFailureWhileAValueContinues_FailsTheRead(int offset, AttErrorCode error)
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = LongValues(controller, Counting(60));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = await FirstCharacteristicAsync(connection);
+        RefuseBlobs(peripheral, error, fromOffset: offset);
+
+        GattException exception = await Should.ThrowAsync<GattException>(() => characteristic.ReadAsync(Token));
+
+        exception.AttStatus.ShouldBe((GattProtocolStatus)error);
+    }
+
     [Fact]
     public async Task AValueLongerThanAnAttributeMayBe_IsReadUpToTheLongestAttributeValue()
     {
