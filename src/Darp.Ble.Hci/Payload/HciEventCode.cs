@@ -21,6 +21,9 @@ public enum HciEventCode : byte
     /// <summary> The <see cref="HciCommandStatusEvent"/> </summary>
     HCI_Command_Status = 0x0F,
 
+    /// <summary> The <see cref="HciHardwareErrorEvent"/> </summary>
+    HCI_Hardware_Error = 0x10,
+
     /// <summary> The <see cref="HciNumberOfCompletedPacketsEvent"/> </summary>
     HCI_Number_Of_Completed_Packets = 0x13,
 

@@ -101,6 +101,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2091 | DataLengthChanged | Debug | Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData} |
 | 2092 | AclPacketWithoutConnection | Warning | Received acl packet for {ConnectionHandle} without an associated connection |
 | 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
+| 2100 | HardwareError | Critical | The controller reported the hardware error 0x{HardwareCode:X2}. It lost its links and works again once the adapter is closed and opened |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 
