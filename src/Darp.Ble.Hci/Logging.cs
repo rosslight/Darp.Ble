@@ -4,6 +4,7 @@ using Darp.BinaryObjects;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.L2Cap;
 using Microsoft.Extensions.Logging;
 
@@ -214,6 +215,46 @@ internal static partial class Logging
         int length,
         string start
     );
+
+    [LoggerMessage(
+        EventId = 2090,
+        EventName = "ConnectionDisconnected",
+        Level = LogLevel.Debug,
+        Message = "AclConnection: Received disconnection event for connection 0x{ConnectionHandle:X}. Reason: {Reason}"
+    )]
+    public static partial void LogConnectionDisconnected(
+        this ILogger logger,
+        ushort connectionHandle,
+        HciCommandStatus reason
+    );
+
+    [LoggerMessage(
+        EventId = 2091,
+        EventName = "DataLengthChanged",
+        Level = LogLevel.Debug,
+        Message = "Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData}"
+    )]
+    public static partial void LogDataLengthChanged(
+        this ILogger logger,
+        ushort connectionHandle,
+        HciLeDataLengthChangeEvent packetData
+    );
+
+    [LoggerMessage(
+        EventId = 2092,
+        EventName = "AclPacketWithoutConnection",
+        Level = LogLevel.Warning,
+        Message = "Received acl packet for {ConnectionHandle} without an associated connection"
+    )]
+    public static partial void LogAclPacketWithoutConnection(this ILogger logger, ushort connectionHandle);
+
+    [LoggerMessage(
+        EventId = 2093,
+        EventName = "UnknownPacketType",
+        Level = LogLevel.Warning,
+        Message = "Unknown packet type {PacketType}"
+    )]
+    public static partial void LogUnknownPacketType(this ILogger logger, HciPacketType packetType);
 
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {
