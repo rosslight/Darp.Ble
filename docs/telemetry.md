@@ -104,6 +104,8 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2091 | DataLengthChanged | Debug | Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData} |
 | 2092 | AclPacketWithoutConnection | Warning | Received acl packet for {ConnectionHandle} without an associated connection |
 | 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
+| 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
+| 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 

@@ -6,6 +6,7 @@ using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Utils.Messaging;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Gap;
 
@@ -18,6 +19,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
     private readonly HciDevice _device;
     private readonly int _maxDataLength;
     private readonly Func<BleAddress> _adapterAddress;
+    private readonly ILogger _logger;
     private readonly IDisposable _subscription;
 
     // Guards the fields below: the app creates and removes sets while the read loop reports what became of them
@@ -38,13 +40,15 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         HciDevice device,
         int maxDataLength,
         int numberOfSets,
-        Func<BleAddress> adapterAddress
+        Func<BleAddress> adapterAddress,
+        ILogger logger
     )
     {
         _device = device;
         _maxDataLength = Math.Min(maxDataLength, MaxDataPerCommand);
         _handlesInUse = new bool[numberOfSets];
         _adapterAddress = adapterAddress;
+        _logger = logger;
         _subscription = device.Host.Subscribe(this);
         device.Host.TransportFailed += OnTransportFailed;
     }
@@ -77,7 +81,15 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         }
         catch
         {
-            await set.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await set.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // The caller needs to know why creating failed
+                _logger.LogAdvertisingSetCleanupFailed(handle, e);
+            }
             throw;
         }
     }

@@ -120,6 +120,27 @@ public sealed class BleManagerTests
     }
 
     [Fact]
+    public async Task OpenAsync_WhenTheAdapterCannotBeCreatedAndTheDriverDoesNotClose_KeepsTheFirstFailure()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        var closingFailure = new BleException("The port does not close");
+        // A central without an observer, which the core rejects
+        var driver = new TestAdapterDriver
+        {
+            Central = new Connections.TestCentralDriver(),
+            DisposalFailure = closingFailure,
+        };
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), loggerFactory);
+        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => adapters[0].OpenAsync(Token));
+
+        RecordingLoggerFactory.Entry entry = loggerFactory.Entries.ShouldHaveSingleItem();
+        entry.EventId.Name.ShouldBe("AdapterCleanupFailed");
+        entry.Exception.ShouldBeSameAs(closingFailure);
+    }
+
+    [Fact]
     public async Task DisposeAsync_WhenTheBackendFailsEveryStep_RunsThemAllAndLogsEachFailure()
     {
         var loggerFactory = new RecordingLoggerFactory();

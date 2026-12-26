@@ -3,6 +3,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Transport;
+using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
 
 namespace Darp.Ble.HciHost;
@@ -42,12 +43,22 @@ internal sealed class HciHostAdapterSource(
         try
         {
             return await HciHostAdapterDriver
-                .OpenAsync(device, _includeGattService, cancellationToken)
+                .OpenAsync(device, _includeGattService, context.LoggerFactory, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            await device.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await device.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception closingFailure)
+            {
+                // The caller needs to know why the setup failed
+                context
+                    .LoggerFactory.CreateLogger<HciHostAdapterSource>()
+                    .LogControllerCleanupFailed(Name, closingFailure);
+            }
             if (e is OperationCanceledException && cancellationToken.IsCancellationRequested)
                 throw;
             if (e is UnauthorizedAccessException && FindDenial() is { } denial)

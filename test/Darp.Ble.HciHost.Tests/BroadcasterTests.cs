@@ -2,6 +2,7 @@ using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Tests.Lifecycle;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -64,6 +65,27 @@ public sealed class BroadcasterTests
             )
             .Select(message => message.PduBytes[3])
             .ShouldBe([0, 1, 0]);
+    }
+
+    [Fact]
+    public async Task ASetTheControllerNeitherConfiguresNorRemoves_FailsWithWhyItCouldNotBeCreated()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: loggerFactory);
+        // Memory Capacity Exceeded for the data, Command Disallowed for the removal
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_DATA, "01372007");
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Remove_Advertising_Set, "013C200C");
+
+        BleException exception = await Should.ThrowAsync<BleException>(() =>
+            adapter.Broadcaster.CreateAdvertisingSetAsync(Parameters(), Data, cancellationToken: Token)
+        );
+
+        exception.NativeCode.ShouldBe(0x07);
+        loggerFactory
+            .Entries.Single(entry => entry.EventId.Id == 2110)
+            .Exception.ShouldBeOfType<BleException>()
+            .NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
     }
 
     [Fact]

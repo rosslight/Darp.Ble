@@ -53,21 +53,9 @@ internal sealed class MockAdapterSource(MockSettings settings) : IBleAdapterSour
             }
             return driver;
         }
-        catch (Exception setupFailure)
+        catch
         {
-            try
-            {
-                await driver.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception closingFailure)
-            {
-                // The setup's failure is the one that matters; it stays first
-                throw new AggregateException(
-                    "Opening the mock adapter failed, and so did closing what it had opened",
-                    setupFailure,
-                    closingFailure
-                );
-            }
+            await driver.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
