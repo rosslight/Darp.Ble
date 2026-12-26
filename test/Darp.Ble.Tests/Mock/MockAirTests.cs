@@ -396,6 +396,40 @@ public sealed class MockAirTests
     }
 
     [Fact]
+    public async Task BackgroundWorkWhoseFailureCannotBeLogged_StillLetsThePeripheralsClose()
+    {
+        var loggingFailure = new InvalidOperationException("Logging failed");
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Id == 4000)
+                throw loggingFailure;
+        });
+        var opened = new TaskCompletionSource<BleAdapter>();
+        BleAdapter adapter = await OpenAsync(
+            options =>
+                options.AddPeripheral(
+                    (peripheral, background) =>
+                    {
+                        opened.SetResult(peripheral);
+                        background.Run(_ => Task.FromException(new InvalidOperationException("The sensor broke")));
+                        return Task.CompletedTask;
+                    }
+                ),
+            loggerFactory
+        );
+
+        await adapter.DisposeAsync();
+
+        loggerFactory
+            .Entries.Single(entry => entry.EventId.Name is "AdapterCleanupFailed")
+            .Exception.ShouldBeSameAs(loggingFailure);
+        BleAdapter peripheral = await opened.Task;
+        await Should.ThrowAsync<ObjectDisposedException>(() =>
+            peripheral.Broadcaster.StartAdvertisingAsync(SensorData, Interval, cancellationToken: Token)
+        );
+    }
+
+    [Fact]
     public async Task ACancellationCallbackThatThrows_StillStopsTheWorkAndDisposesThePeripheral()
     {
         var loggerFactory = new RecordingLoggerFactory();

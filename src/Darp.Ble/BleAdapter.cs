@@ -117,31 +117,30 @@ public sealed class BleAdapter : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        var steps = new DisposalSteps();
         // Nothing new may start while the adapter shuts down
-        _operations.Close();
-        _observer?.CloseAdmission();
-        _broadcaster?.CloseAdmission();
-        _central?.CloseAdmission();
-        _peripheral?.CloseAdmission();
-        try
-        {
-            // The roles log what the backend fails to do and go on
-            if (_observer is not null)
-                await _observer.DisposeAsync().ConfigureAwait(false);
-            if (_broadcaster is not null)
-                await _broadcaster.DisposeAsync().ConfigureAwait(false);
-            if (_central is not null)
-                await _central.DisposeAsync().ConfigureAwait(false);
-            if (_peripheral is not null)
-                await _peripheral.DisposeAsync().ConfigureAwait(false);
-            await _operations.CloseAndWaitAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            // Any other failure, e.g. of the app's logger, reaches the caller, but the adapter can be opened again
-            await ReleaseAsync(_driver, Backend, Name, _logger).ConfigureAwait(false);
-        }
-        _logger.LogAdapterDisposed(Backend, Name);
+        steps.Run(_operations.Close);
+        if (_observer is not null)
+            steps.Run(_observer.CloseAdmission);
+        if (_broadcaster is not null)
+            steps.Run(_broadcaster.CloseAdmission);
+        if (_central is not null)
+            steps.Run(_central.CloseAdmission);
+        if (_peripheral is not null)
+            steps.Run(_peripheral.CloseAdmission);
+        // Every step runs: a role left open would leave its connections and the calls that wait for them hanging
+        if (_observer is not null)
+            await steps.RunAsync(_observer.DisposeAsync).ConfigureAwait(false);
+        if (_broadcaster is not null)
+            await steps.RunAsync(_broadcaster.DisposeAsync).ConfigureAwait(false);
+        if (_central is not null)
+            await steps.RunAsync(_central.DisposeAsync).ConfigureAwait(false);
+        if (_peripheral is not null)
+            await steps.RunAsync(_peripheral.DisposeAsync).ConfigureAwait(false);
+        await steps.RunAsync(_operations.CloseAndWaitAsync).ConfigureAwait(false);
+        await steps.RunAsync(() => ReleaseAsync(_driver, Backend, Name, _logger)).ConfigureAwait(false);
+        steps.Run(() => _logger.LogAdapterDisposed(Backend, Name));
+        steps.ThrowIfAnyFailed();
     }
 
     /// <summary> Disposes the driver of an adapter that closes or could not be created; a failure of the driver is only logged </summary>

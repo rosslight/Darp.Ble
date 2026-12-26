@@ -141,7 +141,9 @@ public sealed class BleBroadcaster
         AdvertisingSet[] sets;
         lock (_lock)
             sets = [.. _sets];
+        var steps = new DisposalSteps();
         foreach (AdvertisingSet set in sets)
-            await set.DisposeAsync().ConfigureAwait(false);
+            await steps.RunAsync(() => set.DisposeAsync().AsTask()).ConfigureAwait(false);
+        steps.ThrowIfAnyFailed();
     }
 }
