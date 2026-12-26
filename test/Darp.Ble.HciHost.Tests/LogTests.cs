@@ -5,7 +5,7 @@ using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
-/// <summary> The log events of the HCI layer </summary>
+/// <summary> The log events of the HCI layer and its backend </summary>
 public sealed class LogTests
 {
     [Fact]
@@ -13,8 +13,8 @@ public sealed class LogTests
     {
         LoggerMessageAttribute[] events =
         [
-            .. typeof(HciDevice)
-                .Assembly.GetTypes()
+            .. new[] { typeof(HciDevice).Assembly, typeof(HciHostOptions).Assembly }
+                .SelectMany(assembly => assembly.GetTypes())
                 .SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
                 .Select(method => method.GetCustomAttribute<LoggerMessageAttribute>())
                 .OfType<LoggerMessageAttribute>(),

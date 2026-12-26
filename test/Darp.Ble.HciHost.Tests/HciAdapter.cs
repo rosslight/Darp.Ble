@@ -4,6 +4,7 @@ using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -17,21 +18,23 @@ internal static class HciAdapter
     public static BleManager Manager(
         FakeController controller,
         TimeProvider? time = null,
-        Action<HciHostOptions>? configure = null
+        Action<HciHostOptions>? configure = null,
+        ILoggerFactory? loggerFactory = null
     ) => new(builder => builder.AddHciHost(controller, options =>
                 {
                     options.Name = "Fake controller";
                     options.RandomAddress = Address;
                     configure?.Invoke(options);
-                }), timeProvider: time ?? new FakeTimeProvider());
+                }), loggerFactory, time ?? new FakeTimeProvider());
 
     public static async Task<BleAdapter> OpenAsync(
         FakeController controller,
         TimeProvider? time = null,
-        Action<HciHostOptions>? configure = null
+        Action<HciHostOptions>? configure = null,
+        ILoggerFactory? loggerFactory = null
     )
     {
-        IReadOnlyList<BleAdapterInfo> adapters = await Manager(controller, time, configure)
+        IReadOnlyList<BleAdapterInfo> adapters = await Manager(controller, time, configure, loggerFactory)
             .EnumerateAdaptersAsync(TestContext.Current.CancellationToken);
         BleAdapter adapter = await adapters[0].OpenAsync(TestContext.Current.CancellationToken);
         controller.StartRecording();

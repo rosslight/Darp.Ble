@@ -26,6 +26,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\UnobservedExceptions.cs" Link="UnobservedExceptions.cs" />
     <Compile Include="..\Shared\Watchdog.cs" Link="Watchdog.cs" />
+    <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Darp.Ble.Mock\Darp.Ble.Mock.csproj" />

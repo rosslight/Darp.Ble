@@ -231,7 +231,9 @@ public sealed class BleCentral
         ConnectedPeripheral[] connections;
         lock (_lock)
             connections = [.. _connections];
+        var steps = new DisposalSteps();
         foreach (ConnectedPeripheral connection in connections)
-            await connection.DisposeAsync().ConfigureAwait(false);
+            await steps.RunAsync(() => connection.DisposeAsync().AsTask()).ConfigureAwait(false);
+        steps.ThrowIfAnyFailed();
     }
 }

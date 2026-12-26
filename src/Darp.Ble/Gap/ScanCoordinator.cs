@@ -88,7 +88,9 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         );
     }
 
-    public async Task RemoveListenerAsync(ItemQueue<IGapAdvertisement> listener)
+    /// <summary> Ends one scan; the last one stops the radio </summary>
+    /// <returns> Why the radio could not stop, which is logged; null when it stopped or other scans still need it </returns>
+    public async Task<Exception?> RemoveListenerAsync(ItemQueue<IGapAdvertisement> listener)
     {
         listener.Complete();
         await _commands.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -102,8 +104,7 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
                 if (stop)
                     _run = null;
             }
-            if (stop)
-                await StopRadioAsync().ConfigureAwait(false);
+            return stop ? await TryStopRadioAsync().ConfigureAwait(false) : null;
         }
         finally
         {
@@ -255,7 +256,7 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             }
             foreach (ItemQueue<IGapAdvertisement> listener in listeners)
                 listener.Complete();
-            await StopRadioAsync().ConfigureAwait(false);
+            await TryStopRadioAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -297,6 +298,22 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         await _driver.StopScanAsync(CancellationToken.None).ConfigureAwait(false);
         _radioMayScan = false;
         _logger.LogScanStopped();
+    }
+
+    /// <summary> Stops the radio after its scans ended, which they did either way; a failure is only logged </summary>
+    /// <returns> Why the radio may still scan, so the next start stops it first; null once it stopped </returns>
+    private async Task<Exception?> TryStopRadioAsync()
+    {
+        try
+        {
+            await StopRadioAsync().ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception e)
+        {
+            _logger.LogScanStopFailed(e);
+            return e;
+        }
     }
 
     private void Deliver(RadioRun run, IGapAdvertisement advertisement)

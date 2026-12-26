@@ -301,8 +301,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             counted = _counted;
         }
         // A lost link is down already: code that catches the failures below sees the end everywhere
+        var steps = new DisposalSteps();
         if (!takeLinkDown)
-            OnLinkDown(info, counted);
+            steps.Run(() => OnLinkDown(info, counted));
         // Requests fail with this end from now on; the ones running end with the driver
         _requests.Close(info);
         // Streams deliver what they queued, then end the same way
@@ -313,6 +314,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             channel.End(info);
         // Off the caller's thread: a driver may report a disconnect from its read loop, and teardown calls back into it
         _ = Task.Run(() => TeardownAsync(info, takeLinkDown, counted));
+        steps.ThrowIfAnyFailed();
     }
 
     private async Task TeardownAsync(DisconnectInfo info, bool takeLinkDown, bool counted)
@@ -331,21 +333,34 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         }
         finally
         {
-            await _requests.DrainAsync().ConfigureAwait(false);
-            // The driver's disposal took the link down
-            if (takeLinkDown)
-                OnLinkDown(info, counted);
-            _central.Remove(this);
-            _released.TrySetResult();
+            try
+            {
+                await _requests.DrainAsync().ConfigureAwait(false);
+                // The driver's disposal took the link down
+                if (takeLinkDown)
+                    OnLinkDown(info, counted);
+            }
+            finally
+            {
+                // Whatever failed before, e.g. the app's logger: disposal waits for this
+                _central.Remove(this);
+                _released.TrySetResult();
+            }
         }
     }
 
     /// <summary> The link is down: the connection no longer counts as open and leaves the central's connections </summary>
     private void OnLinkDown(DisconnectInfo info, bool counted)
     {
-        if (counted)
-            Telemetry.Connections.Add(-1, Tags());
-        _logger.LogDisconnected(_peer, info.Reason);
-        _disconnected.TrySetResult(info);
+        try
+        {
+            if (counted)
+                Telemetry.Connections.Add(-1, Tags());
+            _logger.LogDisconnected(_peer, info.Reason);
+        }
+        finally
+        {
+            _disconnected.TrySetResult(info);
+        }
     }
 }

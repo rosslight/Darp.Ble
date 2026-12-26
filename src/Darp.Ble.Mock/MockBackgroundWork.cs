@@ -25,8 +25,8 @@ public sealed class MockBackgroundWork
     public TimeProvider TimeProvider { get; }
 
     /// <summary> Starts work that runs until the mock adapter closes </summary>
-    /// <param name="work"> The work; its token is cancelled when the mock adapter closes. A failure is logged and
-    /// thrown again when the mock adapter is disposed </param>
+    /// <param name="work"> The work; its token is cancelled when the mock adapter closes. A failure is only
+    /// logged, as closing an adapter never fails </param>
     /// <exception cref="ObjectDisposedException"> The mock adapter is closed </exception>
     public void Run(Func<CancellationToken, Task> work)
     {
@@ -48,33 +48,18 @@ public sealed class MockBackgroundWork
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
         catch (Exception e)
         {
-            // Logged now, since nobody sees it before the mock adapter is disposed
+            // Nobody awaits the work before the mock adapter closes, and closing does not fail
             _logger.LogBackgroundWorkFailed(e);
-            throw;
         }
     }
 
-    /// <summary> Takes no new work and waits for the running work, which the closing token ends; returns what failed </summary>
-    internal async Task<IReadOnlyList<Exception>> WhenStoppedAsync()
+    /// <summary> Takes no new work and waits for the running work, which the closing token ends </summary>
+    internal Task WhenStoppedAsync()
     {
-        Task[] running;
         lock (_lock)
         {
             _closed = true;
-            running = [.. _running];
+            return Task.WhenAll(_running);
         }
-        List<Exception> failures = [];
-        foreach (Task task in running)
-        {
-            try
-            {
-                await task.ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                failures.Add(e);
-            }
-        }
-        return failures;
     }
 }

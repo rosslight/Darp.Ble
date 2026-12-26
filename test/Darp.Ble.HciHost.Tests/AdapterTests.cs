@@ -1,7 +1,10 @@
 using Darp.Ble.Data;
+using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -62,6 +65,53 @@ public sealed class AdapterTests
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
 
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
+    }
+
+    [Fact]
+    public async Task AFailedSetupWhosePortDoesNotCloseEither_FailsOpeningWithTheSetupsFailure()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        controller.AnswerCommandComplete(HciOpCode.HCI_Reset, "01030C0C");
+        var closingFailure = new IOException("The port does not close");
+        var manager = new BleManager(
+            builder => builder.AddHciHost(new UnclosableTransport(controller, closingFailure)),
+            loggerFactory
+        );
+        BleAdapterInfo adapter = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
+
+        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+        loggerFactory.Entries.Single(entry => entry.EventId.Id == 2111).Exception.ShouldBeSameAs(closingFailure);
+    }
+
+    [Fact]
+    public async Task ClosingAnAdapterWhoseControllerFellSilent_CompletesAndClosesThePort()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        ValueTask<bool> scanning = scan.MoveNextAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: Token
+        );
+        controller.Hold(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        controller.Hold(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
+        controller.Hold(HciOpCode.HCI_LE_Remove_Advertising_Set);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await HciAdapter.TimeOutAsync(closing, time);
+
+        await closing.WaitAsync(TimeSpan.FromSeconds(5), Token);
+        (await scanning).ShouldBeFalse();
+        controller.IsClosed.ShouldBeTrue();
     }
 
     [Fact]
@@ -213,5 +263,22 @@ public sealed class AdapterTests
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
         exception.IsTransient.ShouldBeTrue();
         exception.InnerException.ShouldBeOfType<TimeoutException>();
+    }
+
+    /// <summary> A transport that works until it is closed </summary>
+    private sealed class UnclosableTransport(ITransportLayer transport, Exception failure) : ITransportLayer
+    {
+        private readonly ITransportLayer _transport = transport;
+        private readonly Exception _failure = failure;
+
+        public void Enqueue(IHciPacket packet) => _transport.Enqueue(packet);
+
+        public ValueTask InitializeAsync(
+            Action<HciPacket> onReceived,
+            Action<Exception> onError,
+            CancellationToken cancellationToken
+        ) => _transport.InitializeAsync(onReceived, onError, cancellationToken);
+
+        public ValueTask DisposeAsync() => ValueTask.FromException(_failure);
     }
 }

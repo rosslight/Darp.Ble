@@ -15,6 +15,7 @@ public interface IObserverDriver
     Task StartScanAsync(BleScanParameters parameters, IScanSink sink, CancellationToken cancellationToken);
 
     /// <summary> Stops the running scan. Must also succeed when the radio already stopped, e.g. after <see cref="IScanSink.OnFailed"/> </summary>
+    /// <remarks> When it fails after the app's last scan ended, the core only logs it and stops again before the next start </remarks>
     /// <param name="cancellationToken"> Cancels stopping </param>
     /// <returns> A task that completes once the radio stopped scanning </returns>
     Task StopScanAsync(CancellationToken cancellationToken);

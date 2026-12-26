@@ -41,6 +41,19 @@ internal static partial class Logging
     );
 
     [LoggerMessage(
+        EventId = 1003,
+        EventName = "AdapterCleanupFailed",
+        Level = LogLevel.Warning,
+        Message = "The driver of adapter {AdapterName} of backend {Backend} could not be released completely"
+    )]
+    public static partial void LogAdapterCleanupFailed(
+        this ILogger logger,
+        string backend,
+        string? adapterName,
+        Exception exception
+    );
+
+    [LoggerMessage(
         EventId = 1100,
         EventName = "ScanStarted",
         Level = LogLevel.Debug,
@@ -73,6 +86,14 @@ internal static partial class Logging
         Message = "A scan ended because its queue of {Capacity} advertisements was full"
     )]
     public static partial void LogScanQueueOverflow(this ILogger logger, int capacity);
+
+    [LoggerMessage(
+        EventId = 1105,
+        EventName = "ScanStopFailed",
+        Level = LogLevel.Warning,
+        Message = "The radio scan could not be stopped after its last scan ended; the radio may still scan"
+    )]
+    public static partial void LogScanStopFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(
         EventId = 1200,
@@ -109,6 +130,18 @@ internal static partial class Logging
         Message = "Advertising set {Address} stopped because of an error"
     )]
     public static partial void LogAdvertisingFailed(this ILogger logger, BleAddress address, Exception exception);
+
+    [LoggerMessage(
+        EventId = 1204,
+        EventName = "AdvertisingCleanupFailed",
+        Level = LogLevel.Warning,
+        Message = "Stopping or removing the disposed advertising set {Address} failed"
+    )]
+    public static partial void LogAdvertisingCleanupFailed(
+        this ILogger logger,
+        BleAddress address,
+        Exception exception
+    );
 
     [LoggerMessage(
         EventId = 1300,
