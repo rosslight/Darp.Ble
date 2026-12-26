@@ -375,7 +375,7 @@ internal sealed partial class AttServer : IDisposable
             _link.OnIndicationConfirmed();
             return;
         }
-        // Every other request gets an answer. One the server serves only comes here when its fields could not be read
+        // Every other request gets an answer. One the server serves only comes here when its length does not fit its fields
         if (IsRequest(opCode) && _link.TryStartRequest())
         {
             AttErrorCode error = IsServed(opCode)
