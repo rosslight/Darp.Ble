@@ -52,6 +52,7 @@ internal sealed class HciHostRemoteService(HciHostConnectionDriver connection, u
     }
 
     /// <summary> The value a declaration announces: properties (1), the value's handle (2) and its UUID as ATT sends it </summary>
+    /// <remarks> A value outside of its characteristic would make this one use the value and the descriptors of another </remarks>
     private static DiscoveredAttribute ReadDeclaration(DiscoveredAttribute declaration, ushort endHandle)
     {
         ReadOnlyMemory<byte> bytes = declaration.Value;
@@ -63,6 +64,13 @@ internal sealed class HciHostRemoteService(HciHostConnectionDriver connection, u
             );
         }
         ushort valueHandle = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Span[1..]);
+        if (valueHandle <= declaration.Handle || valueHandle > endHandle)
+        {
+            throw AttClient.MalformedAnswer(
+                AttOpCode.ATT_READ_BY_TYPE_REQ,
+                $"the characteristic from 0x{declaration.Handle:X4} to 0x{endHandle:X4} has its value at 0x{valueHandle:X4}"
+            );
+        }
         return new DiscoveredAttribute(valueHandle, endHandle, bytes[3..]);
     }
 }
