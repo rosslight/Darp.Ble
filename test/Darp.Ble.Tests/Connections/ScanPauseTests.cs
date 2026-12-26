@@ -83,6 +83,63 @@ public sealed class ScanPauseTests
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
     }
 
+    [Theory]
+    [InlineData(false, 0x03, BleConnectErrorKind.Rejected)]
+    [InlineData(true, null, BleConnectErrorKind.TimedOut)]
+    [InlineData(false, null, BleConnectErrorKind.Unreachable)]
+    public async Task ARadioScanThatCannotPause_FailsTheConnect(
+        bool isTransient,
+        int? nativeCode,
+        BleConnectErrorKind kind
+    )
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        var failure = new BleException("The radio does not stop", isTransient, nativeCode, innerException: null);
+        _observer.StopFailure = failure;
+
+        Exception? thrown = await Record.ExceptionAsync(() => ConnectAsync(adapter));
+
+        // Closing the adapter stops the radio again
+        _observer.StopFailure = null;
+        BleConnectException exception = thrown.ShouldBeOfType<BleConnectException>();
+        exception.Kind.ShouldBe(kind);
+        exception.NativeCode.ShouldBe(nativeCode);
+        exception.InnerException.ShouldBeSameAs(failure);
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task ACancelledConnect_IsCancelled_AlsoWhenTheRadioScanCannotPause()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        var holdStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _observer.HoldStop = holdStop;
+        _observer.StopFailure = new BleException("The radio does not stop");
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            BleAddress.NewRandomStaticAddress(),
+            cancellationToken: cancel.Token
+        );
+        await cancel.CancelAsync();
+
+        holdStop.SetResult();
+
+        Exception? thrown = await Record.ExceptionAsync(() => connecting);
+        // Closing the adapter stops the radio again
+        _observer.StopFailure = null;
+        thrown.ShouldBeAssignableTo<OperationCanceledException>();
+    }
+
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter) =>
         adapter.Central.ConnectAsync(BleAddress.NewRandomStaticAddress(), cancellationToken: Token);
 

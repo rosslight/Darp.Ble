@@ -14,10 +14,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Hci.Host;
 
-/// <summary> Provides the fatal exception raised by the transport layer. </summary>
+/// <summary> Provides why nothing can be exchanged with the controller any more. </summary>
 public sealed class HciTransportFailedEventArgs(Exception exception) : EventArgs
 {
-    /// <summary> The fatal transport exception. </summary>
+    /// <summary> The fatal exception of the transport, or one for a controller that reported a hardware error. </summary>
     public Exception Exception { get; } = exception;
 }
 
@@ -59,7 +59,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     private AclPacketQueue? _leAclPacketQueue;
     private bool _isResetDoneAtLeastOnce;
 
-    /// <summary>Raised when the transport encounters a fatal failure.</summary>
+    /// <summary>Raised once when the transport encounters a fatal failure or the controller behind it reports a hardware error.</summary>
     public event EventHandler<HciTransportFailedEventArgs>? TransportFailed;
 
     /// <summary>Gets the owning HCI device.</summary>
@@ -411,7 +411,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Why the transport failed, once it did </summary>
     internal Exception? TransportFailure => Volatile.Read(ref _transportFailure);
 
-    /// <summary> The transport reported that it failed, or it refused an ACL packet, after which no link works any more </summary>
+    /// <summary>
+    /// The transport reported that it failed, or it refused an ACL packet, after which no link works any more. Or the
+    /// controller reported a hardware error: it lost its links and does nothing until a reset, so nothing gets through either
+    /// </summary>
     private void OnTransportFailed(Exception exception)
     {
         // Only the first failure counts: the transport may report the one that refused a packet too
@@ -427,7 +430,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         finally
         {
             _leAclPacketQueue?.Close(exception);
-            _transportGone.Cancel();
+            // The commands that wait fail on other threads: what follows, up to the app's code, may close the adapter and
+            // must not block the read loop, which closing waits for
+            _ = _transportGone.CancelAsync();
         }
     }
 
@@ -490,6 +495,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 // The answer goes to the command in flight first, so a command that waits for room cannot take it
                 PublishMessage(evt);
                 OnNumHciCommandPackets(evt.NumHciCommandPackets);
+                break;
+            case HciEventCode.HCI_Hardware_Error
+                when HciHardwareErrorEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
+                LogEventPacketControllerToHost(evt, packet.DataBytes);
+                _logger?.LogHardwareError(evt.HardwareCode);
+                PublishMessage(evt);
+                OnTransportFailed(new HciHardwareErrorException(evt.HardwareCode));
                 break;
             case HciEventCode.HCI_Number_Of_Completed_Packets
                 when HciNumberOfCompletedPacketsEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):

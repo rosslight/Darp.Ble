@@ -2,31 +2,54 @@ using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Gap;
+using Darp.Utils.Messaging;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Connections;
 
-/// <summary> Connects to peripherals with the controller's extended create connection </summary>
-[System.Diagnostics.CodeAnalysis.SuppressMessage(
-    "Reliability",
-    "CA1001:Types that own disposable fields should be disposable",
-    Justification = "The semaphore never creates its wait handle"
-)]
-internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer) : ICentralDriver
+/// <summary>
+/// Connects to peripherals with the controller's extended create connection. Owns every link that comes up as a central
+/// until an attempt to connect hands it out; the ones no attempt waits for are taken down
+/// </summary>
+internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
 {
     private static readonly TimeSpan MinSupervisionTimeout = TimeSpan.FromMilliseconds(720);
 
-    private readonly HciDevice _device = device;
-    private readonly HciHostObserverDriver _observer = observer;
+    private readonly HciDevice _device;
+    private readonly HciHostObserverDriver _observer;
+    private readonly ILogger _logger;
+    private readonly IDisposable _subscription;
 
     // The controller initiates one connection at a time; further attempts wait for their turn.
     // Without its wait handle the semaphore holds nothing to dispose
 #pragma warning disable CA2213
     private readonly SemaphoreSlim _attempts = new(1, 1);
 #pragma warning restore CA2213
+
+    // Guards the fields below and the end of the attempt: the read loop reports the end while the caller may give up
+    private readonly Lock _lock = new();
+
+    // The attempt a caller waits for
+    private ConnectAttempt? _attempt;
+
+    // Whether the end of an earlier attempt, on which the caller gave up, was not reported yet
+    private bool _hasLeftover;
+
+    public HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer, ILogger logger)
+    {
+        _device = device;
+        _observer = observer;
+        _logger = logger;
+        _subscription = device.Host.Subscribe(this);
+        device.Host.TransportFailed += OnTransportFailed;
+    }
 
     public async Task<IConnectionDriver> ConnectAsync(
         BleAddress address,
@@ -61,31 +84,160 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         await _attempts.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var attempt = new ConnectAttempt(_device, sink, address);
+            var attempt = new ConnectAttempt(sink, address);
+            // Before the command, so a fast connection complete event cannot be missed
+            lock (_lock)
+                _attempt = attempt;
             try
             {
-                await StartAsync(address, interval, supervisionTimeout, cancellationToken).ConfigureAwait(false);
+                return await ConnectAsync(attempt, address, interval, supervisionTimeout, cancellationToken)
+                    .ConfigureAwait(false);
             }
-            catch (BleConnectException e) when (cancellationToken.IsCancellationRequested)
+            finally
             {
-                // Refused, nothing is left of the attempt; otherwise the controller may have started it
-                if (e.NativeCode is null)
-                    await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
-                throw new OperationCanceledException("Connecting was cancelled", cancellationToken);
-            }
-            try
-            {
-                return await attempt.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
-                throw;
+                End(attempt);
             }
         }
         finally
         {
             _attempts.Release();
+        }
+    }
+
+    private async Task<HciHostConnectionDriver> ConnectAsync(
+        ConnectAttempt attempt,
+        BleAddress address,
+        ushort interval,
+        ushort supervisionTimeout,
+        CancellationToken cancellationToken
+    )
+    {
+        attempt.MayRun = true;
+        try
+        {
+            await StartAsync(address, interval, supervisionTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Withdrawn before it was sent
+            attempt.MayRun = false;
+            throw;
+        }
+        catch (BleConnectException e)
+        {
+            // Refused, nothing is left of the attempt; otherwise the controller may have started it
+            attempt.MayRun = e.NativeCode is null;
+            if (!cancellationToken.IsCancellationRequested)
+                throw;
+            if (attempt.MayRun)
+                await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
+            throw new OperationCanceledException("Connecting was cancelled", cancellationToken);
+        }
+        try
+        {
+            return await attempt
+                .TakeLinkAsync(Timeout.InfiniteTimeSpan, _device.TimeProvider, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await CancelAsync(attempt, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary> Nobody waits for the attempt any more; what the controller still reports of it has no owner </summary>
+    private void End(ConnectAttempt attempt)
+    {
+        lock (_lock)
+        {
+            _attempt = null;
+            if (attempt is { MayRun: true, HasEnded: false })
+                _hasLeftover = true;
+        }
+        if (attempt.UntakenLink is { } link)
+            _ = TakeDownAsync(link);
+    }
+
+    [MessageSink]
+    private void OnCommandStatus(HciCommandStatusEvent hciEvent)
+    {
+        if (
+            hciEvent.CommandOpCode is not HciOpCode.HCI_LE_Extended_Create_Connection_V1
+            || hciEvent.Status is not HciCommandStatus.Success
+        )
+            return;
+        // The controller runs one attempt at a time, so with this one accepted, the one before is over. An answer does not
+        // tell its command: one that comes after its timeout, while the next attempt waits, is taken for the next one's
+        lock (_lock)
+            _hasLeftover = false;
+    }
+
+    [MessageSink]
+    private void OnConnectionComplete(HciLeEnhancedConnectionCompleteV1Event hciEvent)
+    {
+        bool isUp = hciEvent.Status is HciCommandStatus.Success;
+        // A link a central made to our peripheral role. Of a failed event only the status is valid
+        if (isUp && hciEvent.Role is not HciLeConnectionRole.Central)
+            return;
+        HciHostConnectionDriver link;
+        lock (_lock)
+        {
+            // The end of an earlier attempt comes before the controller accepts the next one
+            ConnectAttempt? attempt = _hasLeftover ? null : _attempt;
+            _hasLeftover = false;
+            if (!isUp)
+            {
+                attempt?.Fail(
+                    new BleConnectException(
+                        BleConnectErrorKind.Unreachable,
+                        $"The controller could not connect: {hciEvent.Status}",
+                        (int)hciEvent.Status
+                    )
+                );
+                return;
+            }
+            if (!_device.TryGetConnection(hciEvent.ConnectionHandle, out AclConnection? connection))
+                return;
+            if (attempt is not null && attempt.WaitsFor(hciEvent))
+            {
+#pragma warning disable CA2000 // Whoever takes the link from the attempt owns it
+                attempt.Succeed(new HciHostConnectionDriver(_device, connection, attempt.Sink));
+#pragma warning restore CA2000
+                return;
+            }
+#pragma warning disable CA2000 // Taking the link down disposes it
+            link = new HciHostConnectionDriver(_device, connection, sink: null);
+#pragma warning restore CA2000
+        }
+        _ = TakeDownAsync(link);
+    }
+
+    /// <summary> Takes a link down that nobody waits for. Otherwise it would stay up, and its peripheral could not be connected again </summary>
+    private async Task TakeDownAsync(HciHostConnectionDriver link)
+    {
+        _logger.LogUnownedLink(link.ConnectionHandle);
+        try
+        {
+            await link.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is BleException or ObjectDisposedException)
+        {
+            _logger.LogUnownedLinkStaysUp(e, link.ConnectionHandle);
+        }
+    }
+
+    private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
+    {
+        lock (_lock)
+        {
+            _attempt?.Fail(
+                new BleConnectException(
+                    BleConnectErrorKind.Unreachable,
+                    "The HCI transport failed while connecting",
+                    innerException: args.Exception
+                )
+            );
         }
     }
 
@@ -180,10 +332,10 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         try
         {
             raced = await attempt
-                .Task.WaitAsync(_device.Settings.CommandTimeout, _device.TimeProvider, CancellationToken.None)
+                .TakeLinkAsync(_device.Settings.CommandTimeout, _device.TimeProvider, CancellationToken.None)
                 .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is OperationCanceledException or BleConnectException)
+        catch (BleConnectException)
         {
             return null;
         }
@@ -206,5 +358,11 @@ internal sealed class HciHostCentralDriver(HciDevice device, HciHostObserverDriv
         {
             return e;
         }
+    }
+
+    public void Dispose()
+    {
+        _device.Host.TransportFailed -= OnTransportFailed;
+        _subscription.Dispose();
     }
 }

@@ -42,7 +42,7 @@ internal sealed class HciHostAdapterSource(
         try
         {
             return await HciHostAdapterDriver
-                .OpenAsync(device, _includeGattService, cancellationToken)
+                .OpenAsync(device, _includeGattService, context.LoggerFactory, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -75,9 +75,9 @@ internal sealed class HciHostAdapterSource(
         }
     }
 
-    /// <summary> Whether the controller did not answer in time or its port had an error, also as the cause of a failed command </summary>
+    /// <summary> Whether the controller did not answer in time or failed, or its port had an error, also as the cause of a failed command </summary>
     private static bool IsTransient(Exception exception) =>
-        exception is TimeoutException or IOException or UnauthorizedAccessException
+        exception is TimeoutException or IOException or UnauthorizedAccessException or HciHardwareErrorException
         || (exception.InnerException is { } cause && IsTransient(cause));
 
     /// <summary>
