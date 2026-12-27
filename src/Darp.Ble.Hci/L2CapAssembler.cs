@@ -29,7 +29,8 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
     private readonly ushort _connectionHandle = connectionHandle;
     private readonly ILogger<L2CapAssembler>? _logger = logger;
 
-    // The frame being assembled. One that has started may still be empty, as a start fragment may be
+    // The frame being assembled. One that has started may still be empty, as a start fragment may be;
+    // it never gets longer than its header announces
     private readonly List<byte> _frame = [];
     private bool _hasStarted;
 
@@ -65,19 +66,26 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         }
 
         int assembledLength = _frame.Count;
-        _frame.AddRange(fragment);
         if (_frame.Count < HeaderLength)
-            return;
+        {
+            int headerBytes = Math.Min(HeaderLength - _frame.Count, fragment.Length);
+            _frame.AddRange(fragment[..headerBytes]);
+            fragment = fragment[headerBytes..];
+            if (_frame.Count < HeaderLength)
+                return;
+        }
         int frameLength = HeaderLength + BinaryPrimitives.ReadUInt16LittleEndian(CollectionsMarshal.AsSpan(_frame));
-        if (_frame.Count < frameLength)
-            return;
-        _hasStarted = false;
-        if (_frame.Count > frameLength)
+        if (_frame.Count + fragment.Length > frameLength)
         {
             LogDropped("it is longer than its header announces", assembledLength, packet);
             _frame.Clear();
+            _hasStarted = false;
             return;
         }
+        _frame.AddRange(fragment);
+        if (_frame.Count < frameLength)
+            return;
+        _hasStarted = false;
         ReadOnlySpan<byte> frame = _frame.ToArray();
         // Before the subscribers run, so one that throws does not leave the frame behind
         _frame.Clear();

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Testing;
 using Darp.Utils.Messaging;
@@ -149,6 +150,38 @@ public sealed class L2CapAssemblerTests
         Start("0100400004");
 
         _received.Pdus.ShouldBe(["0040:04"]);
+    }
+
+    /// <summary> A fragment that fits no frame is not kept, so a peer cannot grow the buffer beyond what it announces </summary>
+    [Theory]
+    // 0xC000 bytes of payload announced, 4 bytes of them missing when 5 more arrive
+    [InlineData(0xC000, 192, 256, 5)]
+    // The fragment that completes the header brings too much at once
+    [InlineData(1, 2, 1, 1000)]
+    public void AFragmentBeyondTheFrame_IsDroppedWithoutBeingCopied(
+        int payloadLength,
+        int fragmentLength,
+        int fragmentCount,
+        int lastLength
+    )
+    {
+        var data = new byte[fragmentLength * fragmentCount];
+        BinaryPrimitives.WriteUInt16LittleEndian(data, (ushort)payloadLength);
+        for (var i = 0; i < fragmentCount; i++)
+        {
+            PacketBoundaryFlag flag = i is 0
+                ? PacketBoundaryFlag.FirstAutoFlushable
+                : PacketBoundaryFlag.ContinuingFragment;
+            _assembler.OnAclPacket(Packet(flag, data[(i * fragmentLength)..((i + 1) * fragmentLength)]));
+        }
+        HciAclPacket last = Packet(PacketBoundaryFlag.ContinuingFragment, new byte[lastLength]);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        _assembler.OnAclPacket(last);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        allocated.ShouldBe(0);
+        _received.Pdus.ShouldBeEmpty();
     }
 
     [Theory]
