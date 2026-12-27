@@ -521,9 +521,11 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
+        AclConnection? disconnectingBefore;
         // Before the transport gets it: the answer may come before the call returns
         lock (_roomLock)
         {
+            disconnectingBefore = _disconnecting;
             if (T.OpCode is HciOpCode.HCI_Disconnect)
             {
                 AclConnection? link = null;
@@ -545,7 +547,19 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             {
                 _unanswered.Remove(T.OpCode);
                 if (T.OpCode is HciOpCode.HCI_Disconnect)
+                {
                     TakeOpenDisconnect();
+                    // The disconnects still open are the ones from before, unless their link went down since
+                    if (
+                        _openDisconnects > 0
+                        && disconnectingBefore is not null
+                        && Device.TryGetConnection(disconnectingBefore.ConnectionHandle, out AclConnection? current)
+                        && current == disconnectingBefore
+                    )
+                    {
+                        _disconnecting = disconnectingBefore;
+                    }
+                }
                 if (_roomReports == roomReport)
                     _hasRoom = true;
             }

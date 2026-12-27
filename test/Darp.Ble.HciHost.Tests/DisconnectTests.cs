@@ -3,6 +3,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
@@ -350,14 +351,7 @@ public sealed class DisconnectTests
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         WeakReference connection = ConnectionOf(device);
-        Task disconnecting = device.Host.QueryCommandStatusAsync(
-            new HciDisconnectCommand
-            {
-                ConnectionHandle = Handle,
-                Reason = HciCommandStatus.RemoteUserTerminatedConnection,
-            },
-            cancellationToken: Token
-        );
+        Task disconnecting = SendDisconnectAsync(device, Handle);
         await HciAdapter.TimeOutAsync(disconnecting, time);
         await Should.ThrowAsync<TimeoutException>(disconnecting);
 
@@ -372,6 +366,43 @@ public sealed class DisconnectTests
         }
         connection.IsAlive.ShouldBeFalse();
     }
+
+    /// <summary> The second disconnect never reached the controller, so the refusal can only be for the first one </summary>
+    [Fact]
+    public async Task ARefusalThatComesAfterTheTransportRefusedAnotherDisconnect_StillFreesTheHandle()
+    {
+        const ushort otherHandle = 0x0002;
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, HciAdapter.Address.Value, HciSettings.Default, time, null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        await controller.PushAsync(HciAdapter.ConnectionComplete(otherHandle));
+        Task disconnecting = SendDisconnectAsync(device, Handle);
+        await HciAdapter.TimeOutAsync(disconnecting, time);
+        await Should.ThrowAsync<TimeoutException>(disconnecting);
+        // The controller has room for a command again, and its answer counts as lost
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => throw new IOException("The transport is busy"));
+        await Should.ThrowAsync<HciException>(() => SendDisconnectAsync(device, otherHandle));
+
+        await controller.PushAsync(UnknownLink());
+
+        device.TryGetConnection(Handle, out _).ShouldBeFalse();
+        device.TryGetConnection(otherHandle, out _).ShouldBeTrue();
+    }
+
+    private static Task SendDisconnectAsync(HciDevice device, ushort handle) =>
+        device.Host.QueryCommandStatusAsync(
+            new HciDisconnectCommand
+            {
+                ConnectionHandle = handle,
+                Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+            },
+            cancellationToken: Token
+        );
 
     // Not inlined, so no local of the test keeps the connection
     [MethodImpl(MethodImplOptions.NoInlining)]
