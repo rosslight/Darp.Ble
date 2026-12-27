@@ -1,10 +1,14 @@
+using System.Diagnostics;
+using System.Reflection;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -91,6 +95,33 @@ public sealed class AdvertisingSetEndTests
         await set.StartAsync(Token);
 
         starts.Sent.ShouldBe([0]);
+    }
+
+    /// <summary> The controller never reports the first disconnection, but gives the connection handle to the next central </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADisconnectionThatIsNotReported_DoesNotHideTheEndForTheNextCentral(bool endsBeforeTheLink)
+    {
+        bool isDebug =
+            typeof(HciDevice).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled is true;
+        Assert.SkipWhen(isDebug, "A Debug build of the host asserts that no link has the connection handle yet");
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [Link, End]);
+        await set.StartAsync(Token);
+        await PushAsync(controller, endsBeforeTheLink ? [End, Link] : [Link, End]);
+        var starts = new RecordedStarts(controller);
+
+        await set.StartAsync(Token);
+
+        starts.Sent.ShouldBe([0]);
+        // Closing waits for the first disconnection until a timeout
+        Task closing = adapter.DisposeAsync().AsTask();
+        await HciAdapter.TimeOutAsync(closing, time);
+        await closing.WithWatchdog();
     }
 
     private static HciMessage EndOf(byte advertisingHandle) => HciAdapter.SetTerminated(advertisingHandle, 1);

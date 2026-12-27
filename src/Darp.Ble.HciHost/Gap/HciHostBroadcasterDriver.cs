@@ -37,10 +37,12 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
     // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
     private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun, bool IsUp)> _linksWithoutSet = [];
-    private readonly Dictionary<ushort, (HciHostAdvertisingSetDriver? Set, byte Handle, int Run)> _setsWithoutLink = [];
+    private readonly Dictionary<ushort, SetEnd> _setsWithoutLink = [];
 
-    // The advertising handle of the set end that was taken for a link, by connection handle, while that link is up
-    private readonly Dictionary<ushort, byte> _takenEnds = [];
+    // The advertising handle of the set end that was taken for a link, by connection handle, until the link is down. A
+    // second end of that set is a repeated one, unless the disconnection is not reported: then it is the one for the next
+    // link, so it is kept until either comes
+    private readonly Dictionary<ushort, (byte Handle, SetEnd? Second)> _takenEnds = [];
 
     // Numbers the runs of all sets in the order they started. A link came through a run that started before it
     private int _lastRun;
@@ -179,15 +181,24 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     /// <summary> A central connected; called on the read loop once the core learned of it </summary>
     public void OnCentralConnected(ushort connectionHandle, ICentralConnectionDriver link)
     {
-        (HciHostAdvertisingSetDriver? Set, byte Handle, int Run) ended;
+        SetEnd ended;
         lock (_lock)
         {
-            if (!_setsWithoutLink.Remove(connectionHandle, out ended))
+            bool hasEnded = _setsWithoutLink.Remove(connectionHandle, out ended);
+            if (
+                _takenEnds.Remove(connectionHandle, out (byte Handle, SetEnd? Second) taken)
+                && taken.Second is { } second
+            )
+            {
+                hasEnded = true;
+                ended = second;
+            }
+            if (!hasEnded)
             {
                 _linksWithoutSet[connectionHandle] = (link, _lastRun, IsUp: true);
                 return;
             }
-            _takenEnds[connectionHandle] = ended.Handle;
+            _takenEnds[connectionHandle] = (ended.Handle, Second: null);
         }
         ended.Set?.OnStoppedByConnection(link, ended.Run);
     }
@@ -228,26 +239,33 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         (ICentralConnectionDriver Link, int LastRun, bool IsUp) connected;
         lock (_lock)
         {
-            // Reported twice. While the link is up, no other central can have its connection handle; kept, the second end
-            // would be taken for the next link
-            if (
-                _takenEnds.TryGetValue(hciEvent.ConnectionHandle, out byte taken)
-                && taken == hciEvent.AdvertisingHandle
-            )
+            set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
+            var ended = new SetEnd(set, hciEvent.AdvertisingHandle, set?.Run ?? 0);
+            bool isTaken = _takenEnds.TryGetValue(hciEvent.ConnectionHandle, out (byte Handle, SetEnd? Second) taken);
+            if (isTaken && taken.Handle == ended.Handle)
             {
+                _takenEnds[hciEvent.ConnectionHandle] = (taken.Handle, ended);
                 return;
             }
-            set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
             if (!_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected))
             {
-                _setsWithoutLink[hciEvent.ConnectionHandle] = (set, hciEvent.AdvertisingHandle, set?.Run ?? 0);
+                _setsWithoutLink[hciEvent.ConnectionHandle] = ended;
+                // The next link takes the latest end
+                if (isTaken)
+                    _takenEnds[hciEvent.ConnectionHandle] = (taken.Handle, Second: null);
                 return;
             }
             if (connected.IsUp)
-                _takenEnds[hciEvent.ConnectionHandle] = hciEvent.AdvertisingHandle;
+                _takenEnds[hciEvent.ConnectionHandle] = (ended.Handle, Second: null);
         }
         set?.OnStoppedByConnection(connected.Link, connected.LastRun);
     }
+
+    /// <summary> The controller reported that a central stopped a set </summary>
+    /// <param name="Set"> The set; null when it was removed meanwhile </param>
+    /// <param name="Handle"> The advertising handle </param>
+    /// <param name="Run"> The latest run of the set at that time </param>
+    private readonly record struct SetEnd(HciHostAdvertisingSetDriver? Set, byte Handle, int Run);
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
     {
