@@ -111,10 +111,12 @@ internal static class HciAdapter
     /// <summary> Lets every wait for the controller time out until the operation ended, however many follow each other </summary>
     public static async Task TimeOutAsync(Task operation, FakeTimeProvider time)
     {
-        for (var i = 0; i < 100 && !operation.IsCompleted; i++)
+        // In small steps: a command that waited for the lost answer to an earlier one has only half its timeout left, and on
+        // a busy machine the host needs a while to handle the answer
+        for (var i = 0; i < 200 && !operation.IsCompleted; i++)
         {
             await Task.Delay(20, TestContext.Current.CancellationToken);
-            time.Advance(TimeSpan.FromSeconds(1));
+            time.Advance(TimeSpan.FromSeconds(0.5));
         }
     }
 }

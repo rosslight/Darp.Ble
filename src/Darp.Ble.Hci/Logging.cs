@@ -264,6 +264,14 @@ internal static partial class Logging
     )]
     public static partial void LogHardwareError(this ILogger logger, byte hardwareCode);
 
+    [LoggerMessage(
+        EventId = 2103,
+        EventName = "LateCommandAnswer",
+        Level = LogLevel.Warning,
+        Message = "The controller answered {OpCode} only after the command had timed out; the answer is ignored"
+    )]
+    public static partial void LogLateCommandAnswer(this ILogger logger, HciOpCode opCode);
+
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {
         return logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { [name] = value });

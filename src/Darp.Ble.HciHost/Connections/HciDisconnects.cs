@@ -73,6 +73,7 @@ internal static class HciDisconnects
                         Reason = HciCommandStatus.RemoteUserTerminatedConnection,
                     },
                     "disconnect",
+                    onSent: null,
                     // Withdraws the command while it waits behind others
                     connection.DisconnectToken
                 )

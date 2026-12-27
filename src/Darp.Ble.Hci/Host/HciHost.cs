@@ -41,15 +41,28 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // Guards the fields below: the transport's thread reports the controller's room, the sending command takes it
     private readonly Lock _roomLock = new();
 
-    // Completed while the controller reported room for a command since the last one was sent (Core Vol 4 Part E 4.4).
+    // Whether the controller reported room for a command since the last one was sent (Core Vol 4 Part E 4.4).
     // Every Command Complete and Command Status reports it, also the ones for no command (opcode 0x0000). Commands go
     // one at a time, so one report of room is enough; a command that is never answered keeps the next one waiting
-    // for the controller's next report, which also keeps its late answer from answering the next command.
-    // After a reset there is room for one
-    private TaskCompletionSource _room = CompletedSource();
+    // for the controller's next report. After a reset there is room for one
+    private bool _hasRoom = true;
 
     // Counts the reports, so a command the transport refused gives its room back only if no report came since
     private int _roomReports;
+
+    // Completes with the next report
+    private TaskCompletionSource _nextReport = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // The commands the controller still has to answer: the one in flight and those that timed out, with the time their
+    // answer counts as lost. An answer names only the opcode, so a command waits for the answer to an earlier one with its
+    // opcode, but not for good: until 1.5 command timeouts after the earlier one was sent, and at least half a command
+    // timeout after its sender gave up. Counting from the sending gives the controller as long to answer a command that
+    // was sent late in its timeout. The price: a command with the same opcode, started about half a command timeout or
+    // less after the unanswered one was sent, can time out without being sent
+    private readonly Dictionary<HciOpCode, long> _unanswered = [];
+
+    // The command whose sender waits for the answer
+    private HciOpCode? _inFlight;
 
     // Cancelled when the transport failed, and why; set once on the transport's thread, read by every command
     private readonly CancellationTokenSource _transportGone = new();
@@ -197,6 +210,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Query a command expecting a <typeparamref name="TEvent"/> </summary>
     /// <param name="command"> The command to be sent </param>
     /// <param name="timeout"> The timeout waiting for the response. If null, a timeout of 5000 is assumed </param>
+    /// <param name="onSent"> Called once the transport took the command, before the returned task ends. From then on the controller may act on it, whatever the task says. Must not block </param>
     /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
     /// <typeparam name="TCommand"> The type of the command </typeparam>
     /// <typeparam name="TEvent"> The type of the event packet </typeparam>
@@ -207,7 +221,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     public async Task<TEvent> QueryCommandAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TEvent
-    >(TCommand command, TimeSpan? timeout, CancellationToken cancellationToken)
+    >(TCommand command, TimeSpan? timeout, Action? onSent, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TEvent : IHciEvent<TEvent>
     {
@@ -215,7 +229,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         timeout ??= Device.Settings.CommandTimeout;
         using var handler = new HciPacketInFlightHandler<TCommand, TEvent>(this);
         (TEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, cancellationToken)
+            .QueryAsync(command, timeout.Value, onSent, cancellationToken)
             .ConfigureAwait(false);
         activity?.Dispose();
         return response;
@@ -242,7 +256,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         timeout ??= Device.Settings.CommandTimeout;
         using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(this);
         (HciCommandCompleteEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, cancellationToken)
+            .QueryAsync(command, timeout.Value, onSent: null, cancellationToken)
             .ConfigureAwait(false);
         try
         {
@@ -271,68 +285,146 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         }
     }
 
-    /// <summary> Whether a command could be sent right away </summary>
-    internal bool IsCommandSlotFree
+    /// <summary> Whether the command could be sent right away </summary>
+    internal bool IsCommandSlotFree(HciOpCode opCode)
     {
-        get
-        {
-            lock (_roomLock)
-                return _packetInFlightSemaphore.CurrentCount > 0 && _room.Task.IsCompleted;
-        }
+        lock (_roomLock)
+            return _packetInFlightSemaphore.CurrentCount > 0 && _hasRoom && AnswerWait(opCode) == TimeSpan.Zero;
     }
 
-    /// <summary> Waits until no command is in flight and the controller has room for one, and takes the room </summary>
+    /// <summary> How long a command has to wait at most for the answer to an earlier one with the same opcode </summary>
+    private TimeSpan AnswerWait(HciOpCode opCode)
+    {
+        if (!_unanswered.TryGetValue(opCode, out long lostAt))
+            return TimeSpan.Zero;
+        TimeSpan left = Device.TimeProvider.GetElapsedTime(Device.TimeProvider.GetTimestamp(), lostAt);
+        // Timers count whole milliseconds
+        return left > TimeSpan.Zero ? TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)) : TimeSpan.Zero;
+    }
+
+    private long TimestampIn(TimeSpan delay) =>
+        Device.TimeProvider.GetTimestamp() + (long)(delay.TotalSeconds * Device.TimeProvider.TimestampFrequency);
+
+    /// <summary>
+    /// Waits until no command is in flight, the controller has room for one and answered an earlier one with the same
+    /// opcode, and takes the room
+    /// </summary>
     /// <remarks> The caller sends its command right away and gives the slot back with <see cref="ReleaseCommandSlot"/> </remarks>
     /// <returns> The report the room came from, which <see cref="EnqueuePacket{T}"/> needs to give it back </returns>
-    internal async Task<int> WaitForCommandSlotAsync(CancellationToken cancellationToken)
+    internal async Task<int> WaitForCommandSlotAsync(HciOpCode opCode, CancellationToken cancellationToken)
     {
-        await _packetInFlightSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        while (true)
         {
-            while (true)
+            await _packetInFlightSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            Task nextReport;
+            TimeSpan answerWait;
+            try
             {
-                // Also when there is room: a command cancelled before it goes is not sent
-                cancellationToken.ThrowIfCancellationRequested();
-                Task room;
-                lock (_roomLock)
+                while (true)
                 {
-                    if (_room.Task.IsCompleted)
+                    // Also when there is room: a command cancelled before it goes is not sent
+                    cancellationToken.ThrowIfCancellationRequested();
+                    lock (_roomLock)
                     {
-                        _room = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                        return _roomReports;
+                        answerWait = AnswerWait(opCode);
+                        if (_hasRoom && answerWait == TimeSpan.Zero)
+                        {
+                            _hasRoom = false;
+                            _inFlight = opCode;
+                            return _roomReports;
+                        }
+                        nextReport = _nextReport.Task;
+                        if (_hasRoom)
+                            break;
                     }
-                    room = _room.Task;
+                    await nextReport.WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
-                await room.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-        }
-        catch
-        {
+            catch
+            {
+                _packetInFlightSemaphore.Release();
+                throw;
+            }
+            // Only this command has to wait, so the others go first
             _packetInFlightSemaphore.Release();
-            throw;
+            try
+            {
+                await nextReport.WaitAsync(answerWait, Device.TimeProvider, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // The answer is lost
+            }
         }
     }
 
     /// <summary> Gives the slot taken with <see cref="WaitForCommandSlotAsync"/> back </summary>
-    internal void ReleaseCommandSlot() => _packetInFlightSemaphore.Release();
-
-    private void OnNumHciCommandPackets(byte numHciCommandPackets)
+    internal void ReleaseCommandSlot()
     {
         lock (_roomLock)
         {
-            _roomReports++;
-            if (numHciCommandPackets > 0)
-                _room.TrySetResult();
-            else if (_room.Task.IsCompleted)
-                _room = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // The sender may have waited longer than the command timeout
+            if (_inFlight is { } opCode && _unanswered.TryGetValue(opCode, out long lostAt))
+                _unanswered[opCode] = Math.Max(lostAt, TimestampIn(Device.Settings.CommandTimeout / 2));
+            _inFlight = null;
         }
+        _packetInFlightSemaphore.Release();
     }
 
-    private static TaskCompletionSource CompletedSource()
+    /// <summary>
+    /// Publishes an answer of the controller to the command in flight. The answer to one that timed out has no reader any
+    /// more, and taken for the answer to a later one it would be wrong, so it only gives room for the next command
+    /// </summary>
+    private void OnAnswer<T>(
+        in T answer,
+        HciOpCode opCode,
+        byte numHciCommandPackets,
+        ReadOnlyMemory<byte> packetPayloadBytes
+    )
+        where T : IHciEvent<T>
     {
-        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        source.SetResult();
-        return source;
+        bool isInFlight;
+        bool isLate = false;
+        lock (_roomLock)
+        {
+            isInFlight = _inFlight == opCode;
+            // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
+            if (isInFlight && IsSuccessfulReset(answer))
+                _unanswered.Clear();
+            // At once: a command with this opcode sent from here on waits for its own answer
+            if (!isInFlight)
+                isLate = TakeAnswer(opCode, numHciCommandPackets);
+        }
+        // Only now, as logging takes time in which another command may go
+        LogEventPacketControllerToHost(answer, packetPayloadBytes);
+        if (isLate)
+            _logger?.LogLateCommandAnswer(opCode);
+        if (!isInFlight)
+            return;
+        PublishMessage(answer);
+        // Last, so the next command cannot take the answer
+        lock (_roomLock)
+            TakeAnswer(opCode, numHciCommandPackets);
+    }
+
+    private static bool IsSuccessfulReset<T>(in T answer)
+        where T : IHciEvent<T> =>
+        answer
+            is HciCommandCompleteEvent
+            {
+                CommandOpCode: HciOpCode.HCI_Reset,
+                ReturnParameters.Span: [(byte)HciCommandStatus.Success, ..]
+            };
+
+    /// <summary> Notes that a command is answered and the room the controller reported with it; the caller holds the lock </summary>
+    /// <returns> Whether a command with the opcode was unanswered </returns>
+    private bool TakeAnswer(HciOpCode opCode, byte numHciCommandPackets)
+    {
+        _roomReports++;
+        _hasRoom = numHciCommandPackets > 0;
+        _nextReport.TrySetResult();
+        _nextReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _unanswered.Remove(opCode);
     }
 
     /// <summary> Sends a command; the caller holds the slot and the room <see cref="WaitForCommandSlotAsync"/> took </summary>
@@ -346,6 +438,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
+        // Before the transport gets it: the answer may come before the call returns
+        lock (_roomLock)
+            _unanswered[T.OpCode] = TimestampIn(Device.Settings.CommandTimeout * 1.5);
         try
         {
             _transportLayer.Enqueue(packet);
@@ -355,8 +450,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             // The command never reached the controller, so the room is still there, unless the controller reported since
             lock (_roomLock)
             {
+                _unanswered.Remove(T.OpCode);
                 if (_roomReports == roomReport)
-                    _room.TrySetResult();
+                    _hasRoom = true;
             }
             throw new HciException($"The HCI transport did not take {T.OpCode}", e);
         }
@@ -472,10 +568,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             case HciEventCode.HCI_Command_Complete
                 when HciCommandCompleteEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
-                LogEventPacketControllerToHost(evt, packet.DataBytes);
-                // The answer goes to the command in flight first, so a command that waits for room cannot take it
-                PublishMessage(evt);
-                OnNumHciCommandPackets(evt.NumHciCommandPackets);
+                OnAnswer(evt, evt.CommandOpCode, evt.NumHciCommandPackets, packet.DataBytes);
                 break;
             case HciEventCode.HCI_Disconnection_Complete
                 when HciDisconnectionCompleteEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
@@ -491,10 +584,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 break;
             case HciEventCode.HCI_Command_Status
                 when HciCommandStatusEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
-                LogEventPacketControllerToHost(evt, packet.DataBytes);
-                // The answer goes to the command in flight first, so a command that waits for room cannot take it
-                PublishMessage(evt);
-                OnNumHciCommandPackets(evt.NumHciCommandPackets);
+                OnAnswer(evt, evt.CommandOpCode, evt.NumHciCommandPackets, packet.DataBytes);
                 break;
             case HciEventCode.HCI_Hardware_Error
                 when HciHardwareErrorEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):

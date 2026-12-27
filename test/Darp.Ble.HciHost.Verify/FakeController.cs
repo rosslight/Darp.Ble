@@ -17,6 +17,9 @@ public sealed class FakeController : ITransportLayer
     private readonly Lock _lock = new();
     private readonly Dictionary<HciOpCode, Func<HciMessage, IEnumerable<HciMessage>>> _answers = [];
     private readonly List<HciMessage> _messages = [];
+
+    // The commands whose answers are not queued for the host yet
+    private readonly HashSet<HciMessage> _answering = new(ReferenceEqualityComparer.Instance);
     private readonly Channel<(HciMessage Message, TaskCompletionSource Delivered)> _toHost = Channel.CreateUnbounded<(
         HciMessage,
         TaskCompletionSource
@@ -41,6 +44,9 @@ public sealed class FakeController : ITransportLayer
         );
         Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
             [CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1)]
+        );
+        Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ =>
+            [HciMessage.CommandCompleteEventToHost("010E2000"), ConnectionCancelled()]
         );
     }
 
@@ -136,7 +142,11 @@ public sealed class FakeController : ITransportLayer
             {
                 HciMessage? command = _messages
                     .Skip(_recordFrom)
-                    .Where(message => message.Type is HciPacketType.HciCommand && OpCodeOf(message) == opCode)
+                    .Where(message =>
+                        message.Type is HciPacketType.HciCommand
+                        && OpCodeOf(message) == opCode
+                        && !_answering.Contains(message)
+                    )
                     .Skip(occurrence - 1)
                     .FirstOrDefault();
                 if (command is not null)
@@ -203,6 +213,30 @@ public sealed class FakeController : ITransportLayer
         return HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost);
     }
 
+    /// <summary> Lets waiters see the message; one that looked just before waits for this signal, not the next one </summary>
+    private void OnSent(HciMessage message)
+    {
+        lock (_lock)
+        {
+            _answering.Remove(message);
+            _sent.TrySetResult();
+            _sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary> The end of the attempt to connect, which follows the answer to its cancellation </summary>
+    private static HciMessage ConnectionCancelled() =>
+        HciMessages.HciLeEnhancedConnectionCompleteEvent(
+            connectionHandle: 0,
+            HciLeConnectionRole.Central,
+            peerAddressType: 0,
+            peerAddress: 0,
+            connectionInterval: 0,
+            peripheralLatency: 0,
+            supervisionTimeout: 0,
+            status: HciCommandStatus.UnknownConnectionIdentifier
+        );
+
     void ITransportLayer.Enqueue(IHciPacket packet)
     {
         if (packet.PacketType is HciPacketType.HciAclData && AclFailure is { } failure)
@@ -210,17 +244,16 @@ public sealed class FakeController : ITransportLayer
         // The host may reuse the packet's buffers once Enqueue returned, so the bytes are copied here
         var message = new HciMessage(HciDirection.HostToController, packet.PacketType, packet.ToArrayLittleEndian());
         Func<HciMessage, IEnumerable<HciMessage>>? answer = null;
-        TaskCompletionSource sent;
         lock (_lock)
         {
             _messages.Add(message);
-            sent = _sent;
-            _sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (message.Type is HciPacketType.HciCommand && !_answers.TryGetValue(OpCodeOf(message), out answer))
             {
-                sent.TrySetResult();
+                OnSent(message);
                 throw new InvalidOperationException($"The fake controller has no answer to {OpCodeOf(message)}");
             }
+            if (answer is not null)
+                _answering.Add(message);
         }
         if (answer is not null)
         {
@@ -232,11 +265,11 @@ public sealed class FakeController : ITransportLayer
             finally
             {
                 // Waiters see the command only once its answer is queued for the host
-                sent.TrySetResult();
+                OnSent(message);
             }
             return;
         }
-        sent.TrySetResult();
+        OnSent(message);
         if (message.Type is not HciPacketType.HciAclData)
             return;
         // Completed before the test can read the packet, so an answer the test pushes comes after it
@@ -256,7 +289,8 @@ public sealed class FakeController : ITransportLayer
     {
         _onReceived = onReceived;
         _onError = onError;
-        _loop = Task.Run(DeliverAsync, CancellationToken.None);
+        // A host may reset again
+        _loop ??= Task.Run(DeliverAsync, CancellationToken.None);
         return ValueTask.CompletedTask;
     }
 

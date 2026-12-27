@@ -29,6 +29,7 @@ internal sealed partial class HciPacketInFlightHandler<
     public async Task<(TResponse Response, Activity? Activity)> QueryAsync(
         TCommand command,
         TimeSpan timeout,
+        Action? onSent,
         CancellationToken cancellationToken
     )
     {
@@ -42,12 +43,14 @@ internal sealed partial class HciPacketInFlightHandler<
         {
             int roomReport;
             // Only log the time that is needed to enqueue the command if it actually has to wait.
-            Activity? enqueueActivity = !_host.IsCommandSlotFree
+            Activity? enqueueActivity = !_host.IsCommandSlotFree(TCommand.OpCode)
                 ? Logging.StartEnqueueCommandActivity(TCommand.OpCode, _host.Device.Address)
                 : null;
             try
             {
-                roomReport = await _host.WaitForCommandSlotAsync(linkedSource.Token).ConfigureAwait(false);
+                roomReport = await _host
+                    .WaitForCommandSlotAsync(TCommand.OpCode, linkedSource.Token)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
                 when (_host.TransportFailure is { } failure && !cancellationToken.IsCancellationRequested)
@@ -76,6 +79,7 @@ internal sealed partial class HciPacketInFlightHandler<
             {
                 _subscription = _host.Subscribe(this);
                 _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport);
+                onSent?.Invoke();
                 // Once sent, the controller acts on the command; the answer is awaited whatever the caller does,
                 // so the caller learns what the controller did, e.g. that it started to connect
                 TResponse result = await _completionSource.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
@@ -128,8 +132,6 @@ internal sealed partial class HciPacketInFlightHandler<
         // Another command's answer, or an event that only gives room for commands (opcode 0x0000).
         if (message.CommandOpCode != TCommand.OpCode)
             return;
-        // An answer names only the opcode: when a command timed out and a room report let the next one with the same
-        // opcode go, the late answer completes that one. Only a controller that already broke the timeout gets here
         if (_waitingForCommandComplete)
         {
             HciCommandCompleteEvent complete = message;
@@ -172,6 +174,8 @@ internal sealed partial class HciPacketInFlightHandler<
     public void Dispose()
     {
         _subscription?.Dispose();
-        _completionSource.TrySetCanceled();
+        // A refusal may come right after the timeout, when nobody waits for it; looking at the exception observes it
+        if (!_completionSource.TrySetCanceled())
+            _ = _completionSource.Task.Exception;
     }
 }

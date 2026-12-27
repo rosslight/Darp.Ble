@@ -1,11 +1,14 @@
+using System.Diagnostics;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
+using SetEventMask = Darp.Ble.Hci.Payload.Command.HciSetEventMaskCommand;
 using SetRandomAddress = Darp.Ble.Hci.Payload.Command.HciLeSetRandomAddressCommand;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -13,6 +16,9 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> Sending commands only while the controller has room for them (Core Vol 4 Part E 4.4) </summary>
 public sealed class CommandFlowTests
 {
+    // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
+    private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -40,21 +46,22 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        Task first = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        Task first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         time.Advance(TimeSpan.FromSeconds(5));
-        (await Should.ThrowAsync<BleException>(first)).IsTransient.ShouldBeTrue();
-        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
+        await Should.ThrowAsync<TimeoutException>(first);
+        controller.StartRecording();
 
-        Task second = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        Task second = SetEventMaskAsync(device);
         // The fake transport records commands as they are sent, so this needs no wait
-        int sentBeforeRoom = controller.Commands.Count(command => command == HciOpCode.HCI_LE_Set_Random_Address);
+        int sentBeforeRoom = controller.Commands.Count;
         await controller.PushAsync(FakeController.CommandStatus(HciOpCode.None));
         await second;
 
-        sentBeforeRoom.ShouldBe(1);
+        sentBeforeRoom.ShouldBe(0);
     }
 
     [Fact]
@@ -83,6 +90,256 @@ public sealed class CommandFlowTests
 
         sentBeforeTheLateAnswer.ShouldBe(1);
         (await second).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> An answer names only the opcode, so nothing else tells whose it is </summary>
+    [Fact]
+    public async Task ACommandThatTimedOut_HoldsBackTheNextWithItsOpCode_AlsoWhenTheControllerHasRoom()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        // Room for another command, although the first one is not answered
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(first);
+
+        // Another command goes
+        await SetEventMaskAsync(device);
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        // The first command's answer, Command Disallowed, comes late
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    [Fact]
+    public async Task ACommandWhoseEarlierAnswerIsMissing_HoldsBackNoOther_AndGoesOnceThatAnswerCountsAsLost()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+        controller.StartRecording();
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
+        HciOpCode[] sentBeforeItIsLost = [.. controller.Commands];
+        await HciAdapter.TimeOutAsync(second, time);
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+        sentBeforeItIsLost.ShouldBe([HciOpCode.HCI_Set_Event_Mask]);
+    }
+
+    /// <summary> The command times out soon after it was sent, but the controller has as long to answer it as any other </summary>
+    [Fact]
+    public async Task ACommandSentLateInItsTimeout_HoldsBackTheNextWithItsOpCode_AsLongAsItsAnswerMayCome()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_Set_Event_Mask);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        controller.StartRecording();
+        Task other = SetEventMaskAsync(device);
+        Task first = SetRandomAddressAsync(device, 1);
+        time.Advance(TimeSpan.FromSeconds(4));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01010C00"));
+        await other;
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(1));
+        await Should.ThrowAsync<TimeoutException>(first);
+
+        time.Advance(TimeSpan.FromSeconds(3));
+        // Sent at once, if it did not wait
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        // The first command's answer, Command Disallowed, comes four seconds after it was sent
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> The second command goes while the late answer to the first, whose time is just up, is still being handled </summary>
+    [Fact]
+    public async Task ALateAnswer_DoesNotEndTheWaitForTheAnswerToACommandSentSince()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        var handlingLateAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var secondIsSent = new ManualResetEventSlim();
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name != "LateCommandAnswer")
+                return;
+            handlingLateAnswer.TrySetResult();
+            secondIsSent.Wait(Watchdog, CancellationToken.None);
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(first);
+        time.Advance(TimeSpan.FromSeconds(2.499));
+        Task lateAnswer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+        await handlingLateAnswer.Task.WaitAsync(Watchdog, Token);
+        time.Advance(TimeSpan.FromSeconds(0.001));
+        Task second = SetRandomAddressAsync(device, 2);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        secondIsSent.Set();
+        await lateAnswer;
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(second);
+
+        Task<HciLeSetRandomAddressResult> third = SetRandomAddressAsync(device, 3);
+        // The second command's answer, Command Disallowed, comes late
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 3);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await third.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> The time of the first command is up between its late answer and whatever logging that answer takes </summary>
+    [Fact]
+    public async Task ALateAnswer_DoesNotAnswerACommandSentWhileItIsLogged()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        var loggingAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var secondIsSent = new ManualResetEventSlim();
+        var isLate = false;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (!isLate || !entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal))
+                return;
+            isLate = false;
+            loggingAnswer.TrySetResult();
+            secondIsSent.Wait(Watchdog, CancellationToken.None);
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(first);
+        time.Advance(TimeSpan.FromSeconds(2.499));
+        isLate = true;
+        // The first command's answer, Command Disallowed, comes late
+        Task lateAnswer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await loggingAnswer.Task.WaitAsync(Watchdog, Token);
+        time.Advance(TimeSpan.FromSeconds(0.001));
+
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        secondIsSent.Set();
+        await lateAnswer;
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    [Fact]
+    public async Task TheTimeForAnAnswer_StartsWhenTheCommandIsSent_NotWhenItsTurnCame()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        TimeSpan untilSent = TimeSpan.Zero;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            // Logged after the command got its turn, before it is sent
+            if (entry.EventId.Name != "PacketTransmission")
+                return;
+            time.Advance(untilSent);
+            untilSent = TimeSpan.Zero;
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        untilSent = TimeSpan.FromSeconds(1);
+        Task first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(4));
+        await Should.ThrowAsync<TimeoutException>(first);
+        // 7 seconds after the command was sent, 8 after its turn came
+        time.Advance(TimeSpan.FromSeconds(3));
+
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        // The first command's answer, Command Disallowed, comes late
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    [Fact]
+    public async Task AReset_EndsTheWaitForEarlierAnswers()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+
+        await device.Host.ResetAsync(Token);
+
+        HciLeSetRandomAddressResult result = await SetRandomAddressAsync(device, 2).WaitAsync(Watchdog, Token);
+        result.Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> The reset gives its turn up before its caller goes on </summary>
+    [Fact]
+    public async Task AReset_DoesNotEndTheWaitForTheAnswerToACommandSentRightAfterIt()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_Reset);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        controller.StartRecording();
+        using var firstIsSent = new ManualResetEventSlim();
+        using ActivityListener listener = HoldUpAfterReset(firstIsSent);
+        Task reset = device.Host.ResetAsync(Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Reset);
+        Task first = SetRandomAddressAsync(device, 1);
+        // The commands the reset goes on with time out later than the first one
+        time.Advance(TimeSpan.FromSeconds(1));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01030C00"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WaitAsync(Watchdog, Token);
+        firstIsSent.Set();
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        // Until the reset went on, its next command waits behind the first one
+        time.Advance(TimeSpan.FromSeconds(4));
+        await Should.ThrowAsync<TimeoutException>(first);
+        await reset.WaitAsync(Watchdog, Token);
+
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        // The first command's answer, Command Disallowed, comes late
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
     }
 
     [Fact]
@@ -156,6 +413,41 @@ public sealed class CommandFlowTests
 
         adapter.RandomAddress.ShouldBe(address);
     }
+
+    /// <summary> Holds up what follows a reset of this test, once the next command may go: the span of the reset ends in between </summary>
+    private static ActivityListener HoldUpAfterReset(ManualResetEventSlim goOn)
+    {
+        // Other tests run in the same process
+        var isThisTest = new AsyncLocal<bool> { Value = true };
+        var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Darp.Ble.Hci",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                isThisTest.Value ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            ActivityStopped = activity =>
+            {
+                if (isThisTest.Value && activity.GetTagItem("Name") is "HCI_RESET")
+                    goOn.Wait(Watchdog, CancellationToken.None);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        return listener;
+    }
+
+    /// <summary> Lets a command time out although the controller reported room for another; it answers the ones after it </summary>
+    private static async Task TimeOutWithRoomAsync(HciDevice device, FakeController controller, FakeTimeProvider time)
+    {
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(first);
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
+    }
+
+    private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
+        device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, timeout: null, Token);
 
     private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
         HciDevice device,

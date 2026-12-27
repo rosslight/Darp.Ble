@@ -206,9 +206,13 @@ public sealed class RefusedSettingsTests
         );
 
         Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
-        await HciAdapter.TimeOutAsync(changing, time);
+        // Not longer, so the stop that undoes the change does not time out while the host handles the connection
+        await Watchdog.UntilAsync(
+            () => enables.Sent.Length == 3,
+            step: () => time.Advance(TimeSpan.FromMilliseconds(20))
+        );
 
-        await Should.ThrowAsync<BleException>(changing);
+        await Should.ThrowAsync<BleException>(changing.WithWatchdog());
         enables.Sent.ShouldBe([false, true, false]);
         await DisconnectAsync(adapter, controller);
         await enables.ShouldEndWithAsync(set, autoRestart ? [false, true, false, true] : [false, true, false]);

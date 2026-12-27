@@ -35,13 +35,17 @@ internal static class HciCommands
     }
 
     /// <summary> Runs a command the controller only accepts; an event tells its outcome later </summary>
-    /// <inheritdoc cref="RunAsync" path="/param"/>
+    /// <param name="device"> The controller </param>
+    /// <param name="command"> The command </param>
+    /// <param name="action"> What the command does, as in "The controller could not start scanning" </param>
+    /// <param name="onSent"> Called once the command is sent; from then on the controller may act on it, whatever the returned task says </param>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
     /// <exception cref="BleException"> The command failed </exception>
     public static Task StartAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
-    >(this HciDevice device, TCommand command, string action, CancellationToken cancellationToken)
+    >(this HciDevice device, TCommand command, string action, Action? onSent, CancellationToken cancellationToken)
         where TCommand : unmanaged, IHciCommand =>
-        TranslateAsync(device.Host.QueryCommandStatusAsync(command, cancellationToken), action);
+        TranslateAsync(device.Host.QueryCommandStatusAsync(command, onSent, cancellationToken), action);
 
     /// <summary> Sets the random address, which the device keeps too </summary>
     /// <exception cref="BleException"> The command failed; the device keeps the address it had </exception>

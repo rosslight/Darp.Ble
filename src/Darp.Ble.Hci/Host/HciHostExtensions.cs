@@ -63,6 +63,7 @@ public static class HciHostExtensions
     /// </summary>
     /// <param name="hciHost">The host used to send the command.</param>
     /// <param name="command">The command to transmit.</param>
+    /// <param name="onSent">Called once the transport took the command, before the returned task ends. From then on the controller may act on it, whatever the task says. Must not block.</param>
     /// <param name="cancellationToken">Cancels the command while waiting for the response.</param>
     /// <typeparam name="TCommand">The HCI command type to send.</typeparam>
     /// <returns>A task that completes once the controller accepted the command; its outcome follows in another event.</returns>
@@ -71,10 +72,20 @@ public static class HciHostExtensions
     /// <exception cref="HciException">The transport failed or refused the command, or the answer could not be read.</exception>
     public static Task QueryCommandStatusAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
-    >(this HciHost hciHost, TCommand command = default, CancellationToken cancellationToken = default)
+    >(
+        this HciHost hciHost,
+        TCommand command = default,
+        Action? onSent = null,
+        CancellationToken cancellationToken = default
+    )
         where TCommand : unmanaged, IHciCommand
     {
         ArgumentNullException.ThrowIfNull(hciHost);
-        return hciHost.QueryCommandAsync<TCommand, HciCommandStatusEvent>(command, timeout: null, cancellationToken);
+        return hciHost.QueryCommandAsync<TCommand, HciCommandStatusEvent>(
+            command,
+            timeout: null,
+            onSent,
+            cancellationToken
+        );
     }
 }
