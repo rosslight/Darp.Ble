@@ -73,9 +73,11 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         int frameLength = HeaderLength + (ByteAt(0, fragment) | (ByteAt(1, fragment) << 8));
         if (length > frameLength)
         {
-            LogDropped("it is longer than its header announces", _frame.Count, packet);
+            int assembledLength = _frame.Count;
+            // Before logging, so a logger that throws does not leave the frame open
             _frame.Clear();
             _hasStarted = false;
+            LogDropped("it is longer than its header announces", assembledLength, packet);
             return;
         }
         _frame.AddRange(fragment);
