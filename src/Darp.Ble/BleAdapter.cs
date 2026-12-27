@@ -123,7 +123,7 @@ public sealed class BleAdapter : IAsyncDisposable
     /// handlers that each close the other's adapter, or a handler of a simulated mock peripheral that closes the mock adapter
     /// while it closes already
     /// </remarks>
-    /// <returns> A task that completes once the driver is disposed, and the handlers returned </returns>
+    /// <returns> A task that completes once the driver is disposed and, unless a handler or the disposal of a state calls it, the handlers returned and the states are disposed </returns>
     public ValueTask DisposeAsync()
     {
         // Handlers never wait for handlers: neither for itself nor for another one that closes the adapter too
