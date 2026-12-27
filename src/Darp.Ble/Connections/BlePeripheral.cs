@@ -212,7 +212,7 @@ public sealed class BlePeripheral
         _logger.LogCentralConnected(central.Peer);
         // A central that connects while the adapter closes is let go at once; after disposal the driver's own disposal ends it
         if (closed)
-            central.End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: !drained);
+            _ = central.End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: !drained);
     }
 
     internal void OnCentralDisconnected(ICentralConnectionDriver connection, DisconnectInfo info)
@@ -220,7 +220,7 @@ public sealed class BlePeripheral
         ConnectedCentral? central;
         lock (_lock)
             _centrals.TryGetValue(connection, out central);
-        central?.End(info, takeLinkDown: false);
+        _ = central?.End(info, takeLinkDown: false);
     }
 
     internal void Host(IHostedAttribute[] attributes)
@@ -318,6 +318,8 @@ public sealed class BlePeripheral
             // The driver only reports centrals and characteristics it got from the core
             if (
                 !_centrals.TryGetValue(connection, out ConnectedCentral? central)
+                // Only its link is still up
+                || central.Released.IsCompleted
                 || !_hosted.TryGetValue(definition, out IHostedAttribute? attribute)
             )
             {
@@ -414,13 +416,13 @@ public sealed class BlePeripheral
             await DisconnectAllAsync().ConfigureAwait(false);
     }
 
-    /// <summary> Disconnects the centrals known now, all at once: one that is out of range delays nobody else's end </summary>
+    /// <summary> Disconnects the centrals known now as the adapter closes, all at once: one that is out of range delays nobody else's end </summary>
     internal async Task DisconnectAllAsync()
     {
         ConnectedCentral[] centrals;
         lock (_lock)
             centrals = [.. _centrals.Values];
-        await Task.WhenAll(centrals.Select(central => central.EndAsync())).ConfigureAwait(false);
+        await Task.WhenAll(centrals.Select(central => central.CloseAsync())).ConfigureAwait(false);
     }
 
     /// <summary> Leaves the centrals that still connect to the driver, unless it still works for one </summary>

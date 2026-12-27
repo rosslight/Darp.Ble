@@ -45,6 +45,9 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
     // The links being taken down that nobody waits for, except closing the adapter
     private readonly List<Task> _takeDowns = [];
 
+    // The ones of them the controller did not take down; closing the adapter tries again
+    private readonly List<HciHostConnectionDriver> _stayingUp = [];
+
     public HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer, ILogger logger)
     {
         _device = device;
@@ -230,20 +233,40 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
     {
         var start = new TaskCompletionSource();
         _takeDowns.RemoveAll(task => task.IsCompleted);
+        _stayingUp.RemoveAll(stayingUp => stayingUp.IsDown);
         _takeDowns.Add(TakeDownAsync(link, start.Task));
         return start;
+    }
+
+    /// <summary> Tries once more to take down the links that nobody waits for and that stayed up; <see cref="DisposeAsync"/> waits for it </summary>
+    public void RetryTakeDowns()
+    {
+        lock (_lock)
+        {
+            // Not here: taking a link down logs and sends a command
+            foreach (HciHostConnectionDriver link in _stayingUp)
+                _takeDowns.Add(Task.Run(() => TakeDownAsync(link)));
+            _stayingUp.Clear();
+        }
     }
 
     private async Task TakeDownAsync(HciHostConnectionDriver link, Task start)
     {
         await start.ConfigureAwait(false);
         _logger.LogUnownedLink(link.ConnectionHandle);
+        await TakeDownAsync(link).ConfigureAwait(false);
+    }
+
+    private async Task TakeDownAsync(HciHostConnectionDriver link)
+    {
         try
         {
             await link.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
+            lock (_lock)
+                _stayingUp.Add(link);
             // Nobody else learns of it, and closing the adapter goes on
             _logger.LogUnownedLinkStaysUp(link.ConnectionHandle, e);
         }

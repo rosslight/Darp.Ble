@@ -16,6 +16,12 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> When set, connecting waits until the test completes it </summary>
     public TaskCompletionSource? HoldConnect { get; init; }
 
+    /// <summary> How many disposals of each connection fail </summary>
+    public int FailingDisposals { get; init; }
+
+    /// <summary> Runs once the link is up, before the core gets the connection </summary>
+    public Action? OnConnected { get; init; }
+
     /// <summary> When set, a cancelled connect says with it why the attempt could not be taken back </summary>
     public BleException? NotTakenBack { get; init; }
 
@@ -46,8 +52,9 @@ internal sealed class TestCentralDriver : ICentralDriver
         {
             throw new OperationCanceledException("Not taken back", NotTakenBack, cancellationToken);
         }
-        var connection = new TestConnectionDriver(sink);
+        var connection = new TestConnectionDriver(sink) { FailingDisposals = FailingDisposals };
         _connected.TrySetResult(connection);
+        OnConnected?.Invoke();
         return connection;
     }
 }

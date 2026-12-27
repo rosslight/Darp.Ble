@@ -51,6 +51,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         device.Host.TransportFailed += OnTransportFailed;
     }
 
+    /// <summary> Whether the link is down </summary>
+    public bool IsDown => _down.Task.IsCompleted;
+
     /// <summary> The controller's handle of the link </summary>
     public ushort ConnectionHandle => _connection.ConnectionHandle;
 
@@ -318,7 +321,10 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void Error(AttOpCode opCode, ushort handle, AttErrorCode code) =>
         _connection.EnqueueGattErrorResponse(opCode, handle, code, null);
 
-    /// <summary> Takes the link down unless it is down already; the core has failed this connection's operations before </summary>
+    /// <summary>
+    /// Takes the link down unless it is down already; the core has failed this connection's operations before. A link that
+    /// stays up still reports its end, so another try learns of it before the handle can go to the next link
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         try
@@ -329,9 +335,16 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         {
             // Also when disconnecting failed: nothing answers on a released link
             Client.End(new BleException("The connection was released"));
-            _device.Host.TransportFailed -= OnTransportFailed;
             _assemblerSubscription.Dispose();
-            _hostSubscription.Dispose();
+            // Waits by itself: a link that stayed up may go down later without another disposal
+            _ = StopListeningOnceDownAsync();
         }
+    }
+
+    private async Task StopListeningOnceDownAsync()
+    {
+        await _down.Task.ConfigureAwait(false);
+        _device.Host.TransportFailed -= OnTransportFailed;
+        _hostSubscription.Dispose();
     }
 }

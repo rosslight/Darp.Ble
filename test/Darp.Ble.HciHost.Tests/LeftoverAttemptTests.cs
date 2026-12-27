@@ -313,6 +313,36 @@ public sealed class LeftoverAttemptTests
     }
 
     [Fact]
+    public async Task ClosingTheAdapter_TriesOnceMoreToEndALateLinkThatStayedUp()
+    {
+        await using var controller = new FakeController();
+        using var staysUp = new ManualResetEventSlim();
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "UnownedLinkStaysUp")
+                staysUp.Set();
+        });
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        await controller.PushAsync(LateLink);
+        staysUp.Wait(Watchdog, Token).ShouldBeTrue();
+        controller.StartRecording();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+
+        controller.IsClosed.ShouldBeFalse();
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(Late, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
+        await closing.WaitAsync(Watchdog, Token);
+        controller.Commands.ShouldBe([HciOpCode.HCI_Disconnect]);
+    }
+
+    [Fact]
     public async Task ALinkThatComesUpWhileTheAdapterCloses_IsTakenDownToo()
     {
         await using var controller = new FakeController();

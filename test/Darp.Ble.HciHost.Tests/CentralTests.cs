@@ -280,6 +280,7 @@ public sealed class CentralTests
             service.AddCharacteristic(0x2A19, GattProperty.Read, [80])
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var unplug = new Unplug(controller);
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
         RemoteGattCharacteristic level = (
             await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
