@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Darp.Ble.Backends;
+using Darp.Ble.Connections;
 
 namespace Darp.Ble.Tests.Connections;
 
@@ -29,6 +30,9 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     /// <summary> When set, disposal ends the running operations, then waits until the test completes it </summary>
     public TaskCompletionSource? HoldDispose { get; set; }
 
+    /// <summary> When set, a discovery that fails tells the driver that the link is lost, which it reports before the discovery ends </summary>
+    public DisconnectInfo? LostLinkOfFailedDiscovery { get; set; }
+
     /// <summary> Runs when the core hands an operation over, while its call to the driver still runs </summary>
     public Action<PendingRequest>? OnHandOver { get; set; }
 
@@ -38,8 +42,20 @@ internal sealed class TestConnectionDriver : IConnectionDriver
 
     public Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request) => Task.FromResult(Math.Min(clientMtu, 247));
 
-    public async Task<IReadOnlyList<IRemoteServiceDriver>> DiscoverServicesAsync(GattRequest request) =>
-        (IReadOnlyList<IRemoteServiceDriver>?)await HandOver("discovery", request).Done.ConfigureAwait(false) ?? [];
+    public async Task<IReadOnlyList<IRemoteServiceDriver>> DiscoverServicesAsync(GattRequest request)
+    {
+        PendingRequest pending = HandOver("discovery", request);
+        try
+        {
+            return (IReadOnlyList<IRemoteServiceDriver>?)await pending.Done.ConfigureAwait(false) ?? [];
+        }
+        catch (Exception) when (LostLinkOfFailedDiscovery is { } info)
+        {
+            // The core may dispose this driver right away; the discovery keeps the failure it already has
+            Sink.OnDisconnected(info);
+            throw;
+        }
+    }
 
     /// <summary> Records a request the core handed over </summary>
     public PendingRequest HandOver(string kind, GattRequest request) => Record(new PendingRequest(this, kind, request));

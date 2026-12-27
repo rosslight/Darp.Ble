@@ -227,8 +227,8 @@ public sealed class RequestQueueTests
         PendingRequest request = await driver.NextRequestAsync(Token);
         var info = new DisconnectInfo(DisconnectReason.ConnectionTimeout);
         var failure = new BleException("The device cannot be reached");
+        driver.LostLinkOfFailedDiscovery = info;
 
-        driver.Sink.OnDisconnected(info);
         request.Fail(failure);
 
         BleDisconnectedException exception = await Should.ThrowAsync<BleDisconnectedException>(() => discovery);

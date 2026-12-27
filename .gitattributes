@@ -1,0 +1,2 @@
+# Verify rejects snapshots with other line endings, which a checkout on Windows would give them
+*.verified.txt text eol=lf working-tree-encoding=UTF-8
