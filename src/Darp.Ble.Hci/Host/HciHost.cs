@@ -394,7 +394,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Lets a command end once its timeout and the time it was held back are over </summary>
     private void SetDeadline(CancellationTokenSource timeoutSource, long startedAt, TimeSpan timeout, TimeSpan heldBack)
     {
-        // Infinite. A token source also takes fractions of a millisecond below -1 ms for it, and nothing lower
+        // Negative means infinite: a token source drops the fraction of -1.5 ms, and refuses -2 ms and less
         if (timeout < TimeSpan.Zero)
             return;
         TimeSpan left = ToWholeMilliseconds(timeout + heldBack - Device.TimeProvider.GetElapsedTime(startedAt));

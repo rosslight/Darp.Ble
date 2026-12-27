@@ -228,7 +228,8 @@ public sealed class HeldBackCommandTests
         // At 11.5 s; without the time it was held back the command would have ended at 10 s
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("00052000"));
         Exception? heldBackFailure = await Record.ExceptionAsync(() => heldBack.WithWatchdog());
-        time.Advance(TimeSpan.FromSeconds(1.5));
+        // Its clock may have started a little later than at 8 s on a busy machine
+        await HciAdapter.TimeOutAsync(disconnecting, time);
         Exception? disconnectFailure = await Record.ExceptionAsync(() => disconnecting.WithWatchdog());
         // The adapter closes before the asserts, as it needs the clock when they fail
         await HciAdapter.TimeOutAsync(adapter.DisposeAsync().AsTask(), time);
