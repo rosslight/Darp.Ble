@@ -342,8 +342,8 @@ public sealed class ConnectedCentral
             _subscriptions.Clear();
         }
         // No handler or notification starts from now on
-        Task handlersReturned = _handlers.CloseAndWaitAsync();
         _notifications.Close();
+        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelHandlersAsync());
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
@@ -359,7 +359,8 @@ public sealed class ConnectedCentral
     {
         // Every step runs, also when the app's logger throws: disposal and the app wait for the end of this connection
         var steps = new DisposalSteps();
-        await steps.RunAsync(CancelHandlersAsync).ConfigureAwait(false);
+        // The app's code never delays the end of the link: a handler that ignores its cancellation or blocks in reaction to
+        // it delays only the release of this connection's state
         if (takeLinkDown)
             await steps.RunAsync(TakeLinkDownAsync).ConfigureAwait(false);
         bool counted;
@@ -371,7 +372,6 @@ public sealed class ConnectedCentral
         // Before the handlers returned: a handler that awaits the end of its own central must not wait for itself
         _disconnected.TrySetResult(info);
 
-        // A handler that ignores its token delays only the release of this connection's state
         await steps.RunAsync(() => handlersReturned).ConfigureAwait(false);
         await steps.RunAsync(() => slowHandlers.DisposeAsync().AsTask()).ConfigureAwait(false);
         await steps.RunAsync(_notifications.CloseAndWaitAsync).ConfigureAwait(false);
@@ -388,12 +388,12 @@ public sealed class ConnectedCentral
     {
         try
         {
-            // Here, not in End: cancellation callbacks of the app must not run on the driver's thread
+            // Runs the app's cancellation callbacks on another thread; End may run on the driver's
             await _lifetime.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            // A failing callback of the app must not keep the link up
+            // A failing callback of the app must not keep the state from being released
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
     }
