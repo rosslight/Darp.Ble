@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
@@ -251,6 +253,32 @@ public sealed class StalledLinkTests
         loggerFactory.Entries.ShouldNotContain(entry => entry.EventId.Name == "StalledLink");
         paused.Disconnected.IsCompleted.ShouldBeFalse();
         other.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
+    /// <summary> The host can be disposed without its device </summary>
+    [Fact]
+    public async Task ADisposedHost_ReportsNoStalledLink()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0002));
+        device.TryGetConnection(0x0001, out AclConnection? stalled).ShouldBeTrue();
+        device.TryGetConnection(0x0002, out AclConnection? other).ShouldBeTrue();
+        var reports = 0;
+        stalled.Stalled += (_, _) => reports++;
+        controller.CompletePacketsAutomatically = false;
+        var write = new AttWriteCmd { Handle = 0x0003, Value = new byte[1] };
+        for (var i = 0; i < 3; i++)
+            await stalled.SendGattPacketAsync(write, onHandOff: null, Token);
+        Task waiting = other.SendGattPacketAsync(write, onHandOff: null, Token).AsTask();
+
+        device.Host.Dispose();
+        _time.Run(StallTimeout);
+
+        waiting.IsCompleted.ShouldBeFalse();
+        reports.ShouldBe(0);
     }
 
     /// <summary> The controller refuses to take the link down at first; the others still need its buffers </summary>

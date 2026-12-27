@@ -811,6 +811,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
 
     public void Dispose()
     {
+        _leAclPacketQueue?.Dispose();
         _transportGone.Dispose();
         _packetInFlightSemaphore.Dispose();
     }

@@ -24,6 +24,7 @@ internal sealed class LinkDisconnector
     // Whether the link is being taken down because it stalled
     private bool _hasStalled;
 
+    /// <summary> Takes the link down from now on when it stalled </summary>
     /// <param name="connection"> The link </param>
     /// <param name="down"> Completes once the owner of the link knows that it is down </param>
     /// <param name="logger"> Logs a link that stalled </param>
