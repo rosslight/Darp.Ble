@@ -389,6 +389,28 @@ public sealed class ClosingTests
         driver.DisposeCount.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task ClosingAnAdapter_EndsItsSetsWithoutWaitingForOneThatIsStillCreated()
+    {
+        var broadcaster = new TestBroadcasterDriver();
+        BleAdapter adapter = await OpenAsync(new TestAdapterDriver { Broadcaster = broadcaster });
+        Task<AdvertisingSet> CreateAsync() =>
+            adapter.Broadcaster.CreateAdvertisingSetAsync(new AdvertisingParameters(), cancellationToken: Token);
+        await CreateAsync();
+        TestAdvertisingSetDriver existing = broadcaster.Sets.ShouldHaveSingleItem();
+        broadcaster.HoldCreation = new TaskCompletionSource();
+        Task creating = CreateAsync();
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await Watchdog.UntilAsync(() => existing.Calls.Contains("dispose"));
+
+        closing.IsCompleted.ShouldBeFalse();
+        broadcaster.HoldCreation.SetResult();
+        await closing.WithWatchdog();
+        await Should.ThrowAsync<ObjectDisposedException>(creating);
+        broadcaster.Sets[1].Calls.ShouldBe(["dispose"]);
+    }
+
     /// <summary> Opens an adapter that hosts a characteristic; writing it runs the handler </summary>
     private async Task<BleAdapter> HostAsync(Func<BleAdapter, ConnectedCentral, CancellationToken, Task> onWrite)
     {
