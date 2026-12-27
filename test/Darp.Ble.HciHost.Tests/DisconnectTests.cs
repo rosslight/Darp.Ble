@@ -1,9 +1,13 @@
+using System.Runtime.CompilerServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
+using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
+using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
@@ -299,11 +303,82 @@ public sealed class DisconnectTests
         await controller.PushAsync(UnknownLink());
 
         await ShouldBeServedAsync(controller, thirdHandle);
-        // Only the third disconnect is still unanswered, so the next refusal is for it
-        await controller.PushAsync(UnknownLink());
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(thirdHandle));
         await disconnectingThird.WaitAsync(Watchdog, Token);
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(secondHandle));
         await disconnectingSecond.WaitAsync(Watchdog, Token);
+    }
+
+    /// <summary> The controller answers the second disconnect before the first one </summary>
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    public async Task ARefusalThatComesAfterTheAnswerToALaterDisconnect_LeavesTheLaterLinkUp(HciLeConnectionRole role)
+    {
+        const ushort laterHandle = 0x0002;
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        var time = new FakeTimeProvider();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var unplug = new Unplug(controller);
+        Link later = await ConnectAsync(adapter, controller, role, laterHandle);
+        ConnectedCentral earlier = await ConnectCentralAsync(adapter, controller, Handle);
+        Task disconnecting = earlier.DisconnectAsync(Token);
+        await HciAdapter.TimeOutAsync(disconnecting, time);
+        await Should.ThrowAsync<BleException>(disconnecting);
+        // The controller has room for a command again, and its answer counts as lost
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        time.Advance(TimeSpan.FromSeconds(5));
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        await Should.ThrowAsync<BleException>(() => later.DisconnectAsync().WaitAsync(Watchdog, Token));
+
+        await controller.PushAsync(UnknownLink());
+
+        await ShouldBeServedAsync(controller, laterHandle);
+    }
+
+    [Fact]
+    public async Task ADisconnectThatIsNeverAnswered_DoesNotKeepTheEndedConnection()
+    {
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, HciAdapter.Address.Value, HciSettings.Default, time, null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        WeakReference connection = ConnectionOf(device);
+        Task disconnecting = device.Host.QueryCommandStatusAsync(
+            new HciDisconnectCommand
+            {
+                ConnectionHandle = Handle,
+                Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+            },
+            cancellationToken: Token
+        );
+        await HciAdapter.TimeOutAsync(disconnecting, time);
+        await Should.ThrowAsync<TimeoutException>(disconnecting);
+
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
+
+        // Other threads may still be leaving the code that used the connection
+        for (var i = 0; i < 50 && connection.IsAlive; i++)
+        {
+            await Task.Delay(10, Token);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        connection.IsAlive.ShouldBeFalse();
+    }
+
+    // Not inlined, so no local of the test keeps the connection
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference ConnectionOf(HciDevice device)
+    {
+        device.TryGetConnection(Handle, out AclConnection? connection).ShouldBeTrue();
+        return new WeakReference(connection);
     }
 
     /// <summary> The host gave the first disconnect up without an answer, but both are for the same link </summary>
@@ -338,6 +413,7 @@ public sealed class DisconnectTests
 
         (await Task.WhenAny(disconnecting, Task.Delay(Watchdog, Token))).ShouldBe(disconnecting);
         await disconnecting;
+        controller.Commands.Count(opCode => opCode is HciOpCode.HCI_Disconnect).ShouldBe(2);
     }
 
     /// <summary> The end of the link came before the late refusal, which changes nothing then but stays visible </summary>
@@ -496,7 +572,7 @@ public sealed class DisconnectTests
         ushort handle
     )
     {
-        var peer = BleAddress.CreateRandomAddress((UInt48)(0xA1A2A3A4A500UL + handle));
+        var peer = BleAddress.CreateRandomAddress((Data.UInt48)(0xA1A2A3A4A500UL + handle));
         await controller.PushAsync(
             HciAdapter.ConnectionComplete(handle, role: HciLeConnectionRole.Peripheral, peer: peer)
         );
