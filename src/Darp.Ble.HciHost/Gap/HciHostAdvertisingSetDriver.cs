@@ -25,9 +25,6 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> The controller's handle of the set </summary>
     public byte Handle { get; } = handle;
 
-    /// <summary> Learns when the controller stopped the set </summary>
-    public IAdvertisingSetSink Sink { get; } = sink;
-
     /// <summary> The number of the current run, so the end of an earlier one is not taken for its end </summary>
     public int Run { get; private set; }
 
@@ -35,9 +32,16 @@ internal sealed class HciHostAdvertisingSetDriver(
     private readonly HciDevice _device = device;
 #pragma warning restore CA2213
     private readonly byte _handle = handle;
+    private readonly IAdvertisingSetSink _sink = sink;
     private readonly Func<int> _nextRun = nextRun;
     private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
     private readonly ILogger _logger = logger;
+
+    // Guards the run and the field below: the read loop reports the end of a run while the app starts the next one
+    private readonly Lock _lock = new();
+
+    // Whether the end of the set was reported since the last start began. The core then counts the set as stopped
+    private bool _hasEnded;
 
     // What the controller took last; the address is below
     private AdvertisingParameters? _parameters;
@@ -72,9 +76,17 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        lock (_lock)
+            _hasEnded = false;
         foreach (Setting setting in _putBacks.Keys.ToArray())
             await PutBackAsync(setting, cancellationToken).ConfigureAwait(false);
-        Run = _nextRun();
+        lock (_lock)
+        {
+            // The end of the earlier run was reported late, while a setting was put back: it ends this start too
+            if (_hasEnded)
+                return;
+            Run = _nextRun();
+        }
         _mayAdvertise = true;
         try
         {
@@ -103,11 +115,34 @@ internal sealed class HciHostAdvertisingSetDriver(
         _mayAdvertise = false;
     }
 
+    /// <summary> A central connected through the set, which stopped </summary>
+    /// <param name="link"> The link to the central </param>
+    /// <param name="lastRun"> The last run the link can have come through </param>
+    public void OnStoppedByConnection(ICentralConnectionDriver link, int lastRun)
+    {
+        lock (_lock)
+        {
+            // The app may have stopped and started the set since the link came up; the new run goes on
+            if (Run > lastRun)
+                return;
+            _hasEnded = true;
+        }
+        _sink.OnStoppedByConnection(link);
+    }
+
+    /// <summary> The controller stopped the set because of an error </summary>
+    public void OnFailed(BleException error)
+    {
+        lock (_lock)
+            _hasEnded = true;
+        _sink.OnFailed(error);
+    }
+
     /// <summary> The controller is lost, and the set with it </summary>
     public void OnTransportFailed(Exception exception)
     {
         _transportFailed = true;
-        Sink.OnFailed(new BleException("The HCI transport failed while advertising", exception));
+        OnFailed(new BleException("The HCI transport failed while advertising", exception));
     }
 
     /// <summary> The data must fit the controller and one command </summary>

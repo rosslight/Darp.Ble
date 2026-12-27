@@ -21,6 +21,8 @@ public sealed class RefusedSettingsTests
     private static readonly AdvertisingData Later = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x04 });
     private static readonly AdvertisingData TooLong = AdvertisingData.Empty.WithCompleteLocalName("Too long");
 
+    private static readonly HciMessage ParametersAccepted = HciMessage.CommandCompleteEventToHost("0136200000");
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -249,6 +251,54 @@ public sealed class RefusedSettingsTests
         await enables.ShouldEndWithAsync(set, autoRestart ? [false, true] : [false]);
     }
 
+    /// <summary> The link comes up while the set stops, and the controller reports the end of the set only while the next start puts a setting back </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACentralThatIsReportedWhileASettingIsPutBack_StopsTheSet(bool isChange, bool autoRestart)
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart);
+        var enables = new RecordedEnables(controller, number =>
+            number is 1
+                ? [HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral), RecordedEnables.Accepted]
+                : [RecordedEnables.Accepted]
+        );
+        // The parameters get no answer, or the data are refused; then the earlier ones are put back
+        AnswerInTurn(
+            controller,
+            isChange ? FakeAdvertisingSets.SetParameters : FakeAdvertisingSets.SetData,
+            [isChange ? FakeController.CommandStatus(HciOpCode.None) : DataAnswer("45")],
+            [HciAdapter.SetTerminated(0, 1), isChange ? ParametersAccepted : DataAnswer("00")],
+            [isChange ? ParametersAccepted : DataAnswer("00")]
+        );
+
+        if (isChange)
+        {
+            // Puts the parameters back as part of the change
+            Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
+            await HciAdapter.TimeOutAsync(changing, time);
+            await Should.ThrowAsync<BleException>(changing);
+        }
+        else
+        {
+            await set.StopAsync(Token);
+            await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
+            await StartAsync(set, time);
+        }
+
+        enables.Sent.ShouldBe([false]);
+        await DisconnectAsync(adapter, controller);
+        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true] : [false]);
+        // Whatever is on air, stopping the set ends it
+        await set.StopAsync(Token);
+        enables.Sent[^1].ShouldBeFalse();
+    }
+
     [Fact]
     public async Task AStopWithoutAnAnswer_StillLeavesTheSetAdvertisingAsBefore()
     {
@@ -406,6 +456,15 @@ public sealed class RefusedSettingsTests
 
     private static Task ChangeAsync(AdvertisingSet set, bool isScanResponse, AdvertisingData data) =>
         isScanResponse ? set.SetScanResponseDataAsync(data, Token) : set.SetAdvertisingDataAsync(data, Token);
+
+    /// <summary> Answers each command with the next answer; the last one stays </summary>
+    private static void AnswerInTurn(FakeController controller, HciOpCode opCode, params HciMessage[][] answers)
+    {
+        var number = 0;
+        controller.Answer(opCode, _ => answers[Math.Min(number++, answers.Length - 1)]);
+    }
+
+    private static HciMessage DataAnswer(string status) => HciMessage.CommandCompleteEventToHost($"013720{status}");
 
     /// <summary> Starts the set while the clock runs: a command may wait for the lost answer to an earlier one </summary>
     private static async Task StartAsync(AdvertisingSet set, FakeTimeProvider time)
