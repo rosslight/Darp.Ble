@@ -116,7 +116,8 @@ public sealed class BleObserverTests
         await scan.DisposeAsync();
         _driver.StopFailure = null;
         await adapter.DisposeAsync();
-        _driver.StopCount.ShouldBe(2);
+        // The change, going on with the earlier settings, and disposal
+        _driver.StopCount.ShouldBe(3);
         _driver.IsScanning.ShouldBeFalse();
     }
 
@@ -150,6 +151,42 @@ public sealed class BleObserverTests
 
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
         await scan.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ConfigureAsync_WithSettingsTheRadioDoesNotTake_Throws_AndTheScansGoOnWithTheEarlierOnes()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+        BleScanParameters earlier = adapter.Observer.Parameters;
+        _driver.RefusedSettings = Refused;
+
+        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(Refused, Token));
+
+        adapter.Observer.Parameters.ShouldBe(earlier);
+        _driver.Starts.ShouldBe([earlier, earlier]);
+        await using ScanSession later = await StartScanAsync(adapter.Observer.ScanAsync(Token), skipWarmUpOf: scan);
+        _driver.Report(Adv(1));
+        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
+        (await later.TakeAsync(1)).ShouldBe([Adv(1)]);
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1106).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ConfigureAsync_WhenOnlyTheFirstStopFails_Throws_AndTheScansGoOn()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+        BleScanParameters earlier = adapter.Observer.Parameters;
+        _driver.StopFailure = new BleException("Stop rejected");
+        _driver.StopsFailOnce = true;
+
+        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(Refused, Token));
+
+        adapter.Observer.Parameters.ShouldBe(earlier);
+        _driver.Report(Adv(1));
+        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
     }
 
     [Fact]
@@ -330,6 +367,8 @@ public sealed class BleObserverTests
             await skipWarmUpOf.TakeAsync(1);
         return session;
     }
+
+    private static readonly BleScanParameters Refused = new() { ScanType = ScanType.Active };
 
     private static IGapAdvertisement Adv(byte number) => TestAdvertisements.Get(number);
 }

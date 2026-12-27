@@ -8,7 +8,7 @@ namespace Darp.Ble.Gap;
 
 /// <summary> An advertising set: what an adapter advertises, and how </summary>
 /// <remarks>
-/// Its operations run one at a time. Its state changes only after the backend accepted a change.
+/// Its operations run one at a time. Its state changes only after the backend accepted a change; a change that is refused leaves the set as it was.
 /// After a start or stop that failed, the backend may advertise or not, so the next operation that depends on it stops the set first.
 /// A central that connects through the set stops it; with autoRestart the set starts again once that central disconnected.
 /// A set the backend stopped because of an error, e.g. the radio turned off, stays stopped until it is started again
@@ -37,11 +37,18 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // that depends on it stops the set first
     private bool _isUncertain;
 
+    // Set while the parameters of a set that advertises change. It still counts as advertising while it is stopped for that,
+    // so a central that connected through it or an error ends it then too
+    private bool _isRestarting;
+
     // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
 
     // Set by disposal under the operations, so later calls fail
     private bool _isDisposed;
+
+    // Cancelled once the set or its adapter closes: nothing puts the set back on air any more
+    private readonly CancellationTokenSource _closing = new();
 
     // Restarts after a disconnect; disposal waits for them
     private readonly OperationTracker _restarts = new();
@@ -147,8 +154,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <summary> Changes how the set advertises; a set that advertises is stopped first and started again afterwards </summary>
     /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new parameters </remarks>
     /// <param name="parameters"> The new parameters </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
-    /// <returns> A task that completes once the parameters apply. If starting again fails, the set stays stopped </returns>
+    /// <param name="cancellationToken"> Cancels the change; a set that advertised then still goes on as before, which the call waits for </param>
+    /// <returns> A task that completes once the parameters apply. When it fails, a set that advertised goes on as before; only when that fails too, which is logged, it may stay stopped </returns>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -159,11 +166,31 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return RunAsync(
             async () =>
             {
-                bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-                await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
-                Parameters = parameters;
-                if (stopped)
-                    await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+                AdvertisingParameters previous = Parameters;
+                bool wasAdvertising;
+                lock (_lock)
+                {
+                    wasAdvertising = _isAdvertising;
+                    _isRestarting = wasAdvertising;
+                }
+                try
+                {
+                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                    await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
+                    Parameters = parameters;
+                    if (IsRestarting)
+                        await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch when (wasAdvertising)
+                {
+                    await TryAdvertiseAgainAsync(previous).ConfigureAwait(false);
+                    throw;
+                }
+                finally
+                {
+                    lock (_lock)
+                        _isRestarting = false;
+                }
             },
             cancellationToken
         );
@@ -203,10 +230,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         );
     }
 
-    /// <summary> Changes the address the set advertises with </summary>
+    /// <summary> Changes the address the set advertises with. Not while it advertises, as controllers refuse that or keep sending the earlier address </summary>
+    /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new address </remarks>
     /// <param name="address"> The new address </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the address applies </returns>
+    /// <exception cref="InvalidOperationException"> The set advertises; stop it first </exception>
     /// <exception cref="NotSupportedException"> The adapter cannot set random addresses; see <see cref="BleAdapter.Capabilities"/> </exception>
     public Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken = default)
     {
@@ -215,9 +244,14 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return RunAsync(
             async () =>
             {
-                // Only a set that a failed start or stop may have left on air; one that advertises is the app's to stop
-                if (!IsAdvertising)
-                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                if (IsAdvertising)
+                {
+                    throw new InvalidOperationException(
+                        "The address of an advertising set cannot change while it advertises"
+                    );
+                }
+                // A start or stop that failed may have left the set on air
+                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                 await _driver.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
             },
             cancellationToken
@@ -231,13 +265,14 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
+        var steps = new DisposalSteps();
+        // Closed first: it ends an operation that puts the set back on air, and a central connecting now admits no
+        // restart that disposal would wait for
+        steps.Run(CloseAdmission);
         await _operations.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         lock (_lock)
             _isDisposed = true;
-        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
-        var steps = new DisposalSteps();
-        // Closed first: a central connecting now admits no restart that disposal would wait for
-        steps.Run(CloseAdmission);
         await steps.RunAsync(() => RunCleanupAsync(() => StopCoreAsync(CancellationToken.None))).ConfigureAwait(false);
         _operations.Release();
         await steps.RunAsync(_restarts.CloseAndWaitAsync).ConfigureAwait(false);
@@ -260,23 +295,39 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
-    /// <summary> The adapter closes: no restart starts any more </summary>
+    /// <summary> The set or its adapter closes: no restart starts any more </summary>
     internal void CloseAdmission()
     {
         _restarts.Close();
         CancelPendingRestart();
+        _ = CancelOperationsAsync();
+    }
+
+    /// <summary> Ends the operation that puts the set back on air </summary>
+    /// <remarks> Never awaited: code of the app that waits for that operation may run in here, and wait for the disposal itself </remarks>
+    private async Task CancelOperationsAsync()
+    {
+        try
+        {
+            // Not Cancel: that code would run within the disposal that closes the set
+            await _closing.CancelAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
+        }
     }
 
     /// <summary> A central connected through the set, which stopped. Called on the driver's thread </summary>
     internal void OnStoppedByConnection(ICentralConnectionDriver central)
     {
         CancellationTokenSource? restart = null;
+        bool wasAdvertising;
         lock (_lock)
         {
-            _isUncertain = false;
-            if (!_isAdvertising)
+            wasAdvertising = _isAdvertising;
+            if (!TryEnd())
                 return;
-            _isAdvertising = false;
             // A closing adapter wins over the restart
             if (_autoRestart && _restarts.TryEnter())
             {
@@ -286,7 +337,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
         try
         {
-            _logger.LogAdvertisingStopped(RandomAddress);
+            // Else the stop for the change was logged already
+            if (wasAdvertising)
+                _logger.LogAdvertisingStopped(RandomAddress);
         }
         finally
         {
@@ -301,12 +354,21 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         lock (_lock)
         {
-            _isUncertain = false;
-            if (!_isAdvertising)
+            if (!TryEnd())
                 return;
-            _isAdvertising = false;
         }
         _logger.LogAdvertisingFailed(RandomAddress, error);
+    }
+
+    /// <summary> The backend ended the set on its own; only called under <see cref="_lock"/> </summary>
+    /// <returns> Whether the set advertised, or was to advertise again after a change </returns>
+    private bool TryEnd()
+    {
+        bool ended = _isAdvertising || _isRestarting;
+        _isUncertain = false;
+        _isAdvertising = false;
+        _isRestarting = false;
+        return ended;
     }
 
     /// <summary> Starts the set again once the central disconnected, unless a start, a stop or disposal cancelled the restart </summary>
@@ -362,6 +424,15 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
+    private bool IsRestarting
+    {
+        get
+        {
+            lock (_lock)
+                return _isRestarting;
+        }
+    }
+
     private bool IsDisposed
     {
         get
@@ -404,14 +475,37 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _logger.LogAdvertisingStarted(RandomAddress);
     }
 
+    /// <summary> Undoes a failed change of the parameters of a set that advertised. A failure is only logged, as the caller throws the one of the change </summary>
+    /// <remarks> The caller cannot cancel it, as the set would stay off air; it ends when the set or its adapter closes </remarks>
+    private async Task TryAdvertiseAgainAsync(AdvertisingParameters previous)
+    {
+        try
+        {
+            // The change may have failed at the stop or at the start, so the set may be on air
+            await StopCoreAsync(_closing.Token).ConfigureAwait(false);
+            if (Parameters != previous)
+            {
+                await _driver.SetParametersAsync(previous, _closing.Token).ConfigureAwait(false);
+                Parameters = previous;
+            }
+            // Not when a central connected or the backend failed meanwhile, which ends the set as without the change
+            if (IsRestarting)
+                await StartCoreAsync(_closing.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            _logger.LogAdvertisingNotResumed(RandomAddress, e);
+        }
+    }
+
     /// <summary> Stops the set if it advertises, or may do so after a failure; a restart that waits for a central stays pending </summary>
-    /// <returns> Whether this stopped the set; not when it was stopped already, or a connection or an error was faster </returns>
-    private async Task<bool> StopCoreAsync(CancellationToken cancellationToken)
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             if (!_isAdvertising && !_isUncertain)
-                return false;
+                return;
         }
         try
         {
@@ -426,12 +520,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         lock (_lock)
         {
             _isUncertain = false;
+            // A connection or an error was faster, and logged it
             if (!_isAdvertising)
-                return false;
+                return;
             _isAdvertising = false;
         }
         _logger.LogAdvertisingStopped(RandomAddress);
-        return true;
     }
 
     private async Task RunAsync(Func<Task> operation, CancellationToken cancellationToken)

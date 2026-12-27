@@ -20,9 +20,27 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
 
     public BleAddress RandomAddress { get; private set; } = new(BleAddressType.Random, (UInt48)0xC0FFEE);
 
-    public Task StartAsync(CancellationToken cancellationToken) => Record("start");
+    /// <summary> Runs while the set starts, also when that fails </summary>
+    public Action? OnStarting { get; set; }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Record("stop");
+    /// <summary> Runs while the set stops </summary>
+    public Action? OnStopping { get; set; }
+
+    /// <summary> Whether starting never completes, unless it is cancelled </summary>
+    /// <remarks> Cancelling it runs the code that awaits it at once, on the thread that cancels </remarks>
+    public bool StartHangs { get; set; }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        OnStarting?.Invoke();
+        return StartHangs ? new TaskCompletionSource().Task.WaitAsync(cancellationToken) : Record("start");
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        OnStopping?.Invoke();
+        return Record("stop");
+    }
 
     public Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken) =>
         Record("parameters");

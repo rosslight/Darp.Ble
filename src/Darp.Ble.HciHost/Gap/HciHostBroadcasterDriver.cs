@@ -106,7 +106,15 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 handle++;
             if (handle >= _numberOfSets)
                 throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
-            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, NextRun, RemoveAsync);
+            var set = new HciHostAdvertisingSetDriver(
+                _device,
+                handle,
+                _maxDataLength,
+                sink,
+                NextRun,
+                RemoveAsync,
+                _logger
+            );
             _sets[handle] = set;
             return set;
         }
@@ -177,9 +185,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 return;
             }
         }
-        // The app may have stopped and started the set since; the new run goes on
-        if (ended.Set is { } set && set.Run == ended.Run)
-            set.Sink.OnStoppedByConnection(link);
+        ended.Set?.OnStoppedByConnection(link, ended.Run);
     }
 
     [MessageSink]
@@ -190,7 +196,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         {
             lock (_lock)
                 set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            set?.Sink.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
+            set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
             return;
         }
         (ICentralConnectionDriver Link, int LastRun) connected;
@@ -203,9 +209,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 return;
             }
         }
-        // The app may have stopped and started the set since the link came up; the new run goes on
-        if (set is not null && set.Run <= connected.LastRun)
-            set.Sink.OnStoppedByConnection(connected.Link);
+        set?.OnStoppedByConnection(connected.Link, connected.LastRun);
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)

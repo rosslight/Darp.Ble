@@ -44,6 +44,10 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
     // Overlapping connects each hold a pause; the radio scans again only once the last one resumed
     private int _pauses;
 
+    // The settings the paused scans ran with, or null when nothing scanned. The scans go on with them when the radio
+    // does not take the ones the app set during the pause
+    private BleScanParameters? _pausedParameters;
+
     public BleScanParameters Parameters { get; private set; } = new();
 
     public ScanDropCounter DropCounter { get; } = new();
@@ -120,40 +124,25 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         try
         {
             BleScanParameters previous = Parameters;
-            RadioRun? oldRun;
+            bool isScanning;
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_closed, typeof(BleObserver));
-                oldRun = _run;
+                isScanning = _run is not null;
             }
-            Parameters = parameters;
-            if (oldRun is null)
+            if (!isScanning)
+            {
+                Parameters = parameters;
                 return;
-
+            }
             _logger.LogScanReconfigured(previous, parameters);
-            var newRun = new RadioRun(this);
             try
             {
-                await StopRadioAsync().ConfigureAwait(false);
-                bool restart;
-                lock (_lock)
-                {
-                    // If the old run failed meanwhile, its scans already ended and nobody needs the radio
-                    restart = ReferenceEquals(_run, oldRun);
-                    // Reports and failures of the old run are ignored from here on
-                    if (restart)
-                        _run = newRun;
-                }
-                if (!restart)
-                    return;
-                _radioMayScan = true;
-                await _driver.StartScanAsync(parameters, newRun, CancellationToken.None).ConfigureAwait(false);
+                await RestartRadioAsync(parameters).ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                // The scans cannot continue without the radio. Whichever run is current fails
-                Fail(oldRun, e);
-                Fail(newRun, e);
+                await GoOnWithAsync(previous, refused: parameters, e).ConfigureAwait(false);
                 throw;
             }
         }
@@ -174,6 +163,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             lock (_lock)
             {
                 run = _pauses == 0 ? _run : null;
+                if (_pauses == 0)
+                    _pausedParameters = run is null ? null : Parameters;
                 // Reports of the stopped run are ignored from here on
                 _run = null;
             }
@@ -217,9 +208,11 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
                 return;
             try
             {
-                _radioMayScan = true;
-                await _driver.StartScanAsync(Parameters, run, CancellationToken.None).ConfigureAwait(false);
-                _logger.LogScanStarted(Parameters.ScanType);
+                await StartRadioAsync(Parameters, run, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception e) when (_pausedParameters is { } previous && previous != Parameters)
+            {
+                await GoOnWithAsync(previous, refused: Parameters, e).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -274,9 +267,7 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         {
             // A stop that failed earlier is retried first, so the driver never starts twice
             await StopRadioAsync().ConfigureAwait(false);
-            _radioMayScan = true;
-            await _driver.StartScanAsync(Parameters, run, cancellationToken).ConfigureAwait(false);
-            _logger.LogScanStarted(Parameters.ScanType);
+            await StartRadioAsync(Parameters, run, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -287,6 +278,54 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
                 _listeners = Without(_listeners, listener);
             }
             throw;
+        }
+    }
+
+    private async Task StartRadioAsync(BleScanParameters parameters, RadioRun run, CancellationToken cancellationToken)
+    {
+        _radioMayScan = true;
+        await _driver.StartScanAsync(parameters, run, cancellationToken).ConfigureAwait(false);
+        _logger.LogScanStarted(parameters.ScanType);
+    }
+
+    /// <summary> Restarts the radio with other settings for the running scans; only called under <see cref="_commands"/> </summary>
+    /// <returns> Whether the scans go on; not when the radio failed meanwhile, which ended them </returns>
+    private async Task<bool> RestartRadioAsync(BleScanParameters parameters)
+    {
+        await StopRadioAsync().ConfigureAwait(false);
+        var run = new RadioRun(this);
+        bool isScanning;
+        lock (_lock)
+        {
+            isScanning = _run is not null;
+            // Reports and failures of the old run are ignored from here on
+            if (isScanning)
+                _run = run;
+        }
+        if (isScanning)
+            await StartRadioAsync(parameters, run, CancellationToken.None).ConfigureAwait(false);
+        Parameters = parameters;
+        return isScanning;
+    }
+
+    /// <summary> The radio did not take new settings: the scans go on with the earlier ones, or end with the error when that fails too </summary>
+    private async Task GoOnWithAsync(BleScanParameters previous, BleScanParameters refused, Exception refusal)
+    {
+        Parameters = previous;
+        try
+        {
+            if (await RestartRadioAsync(previous).ConfigureAwait(false))
+                _logger.LogScanSettingsRefused(refused, previous, refusal);
+            else
+                _logger.LogScanFailed(refusal);
+        }
+        catch (Exception e)
+        {
+            // The scans end with the second failure, so the log says why they had to restart
+            _logger.LogScanFailed(refusal);
+            lock (_lock)
+                _run = null;
+            FailListeners(e);
         }
     }
 

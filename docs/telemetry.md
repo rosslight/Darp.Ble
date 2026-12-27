@@ -57,11 +57,13 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1103 | ScanFailed | Warning | Scan failed |
 | 1104 | ScanQueueOverflow | Warning | A scan ended because its queue of {Capacity} advertisements was full |
 | 1105 | ScanStopFailed | Warning | The radio scan could not be stopped after its last scan ended; the radio may still scan |
+| 1106 | ScanSettingsRefused | Warning | The scan settings could not change to {Refused}; the scans go on with {Current} |
 | 1200 | AdvertisingStarted | Debug | Advertising set {Address} started |
 | 1201 | AdvertisingStopped | Debug | Advertising set {Address} stopped |
 | 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again after its central disconnected |
 | 1203 | AdvertisingFailed | Warning | Advertising set {Address} stopped because of an error |
 | 1204 | AdvertisingCleanupFailed | Warning | Stopping or removing the disposed advertising set {Address} failed |
+| 1205 | AdvertisingNotResumed | Warning | The parameters of advertising set {Address} could not change, and the set could not go on with the earlier ones |
 | 1300 | Connecting | Debug | Connecting to {Address} |
 | 1301 | Connected | Debug | Connected to {Address} |
 | 1302 | ConnectFailed | Warning | Connecting to {Address} failed: {Kind} |
@@ -110,6 +112,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |
+| 2135 | AdvertisingSettingNotPutBack | Warning | Advertising set {AdvertisingHandle} did not take a new {Setting}, and the earlier one could not be put back; until it starts again, what it advertises with is unknown |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 

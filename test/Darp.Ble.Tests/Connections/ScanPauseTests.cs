@@ -1,8 +1,10 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Darp.Ble.Tests.Scanning;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
@@ -83,6 +85,83 @@ public sealed class ScanPauseTests
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
     }
 
+    [Fact]
+    public async Task SettingsChangedDuringAConnect_ThatTheRadioDoesNotTake_LeaveTheScansWithTheEarlierOnes()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        BleScanParameters earlier = adapter.Observer.Parameters;
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        _observer.RefusedSettings = refused;
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
+        await _central.Connecting.Task;
+        // Nothing scans now, so the radio learns of the settings only after the connect
+        await adapter.Observer.ConfigureAsync(refused, Token);
+
+        _holdConnect.SetResult();
+        await using ConnectedPeripheral connection = await connecting;
+
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1106).ShouldBe(1);
+        adapter.Observer.Parameters.ShouldBe(earlier);
+        _observer.Report(Adv(1));
+        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
+    }
+
+    [Fact]
+    public async Task SettingsChangedDuringAConnect_WhenTheEarlierOnesFailToo_LogsWhyTheyWereRefused()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
+        await _central.Connecting.Task;
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        _observer.RefusedSettings = refused;
+        await adapter.Observer.ConfigureAsync(refused, Token);
+        var failure = new BleException("The radio is gone");
+        _observer.StartFailure = failure;
+
+        _holdConnect.SetResult();
+        await using ConnectedPeripheral connection = await connecting;
+
+        loggerFactory.Entries.Single(entry => entry.EventId.Id == 1103).Exception.ShouldBeSameAs(_observer.Refusal);
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task SettingsRefusedAfterAConnect_AreLogged_WhenTheDriverAlsoReportsAFailure()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        var reported = new BleException("The radio stopped");
+        _observer.RefusedSettings = refused;
+        _observer.ReportedWithRefusal = reported;
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
+        await _central.Connecting.Task;
+        await adapter.Observer.ConfigureAsync(refused, Token);
+
+        _holdConnect.SetResult();
+        await using ConnectedPeripheral connection = await connecting;
+
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(reported);
+        loggerFactory.Entries.Count(entry => ReferenceEquals(entry.Exception, _observer.Refusal)).ShouldBe(1);
+    }
+
     [Theory]
     [InlineData(false, 0x03, BleConnectErrorKind.Rejected)]
     [InlineData(true, null, BleConnectErrorKind.TimedOut)]
@@ -137,10 +216,12 @@ public sealed class ScanPauseTests
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter) =>
         adapter.Central.ConnectAsync(BleAddress.NewRandomStaticAddress(), cancellationToken: Token);
 
-    private async Task<BleAdapter> OpenAsync()
+    private async Task<BleAdapter> OpenAsync(ILoggerFactory? loggerFactory = null)
     {
-        var manager = new BleManager(builder =>
-            builder.AddBackend(new TestBackend(new TestAdapterDriver { Observer = _observer, Central = _central }))
+        var manager = new BleManager(
+            builder =>
+                builder.AddBackend(new TestBackend(new TestAdapterDriver { Observer = _observer, Central = _central })),
+            loggerFactory
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);

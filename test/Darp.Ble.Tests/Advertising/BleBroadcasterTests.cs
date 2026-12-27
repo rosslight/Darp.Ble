@@ -1,6 +1,8 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Advertising;
@@ -113,9 +115,10 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenStartingAgainFails_LeavesTheSetStopped()
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenItCannotGoOnAsBeforeEither_LeavesTheSetStopped()
     {
-        await using BleAdapter adapter = await OpenAsync();
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory: loggerFactory);
         AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
             AdvertisingData.Empty,
             TimeSpan.FromSeconds(1),
@@ -129,7 +132,154 @@ public sealed class BleBroadcasterTests
         _driver.Failing.Clear();
         await set.StartAsync(Token);
 
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "start"]);
+        // Starting with the earlier parameters fails too
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters", "stop", "start"]);
+        set.Parameters.MinPrimaryAdvertisingInterval.ShouldBe(TimeSpan.FromSeconds(1));
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1205).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsBeforeTheStartFails_LeavesTheSetStopped()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        AdvertisingParameters earlier = set.Parameters;
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        _driver.Failing.Add("start");
+        driver.OnStarting = () =>
+        {
+            driver.Sink.OnStoppedByConnection(
+                new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
+            );
+            // Starting it again would work, but the connection stopped the set
+            driver.OnStarting = () => _driver.Failing.Clear();
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        driver.Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters"]);
+        set.Parameters.ShouldBe(earlier);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsWhileTheChangeIsUndone_LeavesTheSetStopped()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        _driver.Failing.Add("start");
+        // The stop after the start that failed
+        driver.OnStarting = () =>
+            driver.OnStopping = () =>
+            {
+                driver.Sink.OnStoppedByConnection(
+                    new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
+                );
+                driver.OnStarting = null;
+                _driver.Failing.Clear();
+            };
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        driver.Calls.Count(call => call is "start").ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetThatNeverStartsAgain_StillCloses(bool closesAdapter)
+    {
+        // Not disposed at the end, which would hang where this test fails
+        BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _driver.Sets[0].StartHangs = true;
+        using var cancellation = new CancellationTokenSource();
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token);
+        await cancellation.CancelAsync();
+        // Advertising as before, which does not end either
+        changing.IsCompleted.ShouldBeFalse();
+
+        await (closesAdapter ? adapter.DisposeAsync() : set.DisposeAsync()).AsTask().WithWatchdog();
+
+        await Should.ThrowAsync<OperationCanceledException>(changing.WithWatchdog());
+        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
+    }
+
+    /// <summary> Closing ends the change; the app's code after it closes too, as <c>await using</c> does </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetThatClosesDuringAChange_CanBeClosedByTheCodeAfterTheChangeToo(bool closesAdapter)
+    {
+        // Not disposed at the end, which would hang where this test fails
+        BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        var starts = 0;
+        _driver.Sets[0].OnStarting = () => Interlocked.Increment(ref starts);
+        _driver.Sets[0].StartHangs = true;
+        using var cancellation = new CancellationTokenSource();
+        Task app = Task.Run(ChangeAndCloseAsync, Token);
+        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 1);
+        await cancellation.CancelAsync();
+        // Advertising as before, which does not end either
+        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 2);
+
+        await Task.Run(CloseAsync, Token).WithWatchdog();
+
+        await app.WithWatchdog();
+        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
+
+        Task CloseAsync() => closesAdapter ? adapter.DisposeAsync().AsTask() : set.DisposeAsync().AsTask();
+
+        async Task ChangeAndCloseAsync()
+        {
+            try
+            {
+                await set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            await CloseAsync().ConfigureAwait(false);
+        }
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _driver.Failing.Add("start");
+        _driver.Sets[0].OnStarting = () => _driver.Failing.Add("parameters");
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        set.Parameters.ShouldBe(Fast);
+        _driver.Failing.Clear();
     }
 
     [Fact]
@@ -270,6 +420,25 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task SetRandomAddressAsync_WhileAdvertising_Throws_AndTheSetKeepsItsAddress()
+    {
+        await using BleAdapter adapter = await OpenAsync(Capabilities.SetRandomAddress);
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        BleAddress earlier = set.RandomAddress;
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetRandomAddressAsync(new BleAddress(BleAddressType.Random, (UInt48)0xC1_2233_4455), Token)
+        );
+
+        set.RandomAddress.ShouldBe(earlier);
+        _driver.Sets[0].Calls.ShouldBe(["start"]);
+    }
+
+    [Fact]
     public async Task DisposingTheAdapter_WaitsForAnAddressChangeInFlight()
     {
         var adapterDriver = new TestAdapterDriver
@@ -379,12 +548,14 @@ public sealed class BleBroadcasterTests
 
     private async Task<BleAdapter> OpenAsync(
         Capabilities features = Capabilities.None,
-        Scanning.TestObserverDriver? observer = null
-    ) => (await OpenWithDriverAsync(features, observer)).Adapter;
+        Scanning.TestObserverDriver? observer = null,
+        ILoggerFactory? loggerFactory = null
+    ) => (await OpenWithDriverAsync(features, observer, loggerFactory)).Adapter;
 
     private async Task<(BleAdapter Adapter, TestAdapterDriver Driver)> OpenWithDriverAsync(
         Capabilities features = Capabilities.None,
-        Scanning.TestObserverDriver? observer = null
+        Scanning.TestObserverDriver? observer = null,
+        ILoggerFactory? loggerFactory = null
     )
     {
         var adapterDriver = new TestAdapterDriver
@@ -393,7 +564,7 @@ public sealed class BleBroadcasterTests
             Broadcaster = _driver,
             Observer = observer,
         };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)));
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)), loggerFactory);
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return (await adapters[0].OpenAsync(Token), adapterDriver);
     }

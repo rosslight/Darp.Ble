@@ -1,3 +1,4 @@
+using Darp.Ble.HciHost.Gap;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost;
@@ -53,6 +54,19 @@ internal static partial class Logging
     public static partial void LogLeftoverAdvertisingSetStays(
         this ILogger logger,
         byte advertisingHandle,
+        Exception exception
+    );
+
+    [LoggerMessage(
+        EventId = 2135,
+        EventName = "AdvertisingSettingNotPutBack",
+        Level = LogLevel.Warning,
+        Message = "Advertising set {AdvertisingHandle} did not take a new {Setting}, and the earlier one could not be put back; until it starts again, what it advertises with is unknown"
+    )]
+    public static partial void LogAdvertisingSettingNotPutBack(
+        this ILogger logger,
+        byte advertisingHandle,
+        HciHostAdvertisingSetDriver.Setting setting,
         Exception exception
     );
 }
