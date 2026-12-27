@@ -225,10 +225,16 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
             connected = _linksWithoutSet.GetValueOrDefault(hciEvent.ConnectionHandle);
             run = set?.FindEndedRun(connected?.LastRun);
-            // The link has its end already, unless its run still goes on. This one belongs to the next link with the handle
-            if (connected is { IsUp: false, MayHaveSet: true } && run is not { HasEnded: false, IsLatest: true })
+            // The run of the link that waits is over, so its end was counted for another link, or may have been. This one
+            // belongs to the next link with the handle
+            bool isForNextLink =
+                set is not null
+                && connected is { IsUp: false }
+                && (run is null or { HasEnded: true } || (connected.MayHaveSet && !run.IsLatest));
+            if (isForNextLink)
             {
                 _linksWithoutSet.Remove(hciEvent.ConnectionHandle);
+                _linksWithSet[hciEvent.ConnectionHandle] = false;
                 connected = null;
                 run = set?.FindEndedRun(lastRun: null);
             }

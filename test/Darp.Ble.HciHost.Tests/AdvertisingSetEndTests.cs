@@ -178,6 +178,52 @@ public sealed class AdvertisingSetEndTests
         enables.Sent.ShouldBe([false, true, true, true]);
     }
 
+    /// <summary> No end is repeated, but a change starts the set between the end and the link of a central, so the next end counts for that link. The next link then waits for an end that does not come </summary>
+    [Fact]
+    public async Task ALinkThatNeverGetsItsEnd_DoesNotTakeTheEndOfALaterCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await set.StartAsync(Token);
+        await controller.PushAsync(EndOf(1));
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await controller.PushAsync(LinkOf(1));
+        await DisconnectAsync(controller);
+        await PushAsync(controller, [EndOf(1), LinkOf(1)]);
+        await DisconnectAsync(controller);
+        await set.StartAsync(Token);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await PushAsync(controller, [EndOf(1), LinkOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
+    /// <summary> The app started the set twice between the disconnection and the end, which then waits for a link that is not its own </summary>
+    [Fact]
+    public async Task AnEndReportedTwoStartsAfterItsCentralLeft_DoesNotHideTheEndOfTheNextCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await controller.PushAsync(LinkOf(1));
+        await DisconnectAsync(controller);
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await controller.PushAsync(EndOf(1));
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
     /// <summary> The next central gets the handle of the repeated end, and its own end is reported last </summary>
     [Fact]
     public async Task AnEndAfterTheDisconnection_StillCountsWhenAnEarlierOneWasRepeated()
