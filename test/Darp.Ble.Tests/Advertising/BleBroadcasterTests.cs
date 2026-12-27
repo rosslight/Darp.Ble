@@ -50,7 +50,7 @@ public sealed class BleBroadcasterTests
             )
         );
 
-        _driver.Sets.ShouldHaveSingleItem().Calls.ShouldBe(["dispose"]);
+        _driver.Sets.ShouldHaveSingleItem().Calls.ShouldBe(["stop", "dispose"]);
     }
 
     [Fact]
@@ -129,7 +129,55 @@ public sealed class BleBroadcasterTests
         _driver.Failing.Clear();
         await set.StartAsync(Token);
 
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "start"]);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAsync_AfterAFailedStart_StopsTheSetFirst_ButOnlyOnce()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
+        _driver.Failing.Add("start");
+        await Should.ThrowAsync<InvalidOperationException>(() => set.StartAsync(Token));
+
+        await set.SetAdvertisingParametersAsync(Fast, Token);
+        await set.SetAdvertisingParametersAsync(Slow, Token);
+
+        _driver.Sets[0].Calls.ShouldBe(["stop", "parameters", "parameters"]);
+    }
+
+    [Fact]
+    public async Task StartAsync_AfterAFailedStop_StopsTheSetFirst()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
+
+        await set.StartAsync(Token);
+
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "start"]);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_AfterAFailedStop_StillStartsTheSetAgain()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
+
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+
         _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "start"]);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenTheBackendReportedTheEndAfterAFailedStop_NeedsNoStop()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
+
+        _driver.Sets[0].Sink.OnFailed(new BleException("The radio turned off"));
+        await set.StartAsync(Token);
+
+        _driver.Sets[0].Calls.ShouldBe(["start", "start"]);
     }
 
     [Fact]
@@ -313,6 +361,20 @@ public sealed class BleBroadcasterTests
         observer.HoldStop.SetResult();
         await disposing;
         (await scanning).ShouldBeFalse();
+    }
+
+    /// <summary> A set that advertised until a stop failed; the next stop works </summary>
+    private async Task<AdvertisingSet> CreateWithFailedStopAsync(BleAdapter adapter)
+    {
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _driver.Failing.Add("stop");
+        await Should.ThrowAsync<InvalidOperationException>(() => set.StopAsync(Token));
+        _driver.Failing.Clear();
+        return set;
     }
 
     private async Task<BleAdapter> OpenAsync(

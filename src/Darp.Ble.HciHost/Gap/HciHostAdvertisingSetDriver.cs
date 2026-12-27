@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 
@@ -14,7 +15,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     int maxDataLength,
     IAdvertisingSetSink sink,
     Func<int> nextRun,
-    Action releaseHandle
+    Func<HciHostAdvertisingSetDriver, CancellationToken, Task> remove
 ) : IAdvertisingSetDriver
 {
     private readonly int _maxDataLength = maxDataLength;
@@ -33,8 +34,13 @@ internal sealed class HciHostAdvertisingSetDriver(
 #pragma warning restore CA2213
     private readonly byte _handle = handle;
     private readonly Func<int> _nextRun = nextRun;
-    private readonly Action _releaseHandle = releaseHandle;
+    private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
+
+    // Not after a creation without an answer: such a set never advertises, and the next one on its handle configures it anew
     private bool _created;
+
+    // Whether a start was sent and not refused; until a stop succeeds, the controller may advertise
+    private bool _mayAdvertise;
 
     // Set before the commands that wait for the controller fail
     private bool _transportFailed;
@@ -53,32 +59,35 @@ internal sealed class HciHostAdvertisingSetDriver(
         await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         Run = _nextRun();
-        return _device.RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
-            Enable(enabled: true),
-            "start advertising",
-            cancellationToken
-        );
+        _mayAdvertise = true;
+        try
+        {
+            await RunEnableAsync(enabled: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is BleException { NativeCode: not null } or OperationCanceledException)
+        {
+            // Refused, or cancelled before it was sent; after any other failure the controller may advertise
+            _mayAdvertise = false;
+            throw;
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (!_mayAdvertise)
+            return;
         try
         {
-            await _device
-                .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
-                    Enable(enabled: false),
-                    "stop advertising",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
         }
         catch (BleException) when (_transportFailed)
         {
             // Without a transport the controller does not advertise either
         }
+        _mayAdvertise = false;
     }
 
     /// <summary> The controller is lost, and the set with it </summary>
@@ -190,38 +199,55 @@ internal sealed class HciHostAdvertisingSetDriver(
     }
 
     /// <summary> Removes the set from the controller; the core stopped it before </summary>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_remove(this, CancellationToken.None));
+
+    /// <summary> Removes the set from the controller; can be repeated after it failed </summary>
+    public async Task RemoveFromControllerAsync(CancellationToken cancellationToken)
     {
+        if (!_created)
+            return;
         try
         {
-            if (_created)
+            try
             {
-                await _device
-                    .RunAsync<HciLeRemoveAdvertisingSetCommand, HciLeRemoveAdvertisingSetResult>(
-                        new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = _handle },
-                        "remove the advertising set",
-                        CancellationToken.None
-                    )
-                    .ConfigureAwait(false);
+                await RunRemoveAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
+            {
+                // The set still advertises: stopping it failed before
+                await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
+                await RunRemoveAsync(cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (BleException) when (_transportFailed)
+        catch (BleException e)
+            when (_transportFailed || e.NativeCode is (int)HciCommandStatus.UnknownAdvertisingIdentifier)
         {
-            // The set went with the controller
-        }
-        finally
-        {
-            _releaseHandle();
+            // The set went with the controller, or with an earlier removal whose answer did not come
         }
     }
 
-    private HciLeSetExtendedAdvertisingEnableCommand Enable(bool enabled) =>
-        new()
-        {
-            Enable = enabled ? (byte)0x01 : (byte)0x00,
-            NumSets = 1,
-            AdvertisingHandle = new[] { _handle },
-            Duration = new ushort[1],
-            MaxExtendedAdvertisingEvents = new byte[1],
-        };
+    private async Task RunRemoveAsync(CancellationToken cancellationToken) =>
+        await _device
+            .RunAsync<HciLeRemoveAdvertisingSetCommand, HciLeRemoveAdvertisingSetResult>(
+                new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = _handle },
+                "remove the advertising set",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+    private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken) =>
+        await _device
+            .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+                new HciLeSetExtendedAdvertisingEnableCommand
+                {
+                    Enable = enabled ? (byte)0x01 : (byte)0x00,
+                    NumSets = 1,
+                    AdvertisingHandle = new[] { _handle },
+                    Duration = new ushort[1],
+                    MaxExtendedAdvertisingEvents = new byte[1],
+                },
+                enabled ? "start advertising" : "stop advertising",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 }

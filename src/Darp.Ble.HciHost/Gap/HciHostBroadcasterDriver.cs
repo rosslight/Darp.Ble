@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Darp.Ble.HciHost.Gap;
 
 /// <summary> Creates advertising sets on the controller's advertising handles </summary>
-internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDisposable
+internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAsyncDisposable
 {
     // One command carries at most 251 bytes; longer data would need fragments, which no app uses
     private const int MaxDataPerCommand = 251;
@@ -24,8 +24,14 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
 
     // Guards the fields below: the app creates and removes sets while the read loop reports what became of them
     private readonly Lock _lock = new();
-    private readonly bool[] _handlesInUse;
+    private readonly int _numberOfSets;
+
+    // The sets the controller may hold, by handle. A handle is free once the controller removed its set
     private readonly Dictionary<byte, HciHostAdvertisingSetDriver> _sets = [];
+
+    // Those of the sets above the app is done with, but the controller did not remove. They may still advertise, so
+    // removing them is tried again before the next set is created and when the adapter closes
+    private readonly List<HciHostAdvertisingSetDriver> _leftovers = [];
 
     // The controller reports a link and the end of the set it came through as two events, in either order, and the
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
@@ -46,7 +52,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
     {
         _device = device;
         _maxDataLength = Math.Min(maxDataLength, MaxDataPerCommand);
-        _handlesInUse = new bool[numberOfSets];
+        _numberOfSets = numberOfSets;
         _adapterAddress = adapterAddress;
         _logger = logger;
         _subscription = device.Host.Subscribe(this);
@@ -64,12 +70,8 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         HciHostAdvertisingSetDriver.CheckLength(data, _maxDataLength, nameof(data));
         if (scanResponseData is not null)
             HciHostAdvertisingSetDriver.CheckLength(scanResponseData, _maxDataLength, nameof(scanResponseData));
-        byte handle = TakeHandle();
-        var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, NextRun, () =>
-            Release(handle)
-        );
-        lock (_lock)
-            _sets[handle] = set;
+        await RemoveLeftoversAsync(cancellationToken).ConfigureAwait(false);
+        HciHostAdvertisingSetDriver set = AddSet(sink);
         try
         {
             await set.CreateAsync(parameters, _adapterAddress(), cancellationToken).ConfigureAwait(false);
@@ -88,21 +90,25 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
             catch (Exception e)
             {
                 // The caller needs to know why creating failed
-                _logger.LogAdvertisingSetCleanupFailed(handle, e);
+                _logger.LogAdvertisingSetCleanupFailed(set.Handle, e);
             }
             throw;
         }
     }
 
-    private byte TakeHandle()
+    /// <summary> Adds a set on a free handle; the controller does not know it yet </summary>
+    private HciHostAdvertisingSetDriver AddSet(IAdvertisingSetSink sink)
     {
         lock (_lock)
         {
-            int handle = Array.IndexOf(_handlesInUse, false);
-            if (handle < 0)
-                throw new BleException($"All {_handlesInUse.Length} advertising sets of the controller are in use");
-            _handlesInUse[handle] = true;
-            return (byte)handle;
+            byte handle = 0;
+            while (_sets.ContainsKey(handle))
+                handle++;
+            if (handle >= _numberOfSets)
+                throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
+            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, NextRun, RemoveAsync);
+            _sets[handle] = set;
+            return set;
         }
     }
 
@@ -112,12 +118,50 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
             return ++_lastRun;
     }
 
-    private void Release(byte handle)
+    /// <summary> Removes a set the app is done with; while the controller may still hold it, it keeps its handle </summary>
+    private async Task RemoveAsync(HciHostAdvertisingSetDriver set, CancellationToken cancellationToken)
     {
+        try
+        {
+            await set.RemoveFromControllerAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_lock)
+                _leftovers.Add(set);
+            throw;
+        }
+        lock (_lock)
+            _sets.Remove(set.Handle);
+    }
+
+    /// <summary> Tries again to remove the sets the controller did not remove; a failure is only logged </summary>
+    private async Task RemoveLeftoversAsync(CancellationToken cancellationToken)
+    {
+        HciHostAdvertisingSetDriver[] leftovers;
         lock (_lock)
         {
-            _handlesInUse[handle] = false;
-            _sets.Remove(handle);
+            // Taken, so creating another set meanwhile does not remove them too
+            leftovers = [.. _leftovers];
+            _leftovers.Clear();
+        }
+        // At once, so the caller does not wait for a timeout per set when the controller does not answer
+        await Task.WhenAll(leftovers.Select(RemoveLeftoverAsync)).ConfigureAwait(false);
+
+        async Task RemoveLeftoverAsync(HciHostAdvertisingSetDriver set)
+        {
+            try
+            {
+                await RemoveAsync(set, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The caller gave up; the set stays a leftover
+            }
+            catch (Exception e)
+            {
+                _logger.LogLeftoverAdvertisingSetStays(set.Handle, e);
+            }
         }
     }
 
@@ -173,9 +217,16 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
             set.OnTransportFailed(args.Exception);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        _device.Host.TransportFailed -= OnTransportFailed;
-        _subscription.Dispose();
+        try
+        {
+            await RemoveLeftoversAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _device.Host.TransportFailed -= OnTransportFailed;
+            _subscription.Dispose();
+        }
     }
 }

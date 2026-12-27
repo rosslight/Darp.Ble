@@ -109,6 +109,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which no attempt to connect waits for, could not be taken down |
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
+| 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 

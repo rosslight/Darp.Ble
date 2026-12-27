@@ -17,7 +17,8 @@ public interface IAdvertisingSetDriver : IAsyncDisposable
     /// <returns> A task that completes once the set advertises </returns>
     Task StartAsync(CancellationToken cancellationToken);
 
-    /// <summary> Stops advertising </summary>
+    /// <summary> Stops advertising. Must also succeed when the set does not advertise </summary>
+    /// <remarks> The core also calls it after a start or stop that failed, before the next operation that depends on whether the set advertises </remarks>
     /// <param name="cancellationToken"> Cancels stopping </param>
     /// <returns> A task that completes once the set stopped </returns>
     Task StopAsync(CancellationToken cancellationToken);

@@ -138,4 +138,10 @@ public enum HciCommandStatus : byte
     /// Connection Failed to be Established / Synchronization Timeout
     /// </summary>
     ConnectionFailedToBeEstablishedOrSynchronizationTimeout = 0x3E,
+
+    /// <summary>
+    /// The Unknown Advertising Identifier error code indicates that the advertising set
+    /// identified by the Advertising_Handle parameter does not exist.
+    /// </summary>
+    UnknownAdvertisingIdentifier = 0x42,
 }
