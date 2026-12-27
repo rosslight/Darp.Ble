@@ -27,9 +27,15 @@ namespace Darp.Ble.Hci;
 /// the controller holds packets, and a look counts no more than that, however late it comes. A link is reported once
 /// <see cref="LooksToReport"/> looks in a row found it over its limit, so there is time to handle the events. A late look
 /// tells of a pause and reports nothing, unless <see cref="LateLooksToReport"/> found the same: then the threads of the
-/// process are busy, and the link did stall. This reports a stalled link two to three intervals after its limit, and later
-/// by the time the process stood still. It does not notice when only the thread that reads the events is blocked, e.g. by a
-/// logger, for longer than the limit.
+/// process are busy, and the link did stall. A stalled link is reported two to three intervals after its limit if the
+/// looks are on time. In a busy process they are not, and as each counts one interval at most, the limit and the looks
+/// after it take longer in proportion to how late they come. A pause delays the report by its length.
+/// <para/>
+/// A link that works is still reported in two cases. The first is that only the thread that reads the events is blocked,
+/// e.g. by a logger, for longer than the limit. In the second, the link was already silent for nearly its whole limit, and
+/// then the process stands still several times, with too little time in between to handle a single event. The queue counts
+/// looks and not the time the process ran, so six long pauses are enough for that, and three if the last one is so short
+/// that its look is on time (up to <see cref="MaxLookInterval"/>).
 /// <para/>
 /// One thread at a time sends: it takes packets under the lock and hands them off and to the transport outside it, so
 /// the hand-off callbacks never run under the queue's lock and the packets keep their order. The callback of a frame always

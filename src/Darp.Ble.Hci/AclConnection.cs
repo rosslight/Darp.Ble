@@ -86,7 +86,8 @@ public sealed class AclConnection : IDisposable
     /// Raised when the controller completed no packet of this connection for 10 s, or longer if the interval, latency or
     /// supervision timeout of the connection is long, while another connection waits for one of its buffers. They only
     /// become free when this connection ends, so its owner should disconnect it. Raised again after the same time if
-    /// nothing changed. Time in which the process stood still does not count. A handler must not block or throw.
+    /// nothing changed. A pause of the process does not count, and a busy process raises it later. A handler must not block
+    /// or throw.
     /// </summary>
     public event EventHandler? Stalled;
 
