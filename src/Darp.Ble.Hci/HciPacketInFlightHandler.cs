@@ -12,13 +12,15 @@ namespace Darp.Ble.Hci;
 internal sealed partial class HciPacketInFlightHandler<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
->(Host.HciHost host, Action? onAccepted = null) : IDisposable
+>(Host.HciHost host, Action? onSent, Action? onAccepted) : IDisposable
     where TCommand : IHciCommand
     where TResponse : IHciEvent<TResponse>
 {
 #pragma warning disable CA2213 // False positive, the host is not owned by the PacketInFlightHandler
     private readonly Host.HciHost _host = host;
 #pragma warning restore CA2213 // Disposable fields should be disposed
+    private readonly Action? _onSent = onSent;
+
     // Called on the transport's thread with the answer, so before the events after it are handled
     private readonly Action? _onAccepted = onAccepted;
     private readonly TaskCompletionSource<TResponse> _completionSource = new(
@@ -31,7 +33,6 @@ internal sealed partial class HciPacketInFlightHandler<
     public async Task<(TResponse Response, Activity? Activity)> QueryAsync(
         TCommand command,
         TimeSpan timeout,
-        Action? onSent,
         CancellationToken cancellationToken
     )
     {
@@ -84,7 +85,7 @@ internal sealed partial class HciPacketInFlightHandler<
             {
                 _subscription = _host.Subscribe(this);
                 _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport);
-                onSent?.Invoke();
+                _onSent?.Invoke();
                 // Once sent, the controller acts on the command; the answer is awaited whatever the caller does,
                 // so the caller learns what the controller did, e.g. that it started to connect
                 TResponse result = await _completionSource.Task.WaitAsync(deadline.Token).ConfigureAwait(false);

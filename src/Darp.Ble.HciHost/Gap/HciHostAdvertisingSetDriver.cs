@@ -95,7 +95,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 run.IsSent = true;
             }
             _mayAdvertise = true;
-            await RunEnableAsync(enabled: true, cancellationToken, onAccepted: () => MarkStarted(run))
+            await RunEnableAsync(enabled: true, onAccepted: () => MarkStarted(run), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (BleException e) when (run.IsSent && e.NativeCode is null)
@@ -131,7 +131,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             return;
         try
         {
-            await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
+            await RunEnableAsync(enabled: false, onAccepted: null, cancellationToken).ConfigureAwait(false);
         }
         catch (BleException) when (_transportFailed)
         {
@@ -410,7 +410,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
             {
                 // The set still advertises: stopping it failed before
-                await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
+                await RunEnableAsync(enabled: false, onAccepted: null, cancellationToken).ConfigureAwait(false);
                 await RunRemoveAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -430,7 +430,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             )
             .ConfigureAwait(false);
 
-    private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken, Action? onAccepted = null) =>
+    private async Task RunEnableAsync(bool enabled, Action? onAccepted, CancellationToken cancellationToken) =>
         await _device
             .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
                 new HciLeSetExtendedAdvertisingEnableCommand
@@ -442,8 +442,8 @@ internal sealed class HciHostAdvertisingSetDriver(
                     MaxExtendedAdvertisingEvents = new byte[1],
                 },
                 enabled ? "start advertising" : "stop advertising",
-                cancellationToken,
-                onAccepted
+                onAccepted,
+                cancellationToken
             )
             .ConfigureAwait(false);
 

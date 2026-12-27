@@ -15,24 +15,27 @@ namespace Darp.Ble.HciHost;
 /// </remarks>
 internal static class HciCommands
 {
+    /// <inheritdoc cref="RunAsync{TCommand,TResult}(HciDevice,TCommand,string,Action?,CancellationToken)"/>
+    public static Task<TResult> RunAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
+    >(this HciDevice device, TCommand command, string action, CancellationToken cancellationToken)
+        where TCommand : IHciCommand
+        where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult> =>
+        device.RunAsync<TCommand, TResult>(command, action, onAccepted: null, cancellationToken);
+
     /// <summary> Runs a command the controller answers once it is done </summary>
     /// <param name="device"> The controller </param>
     /// <param name="command"> The command </param>
     /// <param name="action"> What the command does, as in "The controller could not start scanning" </param>
-    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
     /// <param name="onAccepted"> Called on the read loop once the controller accepted the command, before the events after its answer are handled </param>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
     /// <returns> The answer of the controller, which accepted the command </returns>
     /// <exception cref="BleException"> The command failed </exception>
     public static async Task<TResult> RunAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
-    >(
-        this HciDevice device,
-        TCommand command,
-        string action,
-        CancellationToken cancellationToken,
-        Action? onAccepted = null
-    )
+    >(this HciDevice device, TCommand command, string action, Action? onAccepted, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult>
     {

@@ -227,9 +227,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
         timeout ??= Device.Settings.CommandTimeout;
-        using var handler = new HciPacketInFlightHandler<TCommand, TEvent>(this);
+        using var handler = new HciPacketInFlightHandler<TCommand, TEvent>(this, onSent, onAccepted: null);
         (TEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, onSent, cancellationToken)
+            .QueryAsync(command, timeout.Value, cancellationToken)
             .ConfigureAwait(false);
         activity?.Dispose();
         return response;
@@ -273,9 +273,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
         timeout ??= Device.Settings.CommandTimeout;
-        using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(this, onAccepted);
+        using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(
+            this,
+            onSent: null,
+            onAccepted
+        );
         (HciCommandCompleteEvent response, Activity? activity) = await handler
-            .QueryAsync(command, timeout.Value, onSent: null, cancellationToken)
+            .QueryAsync(command, timeout.Value, cancellationToken)
             .ConfigureAwait(false);
         try
         {
