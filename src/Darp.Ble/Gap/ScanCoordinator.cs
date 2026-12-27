@@ -316,6 +316,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         {
             if (await RestartRadioAsync(previous).ConfigureAwait(false))
                 _logger.LogScanSettingsRefused(refused, previous, refusal);
+            else
+                _logger.LogScanFailed(refusal);
         }
         catch (Exception e)
         {

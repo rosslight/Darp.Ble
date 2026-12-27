@@ -19,6 +19,12 @@ internal sealed class TestObserverDriver : IObserverDriver
     /// <summary> The only settings the radio does not take </summary>
     public BleScanParameters? RefusedSettings { get; set; }
 
+    /// <summary> Why the radio does not take the <see cref="RefusedSettings"/> </summary>
+    public BleException Refusal { get; } = new("Settings rejected");
+
+    /// <summary> When set, the driver also reports this to the scan before it refuses the settings </summary>
+    public BleException? ReportedWithRefusal { get; set; }
+
     public Exception? StopFailure { get; set; }
 
     /// <summary> Whether only the next stop fails with <see cref="StopFailure"/> </summary>
@@ -32,10 +38,14 @@ internal sealed class TestObserverDriver : IObserverDriver
 
     public Task StartScanAsync(BleScanParameters parameters, IScanSink sink, CancellationToken cancellationToken)
     {
+        if (parameters == RefusedSettings)
+        {
+            if (ReportedWithRefusal is not null)
+                sink.OnFailed(ReportedWithRefusal);
+            return Task.FromException(Refusal);
+        }
         if (StartFailure is not null)
             return Task.FromException(StartFailure);
-        if (parameters == RefusedSettings)
-            return Task.FromException(new BleException("Settings rejected"));
         Starts.Add(parameters);
         _sink = sink;
         IsScanning = true;

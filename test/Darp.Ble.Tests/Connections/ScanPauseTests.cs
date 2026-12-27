@@ -124,15 +124,42 @@ public sealed class ScanPauseTests
         );
         Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
         await _central.Connecting.Task;
-        await adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active }, Token);
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        _observer.RefusedSettings = refused;
+        await adapter.Observer.ConfigureAsync(refused, Token);
         var failure = new BleException("The radio is gone");
         _observer.StartFailure = failure;
 
         _holdConnect.SetResult();
         await using ConnectedPeripheral connection = await connecting;
 
-        loggerFactory.Entries.Single(entry => entry.EventId.Id == 1103).Exception.ShouldBeSameAs(failure);
+        loggerFactory.Entries.Single(entry => entry.EventId.Id == 1103).Exception.ShouldBeSameAs(_observer.Refusal);
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task SettingsRefusedAfterAConnect_AreLogged_WhenTheDriverAlsoReportsAFailure()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory);
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        var reported = new BleException("The radio stopped");
+        _observer.RefusedSettings = refused;
+        _observer.ReportedWithRefusal = reported;
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
+        await _central.Connecting.Task;
+        await adapter.Observer.ConfigureAsync(refused, Token);
+
+        _holdConnect.SetResult();
+        await using ConnectedPeripheral connection = await connecting;
+
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(reported);
+        loggerFactory.Entries.Count(entry => ReferenceEquals(entry.Exception, _observer.Refusal)).ShouldBe(1);
     }
 
     [Theory]
