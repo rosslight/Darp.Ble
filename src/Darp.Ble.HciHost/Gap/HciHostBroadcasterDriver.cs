@@ -106,7 +106,15 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 handle++;
             if (handle >= _numberOfSets)
                 throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
-            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, NextRun, RemoveAsync);
+            var set = new HciHostAdvertisingSetDriver(
+                _device,
+                handle,
+                _maxDataLength,
+                sink,
+                NextRun,
+                RemoveAsync,
+                _logger
+            );
             _sets[handle] = set;
             return set;
         }

@@ -112,6 +112,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |
+| 2135 | AdvertisingDataLost | Warning | Advertising set {AdvertisingHandle} did not take new data, and its earlier data could not be put back; it may advertise without data |
 
 ## WinRT backend (`Darp.Ble.WinRT`)
 

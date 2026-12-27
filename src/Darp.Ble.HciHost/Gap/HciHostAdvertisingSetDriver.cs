@@ -5,6 +5,7 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Gap;
 
@@ -15,7 +16,8 @@ internal sealed class HciHostAdvertisingSetDriver(
     int maxDataLength,
     IAdvertisingSetSink sink,
     Func<int> nextRun,
-    Func<HciHostAdvertisingSetDriver, CancellationToken, Task> remove
+    Func<HciHostAdvertisingSetDriver, CancellationToken, Task> remove,
+    ILogger logger
 ) : IAdvertisingSetDriver
 {
     private readonly int _maxDataLength = maxDataLength;
@@ -35,6 +37,11 @@ internal sealed class HciHostAdvertisingSetDriver(
     private readonly byte _handle = handle;
     private readonly Func<int> _nextRun = nextRun;
     private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
+    private readonly ILogger _logger = logger;
+
+    // What the controller took last
+    private AdvertisingData _data = AdvertisingData.Empty;
+    private AdvertisingData _scanResponseData = AdvertisingData.Empty;
 
     // Not after a creation without an answer: such a set never advertises, and the next one on its handle configures it anew
     private bool _created;
@@ -146,9 +153,54 @@ internal sealed class HciHostAdvertisingSetDriver(
         );
     }
 
-    public Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken)
+    public async Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         CheckLength(data, _maxDataLength, nameof(data));
+        await ReplaceDataAsync(SendDataAsync, data, _data, cancellationToken).ConfigureAwait(false);
+        _data = data;
+    }
+
+    public async Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
+    {
+        CheckLength(data, _maxDataLength, nameof(data));
+        await ReplaceDataAsync(SendScanResponseDataAsync, data, _scanResponseData, cancellationToken)
+            .ConfigureAwait(false);
+        _scanResponseData = data;
+    }
+
+    /// <summary> Sends new data; when that fails, puts the earlier data back </summary>
+    /// <remarks>
+    /// A controller that refuses data for their length discards the earlier ones too (Core Vol 4 Part E 7.8.54 and 7.8.55),
+    /// and one that does not answer may have taken the new ones
+    /// </remarks>
+    private async Task ReplaceDataAsync(
+        Func<AdvertisingData, CancellationToken, Task> send,
+        AdvertisingData data,
+        AdvertisingData previous,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await send(data, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BleException) when (!_transportFailed && previous.Count > 0)
+        {
+            try
+            {
+                await send(previous, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (BleException e)
+            {
+                // The caller needs to know why the change failed
+                _logger.LogAdvertisingDataLost(_handle, e);
+            }
+            throw;
+        }
+    }
+
+    private Task SendDataAsync(AdvertisingData data, CancellationToken cancellationToken)
+    {
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
         return _device.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciLeSetExtendedAdvertisingDataResult>(
             new HciLeSetExtendedAdvertisingDataCommand
@@ -164,9 +216,8 @@ internal sealed class HciHostAdvertisingSetDriver(
         );
     }
 
-    public Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
+    private Task SendScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
-        CheckLength(data, _maxDataLength, nameof(data));
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
         return _device.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciLeSetExtendedScanResponseDataResult>(
             new HciLeSetExtendedScanResponseDataCommand

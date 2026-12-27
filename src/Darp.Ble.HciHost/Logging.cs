@@ -55,4 +55,12 @@ internal static partial class Logging
         byte advertisingHandle,
         Exception exception
     );
+
+    [LoggerMessage(
+        EventId = 2135,
+        EventName = "AdvertisingDataLost",
+        Level = LogLevel.Warning,
+        Message = "Advertising set {AdvertisingHandle} did not take new data, and its earlier data could not be put back; it may advertise without data"
+    )]
+    public static partial void LogAdvertisingDataLost(this ILogger logger, byte advertisingHandle, Exception exception);
 }
