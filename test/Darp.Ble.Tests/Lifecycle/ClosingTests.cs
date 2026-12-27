@@ -89,6 +89,46 @@ public sealed class ClosingTests
         state.IsDisposed.ShouldBeTrue();
     }
 
+    [Fact]
+    public async Task WorkAStateLeftBehind_WaitsForTheOtherStatesWhenItClosesTheAdapter()
+    {
+        var firstDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondDisposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task closing = Task.CompletedTask;
+        BleAdapter adapter = await HostAsync((_, _, _) => Task.CompletedTask);
+        Connect(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        async Task CloseLaterAsync()
+        {
+            await secondDisposing.Task;
+            await adapter.DisposeAsync();
+        }
+        // The states are disposed in either order, so each does the part whose turn it is
+        async ValueTask DisposeStateAsync()
+        {
+            if (firstDisposed.TrySetResult())
+            {
+                closing = CloseLaterAsync();
+                return;
+            }
+            secondDisposing.SetResult();
+            await release.Task;
+        }
+        central.GetOrAddState(() => new DisposableState(DisposeStateAsync));
+        central.GetOrAddState(() => new OtherState(DisposeStateAsync));
+
+        await central.DisconnectAsync(Token);
+        await secondDisposing.Task.WithWatchdog();
+        await Watchdog.UntilAsync(() => _driver.DisposeCount == 1);
+        // Time for a call that returns too early
+        await Task.Delay(50, Token);
+
+        closing.IsCompleted.ShouldBeFalse();
+        release.SetResult();
+        await closing.WithWatchdog();
+    }
+
     /// <summary> Only the handler itself cannot be waited for; what it started and left behind waits like everyone else </summary>
     [Fact]
     public async Task WorkAHandlerLeftBehind_WaitsForTheHandlersWhenItClosesTheAdapter()
@@ -355,6 +395,13 @@ public sealed class ClosingTests
     /// <summary> Writes the hosted characteristic; nobody waits for the answer </summary>
     private void Write(TestCentralConnection central) =>
         _peripheral.Sink.OnWriteCommand(central, _peripheral.AddedCharacteristic, new byte[] { 1 });
+
+    private sealed class OtherState(Func<ValueTask> onDispose) : IAsyncDisposable
+    {
+        private readonly Func<ValueTask> _onDispose = onDispose;
+
+        public ValueTask DisposeAsync() => _onDispose();
+    }
 
     private sealed class DisposableState(Func<ValueTask> onDispose) : IAsyncDisposable
     {

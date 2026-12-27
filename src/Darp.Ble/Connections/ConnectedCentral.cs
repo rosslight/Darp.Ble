@@ -465,12 +465,13 @@ public sealed class ConnectedCentral
             states = [.. _states.Values];
             _states.Clear();
         }
-        // A state may close the adapter too, e.g. a session that shuts the app down
-        using HandlerScope scope = HandlerScope.Enter(_peripheral);
         foreach (object state in states)
         {
             try
             {
+                // A state may close the adapter too, e.g. a session that shuts the app down. One scope each: what a state
+                // leaves behind waits for the next ones
+                using HandlerScope scope = HandlerScope.Enter(_peripheral);
                 if (state is IAsyncDisposable asyncDisposable)
                     await asyncDisposable.DisposeAsync().ConfigureAwait(false);
                 else
