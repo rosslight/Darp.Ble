@@ -313,7 +313,13 @@ public sealed class StalledLinkTests
     public async Task AStalledLinkThatRecovered_EndsWithTheReasonOfItsLaterEnd()
     {
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        var refused = new TaskCompletionSource();
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLinkStaysUp")
+                refused.TrySetResult();
+        });
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
         (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
         (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
         controller.StalledLink = 0x0001;
@@ -328,15 +334,14 @@ public sealed class StalledLinkTests
         await controller.CompletePacketsAsync(0x0001, 3);
         await Task.WhenAll(writes).WithWatchdog();
         await read.WithWatchdog();
-        // Long enough for the refusal to arrive
-        await Task.Delay(50, Token);
-        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+        await refused.Task.WithWatchdog();
 
+        // The same status as for a stalled link that the host took down
         await controller.PushAsync(
-            HciMessages.HciDisconnectionCompleteEvent(0x0001, HciCommandStatus.ConnectionTimeout)
+            HciMessages.HciDisconnectionCompleteEvent(0x0001, HciCommandStatus.ConnectionTerminatedByLocalHost)
         );
 
-        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }
 
     /// <summary> The link ends another way while it is being taken down, so that is the reason, not the stall </summary>

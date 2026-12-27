@@ -449,6 +449,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _time.Run(TimeSpan.FromMinutes(5));
         // Nobody else needs the buffers yet, also not the frames of the link itself
         Post(queue, Stalled, [0x01]);
+        _time.Run(StallTimeout);
         _reported.ShouldBeEmpty();
 
         Post(queue, Healthy, [0x02]);
@@ -625,10 +626,11 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+        _time.Run(AlmostStalled);
+
         queue.Dispose();
         _time.Run(StallTimeout);
-
-        Post(queue, Healthy, [0x02]);
 
         _reported.ShouldBeEmpty();
     }
