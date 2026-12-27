@@ -21,8 +21,8 @@ internal sealed class LinkDisconnector
     // The last disconnect of the link
     private Task? _disconnecting;
 
-    // Whether the link is being taken down because it stalled
-    private bool _hasStalled;
+    // The last disconnect that was sent because the link stalled
+    private Task? _stallDisconnect;
 
     /// <summary> Takes the link down from now on when it stalled </summary>
     /// <param name="connection"> The link </param>
@@ -57,7 +57,10 @@ internal sealed class LinkDisconnector
         lock (_lock)
         {
             // The controller reports this for its disconnect also when the peer never acknowledged it (Core Vol 6 Part B 5.1.6)
-            return _hasStalled && reason is HciCommandStatus.ConnectionTerminatedByLocalHost
+            return
+                _stallDisconnect is { } disconnecting
+                && !IsRefused(disconnecting)
+                && reason is HciCommandStatus.ConnectionTerminatedByLocalHost
                 ? info with
                 {
                     Reason = DisconnectReason.Stalled,
@@ -71,17 +74,20 @@ internal sealed class LinkDisconnector
 
     private async Task TakeStalledDownAsync()
     {
+        Task disconnecting;
         lock (_lock)
         {
             // Its owner takes it down already
             if (_down.IsCompleted || _disconnecting is { IsCompleted: false })
                 return;
-            _hasStalled = true;
+            // Before the log, which may block until the link works again
+            disconnecting = DisconnectAsync();
+            _stallDisconnect = disconnecting;
         }
         TryLog(() => _logger.LogStalledLink(_connection.ConnectionHandle));
         try
         {
-            await DisconnectAsync().ConfigureAwait(false);
+            await disconnecting.ConfigureAwait(false);
         }
         catch (BleException) when (_connection.DisconnectToken.IsCancellationRequested)
         {
@@ -89,16 +95,14 @@ internal sealed class LinkDisconnector
         }
         catch (Exception e) when (e is BleException or ObjectDisposedException)
         {
-            // The controller refused, so a later end has another reason. Without an answer it may still end the link
-            if (e is BleException { NativeCode: not null })
-            {
-                lock (_lock)
-                    _hasStalled = false;
-            }
             // The queue reports the link again if it still blocks another one
             TryLog(() => _logger.LogStalledLinkStaysUp(_connection.ConnectionHandle, e));
         }
     }
+
+    // The controller refused, so a later end has another reason. Without an answer it may still end the link
+    private static bool IsRefused(Task disconnecting) =>
+        disconnecting.Exception?.InnerException is BleException { NativeCode: not null };
 
     // The link has to go down also when the app's logger throws, and nobody waits here who could be told
     private static void TryLog(Action log)

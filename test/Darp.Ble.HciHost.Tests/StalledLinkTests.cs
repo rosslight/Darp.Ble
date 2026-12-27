@@ -344,6 +344,75 @@ public sealed class StalledLinkTests
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }
 
+    /// <summary>
+    /// The app's logger blocks on the first warning until the link stalled a second time and the controller refused to end
+    /// it. Then the link recovers, so nothing may take it down any more
+    /// </summary>
+    [Fact]
+    public async Task ARecoveredLink_StaysUp_WhenAnEarlierWarningReturnsLate()
+    {
+        await using var controller = new FakeController();
+        using var release = new ManualResetEventSlim();
+        (RecordingLoggerFactory loggerFactory, Task blocked, Task refused) = BlockTheFirstWarning(release);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        RefuseDisconnects(controller);
+        _time.Run(StallTimeout);
+        await blocked.WithWatchdog();
+        // Long enough for the first refusal to arrive, as a second report does nothing before
+        await Task.Delay(100, Token);
+        _time.Run(StallTimeout);
+        await refused.WithWatchdog();
+        controller.StalledLink = null;
+        await controller.CompletePacketsAsync(0x0001, 3);
+        await Task.WhenAll([.. writes, read]).WithWatchdog();
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+        int disconnects = controller.Commands.Count(command => command == HciOpCode.HCI_Disconnect);
+
+        release.Set();
+        // Long enough for a disconnect to be sent
+        await Task.Delay(50, Token);
+
+        controller.Commands.Count(command => command == HciOpCode.HCI_Disconnect).ShouldBe(disconnects);
+        await streamed.ReadAsync(Token).WithWatchdog();
+        stalled.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
+    /// <summary> The same, but the link still accepts no data. A refused try leaves the reason of the next one alone </summary>
+    [Fact]
+    public async Task AStalledLink_EndsAsStalled_WhenAnEarlierWarningReturnsLate()
+    {
+        await using var controller = new FakeController();
+        using var release = new ManualResetEventSlim();
+        (RecordingLoggerFactory loggerFactory, Task blocked, Task refused) = BlockTheFirstWarning(release);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        RefuseDisconnects(controller);
+        _time.Run(StallTimeout);
+        await blocked.WithWatchdog();
+        // Long enough for the first refusal to arrive, as a second report does nothing before
+        await Task.Delay(100, Token);
+        _time.Run(StallTimeout);
+        await refused.WithWatchdog();
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+
+        release.Set();
+        await Task.Delay(50, Token);
+        _time.Run(StallTimeout);
+
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
     /// <summary> The link ends another way while it is being taken down, so that is the reason, not the stall </summary>
     [Theory]
     [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]
@@ -439,6 +508,28 @@ public sealed class StalledLinkTests
                     SupervisionTimeout = supervisionTimeout,
                 }
             )
+        );
+
+    /// <summary> Blocks the first warning about a stalled link until the event is set, and tells when that warning came and when the link was logged to stay up </summary>
+    private static (RecordingLoggerFactory LoggerFactory, Task Blocked, Task Refused) BlockTheFirstWarning(
+        ManualResetEventSlim release
+    )
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLink" && blocked.TrySetResult())
+                release.Wait(TimeSpan.FromSeconds(10), Token);
+            if (entry.EventId.Name is "StalledLinkStaysUp")
+                refused.TrySetResult();
+        });
+        return (loggerFactory, blocked.Task, refused.Task);
+    }
+
+    private static void RefuseDisconnects(FakeController controller) =>
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
         );
 
     /// <summary> The controller takes the links down and reports the given reason </summary>
