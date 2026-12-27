@@ -438,6 +438,28 @@ public sealed class StalledLinkTests
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
     }
 
+    /// <summary> The peer never acknowledged the disconnect, which some controllers report as an LL Response Timeout </summary>
+    [Fact]
+    public async Task AStalledLinkWhosePeerDoesNotAnswerTheController_EndsAsStalled()
+    {
+        const HciCommandStatus llResponseTimeout = (HciCommandStatus)0x22;
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        AnswerDisconnects(controller, llResponseTimeout);
+
+        _time.Run(StallTimeout);
+
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        info.ShouldBe(new DisconnectInfo(DisconnectReason.Stalled, 0x22));
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
     /// <summary> The link ends another way while it is being taken down, so that is the reason, not the stall </summary>
     [Theory]
     [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]

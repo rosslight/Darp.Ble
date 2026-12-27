@@ -11,6 +11,8 @@ namespace Darp.Ble.HciHost.Connections;
 /// </summary>
 internal sealed class LinkDisconnector
 {
+    private const HciCommandStatus LlResponseTimeout = (HciCommandStatus)0x22;
+
     private readonly AclConnection _connection;
     private readonly Task<DisconnectInfo> _down;
     private readonly ILogger _logger;
@@ -56,14 +58,12 @@ internal sealed class LinkDisconnector
         DisconnectInfo info = HciDisconnects.ToInfo(reason);
         lock (_lock)
         {
-            // An assumption from the sources of some controllers, not checked against Core Vol 6 Part B 5.1.6 and Vol 4 Part E
-            // 7.1.6: they report 0x16 for a disconnect of this host, also when the peer never acknowledged it. Others may
-            // report an LL response timeout (0x22) then, and a peer that is gone ends with a supervision timeout (0x08).
-            // Those two say nothing about the stall, so they stay a lost link
+            // Controllers differ in what they report when the peer never acknowledges the disconnect: 0x16 or 0x22. Both end
+            // a link this host took down for its stall
             return
                 _stallDisconnect is { } disconnecting
                 && !IsRefused(disconnecting)
-                && reason is HciCommandStatus.ConnectionTerminatedByLocalHost
+                && reason is HciCommandStatus.ConnectionTerminatedByLocalHost or LlResponseTimeout
                 ? info with
                 {
                     Reason = DisconnectReason.Stalled,
