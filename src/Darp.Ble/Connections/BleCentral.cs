@@ -258,8 +258,14 @@ public sealed class BleCentral
         lock (_lock)
             connections = [.. _connections];
         var steps = new DisposalSteps();
-        foreach (ConnectedPeripheral connection in connections)
-            await steps.RunAsync(() => connection.DisposeAsync().AsTask()).ConfigureAwait(false);
+        // At once: the link to a peripheral that is out of range ends only after its supervision timeout
+        await steps
+            .RunAllAsync(
+                connections.Select<ConnectedPeripheral, Func<Task>>(connection =>
+                    () => connection.DisposeAsync().AsTask()
+                )
+            )
+            .ConfigureAwait(false);
         steps.ThrowIfAnyFailed();
     }
 }

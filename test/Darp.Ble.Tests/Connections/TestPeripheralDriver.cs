@@ -57,6 +57,9 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
         return hold;
     }
 
+    /// <summary> Whether a held notification goes on when it is cancelled, like a call into the operating system </summary>
+    public bool IgnoresCancellation { get; init; }
+
     public async ValueTask NotifyAsync(
         ICentralConnectionDriver central,
         GattCharacteristicDefinition characteristic,
@@ -69,7 +72,9 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
             _holds.TryGetValue(central, out hold);
         // Waiting for buffer space honours the token
         if (hold is not null)
-            await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await hold
+                .Task.WaitAsync(IgnoresCancellation ? CancellationToken.None : cancellationToken)
+                .ConfigureAwait(false);
         if (Failing.Contains(central))
             throw new IOException("The central's link failed");
         lock (_lock)

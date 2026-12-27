@@ -63,6 +63,9 @@ public sealed class ConnectedCentral
 
     // Notifications to this central, sent one after another in call order; the connection's end cancels and awaits them
     private readonly OperationTracker _notifications = new();
+
+    // Not the handlers' lifetime: the app's code that blocks in reaction to that one would hold the notifications back
+    private readonly CancellationTokenSource _notificationLifetime = new();
     private readonly SemaphoreSlim _notifyTurn = new(1, 1);
 
     internal ConnectedCentral(
@@ -114,12 +117,19 @@ public sealed class ConnectedCentral
             throw BleException.TakeDownFailed(failure);
     }
 
-    /// <summary> Ends the connection like <see cref="DisconnectAsync"/>, but only logs when the backend could not take the link down </summary>
-    internal Task EndAsync()
+    /// <summary>
+    /// Ends the connection like <see cref="DisconnectAsync"/> and waits for its notifications too, so the driver can be
+    /// released. Only logs when the backend could not take the link down
+    /// </summary>
+    internal async Task EndAsync()
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
-        return _disconnected.Task;
+        await _disconnected.Task.ConfigureAwait(false);
+        await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
     }
+
+    /// <summary> Whether the link is down and no notification is with the driver any more; handlers may still run </summary>
+    internal bool IsOffDriver => _disconnected.Task.IsCompleted && _notifications.CloseAndWaitAsync().IsCompleted;
 
     /// <summary> Completes after the link is down, once the handlers returned and the states were disposed </summary>
     internal Task Released => _released.Task;
@@ -155,7 +165,7 @@ public sealed class ConnectedCentral
         try
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength, nameof(value));
-            CancellationToken lifetime = _lifetime.Token;
+            CancellationToken lifetime = _notificationLifetime.Token;
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)
                 : null;
@@ -182,6 +192,9 @@ public sealed class ConnectedCentral
         }
         finally
         {
+            // The caller must not go on inside the cancellation: one that blocks there would hold the others back
+            if (IsEnding)
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             _notifications.Exit();
         }
     }
@@ -351,7 +364,8 @@ public sealed class ConnectedCentral
         }
         // No handler or notification starts from now on
         _notifications.Close();
-        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelHandlersAsync());
+        _ = CancelAsync(_notificationLifetime);
+        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
@@ -385,6 +399,7 @@ public sealed class ConnectedCentral
         await steps.RunAsync(_notifications.CloseAndWaitAsync).ConfigureAwait(false);
         await steps.RunAsync(DisposeStatesAsync).ConfigureAwait(false);
         _lifetime.Dispose();
+        _notificationLifetime.Dispose();
         _handlerTurn.Dispose();
         _notifyTurn.Dispose();
         _peripheral.Remove(_connection);
@@ -392,16 +407,16 @@ public sealed class ConnectedCentral
         steps.ThrowIfAnyFailed();
     }
 
-    private async Task CancelHandlersAsync()
+    private async Task CancelAsync(CancellationTokenSource lifetime)
     {
         try
         {
-            // Runs the app's cancellation callbacks on another thread; End may run on the driver's
-            await _lifetime.CancelAsync().ConfigureAwait(false);
+            // Runs the cancellation callbacks, also those of the app, on another thread; End may run on the driver's
+            await lifetime.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            // A failing callback of the app must not keep the state from being released
+            // A failing callback must not keep the state from being released
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
     }

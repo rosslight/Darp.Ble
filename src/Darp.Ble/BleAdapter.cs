@@ -151,13 +151,19 @@ public sealed class BleAdapter : IAsyncDisposable
             steps.Run(_central.CloseAdmission);
         if (_peripheral is not null)
             steps.Run(_peripheral.CloseAdmission);
-        // Every step runs: a role left open would leave its connections and the calls that wait for them hanging
+        // Every step runs: a role left open would leave its connections and the calls that wait for them hanging.
+        // The roles end at once, so closing takes as long as the slowest scan, set or link and not as long as all together
+        List<Func<Task>> roles = [];
         if (_observer is not null)
-            await steps.RunAsync(_observer.DisposeAsync).ConfigureAwait(false);
+            roles.Add(_observer.DisposeAsync);
         if (_broadcaster is not null)
-            await steps.RunAsync(_broadcaster.DisposeAsync).ConfigureAwait(false);
+            roles.Add(_broadcaster.DisposeAsync);
         if (_central is not null)
-            await steps.RunAsync(_central.DisposeAsync).ConfigureAwait(false);
+            roles.Add(_central.DisposeAsync);
+        if (_peripheral is not null)
+            roles.Add(_peripheral.DisconnectAllAsync);
+        await steps.RunAllAsync(roles).ConfigureAwait(false);
+        // Again, for a central that connected before the last set stopped advertising
         if (_peripheral is not null)
             await steps.RunAsync(_peripheral.DisposeAsync).ConfigureAwait(false);
         await steps.RunAsync(_operations.CloseAndWaitAsync).ConfigureAwait(false);

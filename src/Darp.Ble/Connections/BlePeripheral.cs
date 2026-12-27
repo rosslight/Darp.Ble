@@ -400,20 +400,26 @@ public sealed class BlePeripheral
     {
         CloseAdmission();
         await _operations.CloseAndWaitAsync().ConfigureAwait(false);
-        while (true)
+        while (!TryDrain())
+            await DisconnectAllAsync().ConfigureAwait(false);
+    }
+
+    /// <summary> Disconnects the centrals known now, all at once: one that is out of range delays nobody else's end </summary>
+    internal async Task DisconnectAllAsync()
+    {
+        ConnectedCentral[] centrals;
+        lock (_lock)
+            centrals = [.. _centrals.Values];
+        await Task.WhenAll(centrals.Select(central => central.EndAsync())).ConfigureAwait(false);
+    }
+
+    /// <summary> Leaves the centrals that still connect to the driver, unless it still works for one </summary>
+    private bool TryDrain()
+    {
+        lock (_lock)
         {
-            ConnectedCentral[] centrals;
-            lock (_lock)
-            {
-                centrals = [.. _centrals.Values.Where(central => !central.Disconnected.IsCompleted)];
-                if (centrals.Length == 0)
-                {
-                    _drained = true;
-                    return;
-                }
-            }
-            // Every central starts ending before any is awaited, so one out of range delays nobody else's end
-            await Task.WhenAll(centrals.Select(central => central.EndAsync())).ConfigureAwait(false);
+            _drained = _centrals.Values.All(central => central.IsOffDriver);
+            return _drained;
         }
     }
 

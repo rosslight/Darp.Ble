@@ -1,5 +1,7 @@
+using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
@@ -11,6 +13,28 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class ClosingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary> A link to a peer that is out of range ends only after its supervision timeout </summary>
+    [Fact]
+    public async Task ClosingAnAdapter_EndsTheConnectionsOfBothRolesAtOnce()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await ConnectBothRolesAsync(adapter, controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 4).WithWatchdog();
+
+        closing.IsCompleted.ShouldBeFalse();
+        foreach (ushort handle in (ushort[])[1, 2, 3, 4])
+        {
+            await controller.PushAsync(
+                HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost)
+            );
+        }
+        await closing.WithWatchdog();
+    }
 
     /// <summary> Closing releases the controller while the handler still runs, so the request must not end its link later </summary>
     [Fact]
@@ -52,5 +76,16 @@ public sealed class ClosingTests
         closing.IsCompleted.ShouldBeFalse();
         release.SetResult([1]);
         await closing.WithWatchdog();
+    }
+
+    /// <summary> Connects to two peripherals and lets two centrals connect, on the handles 1 to 4 </summary>
+    private static async Task ConnectBothRolesAsync(BleAdapter adapter, FakeController controller)
+    {
+        await HciAdapter.ConnectAsync(adapter, controller, handle: 1);
+        controller.StartRecording();
+        await HciAdapter.ConnectAsync(adapter, controller, handle: 2);
+        await new FakeCentral(controller, 3).ConnectAsync();
+        await new FakeCentral(controller, 4).ConnectAsync();
+        controller.StartRecording();
     }
 }

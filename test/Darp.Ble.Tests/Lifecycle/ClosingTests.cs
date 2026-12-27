@@ -1,5 +1,6 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
+using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Advertising;
@@ -207,6 +208,114 @@ public sealed class ClosingTests
         driver.DisposeCount.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task NotificationsThatFailBecauseTheAdapterCloses_CanCloseTheAdapterToo()
+    {
+        BleAdapter adapter = await HostAsync((_, _, _) => Task.CompletedTask);
+        _peripheral.Hold(_peripheral.ConnectSubscribed(1));
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        async Task NotifyOrCloseAsync()
+        {
+            try
+            {
+                await NotifyAsync(central).ConfigureAwait(false);
+            }
+            catch (BleDisconnectedException)
+            {
+                adapter.DisposeAsync().AsTask().Wait(Token);
+            }
+        }
+        // The second one waits for the first
+        Task notifying = Task.WhenAll(NotifyOrCloseAsync(), NotifyOrCloseAsync());
+
+        await Task.Run(() => adapter.DisposeAsync().AsTask(), Token).WithWatchdog();
+
+        await notifying.WithWatchdog();
+    }
+
+    [Fact]
+    public async Task AHandlerThatBlocksOnceItIsCancelled_DoesNotHoldANotificationBack()
+    {
+        using var finish = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using BleAdapter adapter = await HostAsync(
+            async (_, _, ct) =>
+            {
+                await using CancellationTokenRegistration callback = ct.Register(() => finish.Wait());
+                started.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+        );
+        TestCentralConnection connection = _peripheral.ConnectSubscribed(1);
+        _peripheral.Hold(connection);
+        Task notifying = NotifyAsync(adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem());
+        // After the notification: callbacks run last to first
+        Write(connection);
+        await started.Task.WithWatchdog();
+        Task closing = adapter.DisposeAsync().AsTask();
+        try
+        {
+            await Should.ThrowAsync<BleDisconnectedException>(notifying.WithWatchdog());
+        }
+        finally
+        {
+            finish.Set();
+        }
+        await closing.WithWatchdog();
+    }
+
+    [Fact]
+    public async Task ClosingAnAdapter_ReleasesItsDriverAfterItsNotificationsEnded()
+    {
+        var peripheral = new TestPeripheralDriver { IgnoresCancellation = true };
+        var driver = new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = peripheral };
+        BleAdapter adapter = await OpenAsync(driver);
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        service.AddCharacteristic(ValueUuid, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        TaskCompletionSource hold = peripheral.Hold(peripheral.ConnectSubscribed(1));
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task notifying = NotifyAsync(central, peripheral);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await central.Disconnected.WithWatchdog();
+        // Time for a driver that is released too early
+        await Task.Delay(50, Token);
+
+        driver.DisposeCount.ShouldBe(0);
+        hold.SetResult();
+        await notifying.WithWatchdog();
+        await closing.WithWatchdog();
+        driver.DisposeCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ACentralThatConnectsWhileASetStillStops_IsDisconnectedBeforeTheDriverIsReleased()
+    {
+        var broadcaster = new TestBroadcasterDriver();
+        var peripheral = new TestPeripheralDriver { HoldDisconnect = new TaskCompletionSource() };
+        var driver = new TestAdapterDriver { Broadcaster = broadcaster, Peripheral = peripheral };
+        BleAdapter adapter = await OpenAsync(driver);
+        await adapter.Broadcaster.CreateAdvertisingSetAsync(
+            new AdvertisingParameters(),
+            AdvertisingData.Empty,
+            cancellationToken: Token
+        );
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        broadcaster.Sets.ShouldHaveSingleItem().HoldDisposal = stopped;
+        Task closing = adapter.DisposeAsync().AsTask();
+        peripheral.Sink.OnCentralConnected(Connecting(1));
+
+        stopped.SetResult();
+        // Time for a driver that is released too early
+        await Task.Delay(50, Token);
+
+        driver.DisposeCount.ShouldBe(0);
+        peripheral.HoldDisconnect.SetResult();
+        await closing.WithWatchdog();
+        driver.DisposeCount.ShouldBe(1);
+    }
+
     /// <summary> Opens an adapter that hosts a characteristic; writing it runs the handler </summary>
     private async Task<BleAdapter> HostAsync(Func<BleAdapter, ConnectedCentral, CancellationToken, Task> onWrite)
     {
@@ -237,6 +346,11 @@ public sealed class ClosingTests
         _peripheral.Sink.OnCentralConnected(central);
         return central;
     }
+
+    private Task NotifyAsync(ConnectedCentral central) => NotifyAsync(central, _peripheral);
+
+    private static Task NotifyAsync(ConnectedCentral central, TestPeripheralDriver driver) =>
+        central.NotifyAsync(driver.AddedCharacteristic, new byte[] { 1 }, Token).AsTask();
 
     /// <summary> Writes the hosted characteristic; nobody waits for the answer </summary>
     private void Write(TestCentralConnection central) =>
