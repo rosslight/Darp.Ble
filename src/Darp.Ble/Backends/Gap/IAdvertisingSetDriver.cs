@@ -4,7 +4,7 @@ using Darp.Ble.Gap;
 
 namespace Darp.Ble.Backends;
 
-/// <summary> One advertising set. The core serializes the calls of a set and only changes parameters while it is stopped </summary>
+/// <summary> One advertising set. The core serializes the calls of a set and only changes parameters and address while it is stopped </summary>
 /// <remarks>
 /// A change that is refused must leave the set as it was, also while it advertises.
 /// Disposing it removes the set; the core first stops a set that advertises, and disposes it also when that failed. A failure to stop or remove a disposed set is only logged
@@ -44,7 +44,7 @@ public interface IAdvertisingSetDriver : IAsyncDisposable
     /// <returns> A task that completes once the data apply </returns>
     Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken);
 
-    /// <summary> Changes the address the set advertises with; only called when the adapter can set random addresses </summary>
+    /// <summary> Changes the address of the stopped set; only called when the adapter can set random addresses </summary>
     /// <param name="address"> The new address </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the address applies </returns>

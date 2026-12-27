@@ -105,6 +105,27 @@ public sealed class RefusedSettingsTests
     }
 
     [Theory]
+    [InlineData(BleEventType.AdvNonConnInd)] // The controller takes the address, but keeps sending the earlier one
+    [InlineData(BleEventType.AdvInd)] // The controller refuses it
+    public async Task TheAddressASetShows_IsTheOneItAdvertisesWith(BleEventType type)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, type);
+        BleAddress address = BleAddress.NewRandomStaticAddress();
+
+        await Should.ThrowAsync<InvalidOperationException>(() => set.SetRandomAddressAsync(address, Token));
+
+        AddressOf(sets.Sent(0)).ShouldBe(set.RandomAddress);
+        await set.StopAsync(Token);
+        await set.SetRandomAddressAsync(address, Token);
+        await set.StartAsync(Token);
+        set.RandomAddress.ShouldBe(address);
+        AddressOf(sets.Sent(0)).ShouldBe(address);
+    }
+
+    [Theory]
     [InlineData(41)] // Above the 40.96 s of the specification: refused before the controller learns of it
     [InlineData(20)] // Refused by the controller
     public async Task ScanSettingsTheControllerDoesNotTake_LeaveTheScansAsTheyWere(int intervalSeconds)
@@ -163,6 +184,12 @@ public sealed class RefusedSettingsTests
     /// <summary> One legacy report; the number is the last byte of its data </summary>
     private static HciMessage Report(byte number) =>
         HciMessage.LeEventToHost($"0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C00120200{number:X2}");
+
+    private static BleAddress AddressOf(FakeAdvertisingSets.Transmission? sent)
+    {
+        byte[] bytes = Convert.FromHexString(sent.ShouldNotBeNull().Address);
+        return BleAddress.CreateRandomAddress((UInt48)BitConverter.ToUInt64([.. bytes, 0, 0]));
+    }
 
     private static Task ChangeAsync(AdvertisingSet set, bool isScanResponse, AdvertisingData data) =>
         isScanResponse ? set.SetScanResponseDataAsync(data, Token) : set.SetAdvertisingDataAsync(data, Token);

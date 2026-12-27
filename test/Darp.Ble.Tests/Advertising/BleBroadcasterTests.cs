@@ -276,6 +276,25 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task SetRandomAddressAsync_WhileAdvertising_Throws_AndTheSetKeepsItsAddress()
+    {
+        await using BleAdapter adapter = await OpenAsync(Capabilities.SetRandomAddress);
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        BleAddress earlier = set.RandomAddress;
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetRandomAddressAsync(new BleAddress(BleAddressType.Random, (UInt48)0xC1_2233_4455), Token)
+        );
+
+        set.RandomAddress.ShouldBe(earlier);
+        _driver.Sets[0].Calls.ShouldBe(["start"]);
+    }
+
+    [Fact]
     public async Task DisposingTheAdapter_WaitsForAnAddressChangeInFlight()
     {
         var adapterDriver = new TestAdapterDriver

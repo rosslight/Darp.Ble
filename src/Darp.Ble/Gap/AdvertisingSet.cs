@@ -212,10 +212,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         );
     }
 
-    /// <summary> Changes the address the set advertises with </summary>
+    /// <summary> Changes the address the set advertises with. Not while it advertises, as controllers refuse that or keep sending the earlier address </summary>
+    /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new address </remarks>
     /// <param name="address"> The new address </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the address applies </returns>
+    /// <exception cref="InvalidOperationException"> The set advertises; stop it first </exception>
     /// <exception cref="NotSupportedException"> The adapter cannot set random addresses; see <see cref="BleAdapter.Capabilities"/> </exception>
     public Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken = default)
     {
@@ -224,9 +226,14 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return RunAsync(
             async () =>
             {
-                // Only a set that a failed start or stop may have left on air; one that advertises is the app's to stop
-                if (!IsAdvertising)
-                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                if (IsAdvertising)
+                {
+                    throw new InvalidOperationException(
+                        "The address of an advertising set cannot change while it advertises"
+                    );
+                }
+                // A start or stop that failed may have left the set on air
+                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                 await _driver.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
             },
             cancellationToken
