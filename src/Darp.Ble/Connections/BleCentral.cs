@@ -248,24 +248,25 @@ public sealed class BleCentral
         _closing.Cancel();
     }
 
-    /// <summary> Cancels connection attempts in flight and waits for them, then ends every connection and waits until its backend released it </summary>
+    /// <summary> Cancels connection attempts in flight and ends every connection, then waits until the attempts returned and the backend released the connections </summary>
     internal async Task DisposeAsync()
     {
         CloseAdmission();
-        await _attempts.CloseAndWaitAsync().ConfigureAwait(false);
-        _closing.Dispose();
+        // All there are: a cancelled attempt adds no connection any more, but ends its own link
         ConnectedPeripheral[] connections;
         lock (_lock)
             connections = [.. _connections];
         var steps = new DisposalSteps();
-        // At once: the link to a peripheral that is out of range ends only after its supervision timeout
+        // At once: the link to a peripheral that is out of range ends only after its supervision timeout, and an attempt
+        // may take as long
         await steps
             .RunAllAsync(
-                connections.Select<ConnectedPeripheral, Func<Task>>(connection =>
-                    () => connection.DisposeAsync().AsTask()
-                )
+                connections
+                    .Select<ConnectedPeripheral, Func<Task>>(connection => () => connection.DisposeAsync().AsTask())
+                    .Append(_attempts.CloseAndWaitAsync)
             )
             .ConfigureAwait(false);
+        _closing.Dispose();
         steps.ThrowIfAnyFailed();
     }
 }
