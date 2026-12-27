@@ -16,6 +16,8 @@ internal sealed class MockRemoteCharacteristic(MockLink link, GattCharacteristic
 
     public GattProperty Properties => _definition.Properties;
 
+    public bool NotificationsMayBeOff => false;
+
     public async Task<byte[]> ReadAsync(GattRequest request)
     {
         // At the peripheral before later operations may go, so they reach its handlers after this one

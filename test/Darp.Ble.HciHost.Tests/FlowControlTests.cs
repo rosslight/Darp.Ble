@@ -87,6 +87,28 @@ public sealed class FlowControlTests
         commands.Select(pdu => pdu[3]).ShouldBe([0, 1, 2, 0xDD]);
     }
 
+    [Theory]
+    // A value, an answer that cannot be read, and an error for a read
+    [InlineData("0BEE")]
+    [InlineData("010A")]
+    [InlineData("010A030002")]
+    public async Task AnAnswerThatArrivesBeforeItsRequestGotABuffer_IsNotItsAnswer(string answer)
+    {
+        await using var controller = new FakeController();
+        (BleAdapter adapter, RemoteGattCharacteristic characteristic, _) = await ConnectAsync(controller);
+        await using BleAdapter owned = adapter;
+        controller.CompletePacketsAutomatically = false;
+        for (byte i = 0; i < 3; i++)
+            await characteristic.WriteWithoutResponseAsync(new[] { i }, Token);
+        Task<byte[]> read = characteristic.ReadAsync(Token);
+
+        await controller.PushAsync(HciMessages.AttToHost(0x0001, Convert.FromHexString(answer)));
+        await controller.CompletePacketsAsync(0x0001);
+
+        // What the writes left there
+        (await read.WithWatchdog()).ShouldBe([2]);
+    }
+
     [Fact]
     public async Task CancellingARequestJustAsItGetsABuffer_NeverBlocks()
     {

@@ -33,7 +33,7 @@ public sealed class RemoteGattCharacteristic
     /// <summary> Reads the value </summary>
     /// <param name="cancellationToken"> Cancels the read; after it was sent, only the wait ends </param>
     /// <returns> The value </returns>
-    /// <exception cref="GattException"> The characteristic does not support the operation, or the peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> The characteristic does not support the operation, a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     public Task<byte[]> ReadAsync(CancellationToken cancellationToken = default)
@@ -46,7 +46,7 @@ public sealed class RemoteGattCharacteristic
     /// <param name="value"> The value; copied, so the caller may reuse the buffer at once </param>
     /// <param name="cancellationToken"> Cancels the write; after it was sent, only the wait ends </param>
     /// <returns> A task that completes once the peripheral accepted the value </returns>
-    /// <exception cref="GattException"> The characteristic does not support the operation, or the peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> The characteristic does not support the operation, a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedPeripheral.MaxWritePayloadLength"/> </exception>
@@ -69,7 +69,7 @@ public sealed class RemoteGattCharacteristic
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed </param>
     /// <param name="cancellationToken"> Cancels the write until the backend accepted it </param>
     /// <returns> A task that completes once the backend accepted the write; not when the peripheral got it </returns>
-    /// <exception cref="GattException"> The characteristic does not support writes without response </exception>
+    /// <exception cref="GattException"> The characteristic does not support writes without response, or a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>) </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     /// <exception cref="ArgumentOutOfRangeException"> The value is longer than <see cref="ConnectedPeripheral.MaxWritePayloadLength"/> </exception>
@@ -86,7 +86,7 @@ public sealed class RemoteGattCharacteristic
     /// <summary> Discovers the descriptors of the characteristic </summary>
     /// <param name="cancellationToken"> Cancels discovery </param>
     /// <returns> The descriptors, in the peripheral's order </returns>
-    /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> A later discovery no longer found the characteristic (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device, or the peripheral's answer was malformed; the connection stays open </exception>
     public async Task<IReadOnlyList<RemoteDescriptor>> DiscoverDescriptorsAsync(
@@ -99,10 +99,10 @@ public sealed class RemoteGattCharacteristic
         return [.. descriptors.Select(descriptor => new RemoteDescriptor(_connection, descriptor))];
     }
 
-    /// <summary> Turns notifications on for this connection; does nothing when they are on, whoever enabled them </summary>
+    /// <summary> Turns notifications on for this connection; does nothing when they are on, whoever enabled them. After the services were discovered again they may be off, so it turns them on again </summary>
     /// <param name="cancellationToken"> Cancels the change; after it was sent, only the wait ends and the device's answer still counts </param>
     /// <returns> A task that completes once notifications are on </returns>
-    /// <exception cref="GattException"> The characteristic does not notify, or the peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> The characteristic does not notify, it has no descriptor to turn them on and off, a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     public Task EnableNotificationsAsync(CancellationToken cancellationToken = default)
@@ -114,7 +114,7 @@ public sealed class RemoteGattCharacteristic
     /// <summary> Turns notifications off; every open stream of the characteristic ends with an <see cref="InvalidOperationException"/> after its queued items </summary>
     /// <param name="cancellationToken"> Cancels the change; after it was sent, only the wait ends and the device's answer still counts </param>
     /// <returns> A task that completes once notifications are off </returns>
-    /// <exception cref="GattException"> The characteristic does not notify, or the peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> The characteristic does not notify, it has no descriptor to turn them on and off, a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>
     /// <exception cref="BleDisconnectedException"> The connection ended </exception>
     /// <exception cref="BleException"> The platform refused the operation, e.g. it does not let this app use the device; the connection stays open </exception>
     public Task DisableNotificationsAsync(CancellationToken cancellationToken = default)

@@ -8,7 +8,8 @@ namespace Darp.Ble.HciHost.Gatt;
 
 /// <summary>
 /// Waits for the answer of one ATT request: its response or an error response for its opcode. An answer that cannot be
-/// read fails the request; the transaction is over all the same, so the link can carry the next one
+/// read fails the request; the transaction is over all the same, so the link can carry the next one. What arrives before
+/// the request was sent answers nothing: a transaction starts with its request (Core spec Vol 3 Part F 3.3.3)
 /// </summary>
 internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode, GattRequest gattRequest)
     : IPendingResponse
@@ -20,7 +21,17 @@ internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    // The sending thread sets it before the request reaches the transport, so before the read loop can get its answer
+    private volatile bool _isSent;
+
     public Task<AttResponse<TResponse>> Task => _answer.Task;
+
+    /// <summary> The controller has a buffer for the request, which goes to the transport next </summary>
+    public void OnSent()
+    {
+        _isSent = true;
+        _gattRequest.OnTransactionSent();
+    }
 
     public void Fail(Exception exception)
     {
@@ -49,7 +60,7 @@ internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode
         {
             return;
         }
-        if (_answer.Task.IsCompleted)
+        if (!_isSent || _answer.Task.IsCompleted)
             return;
         _gattRequest.OnTransactionAnswered();
         _answer.TrySetResult(answer);
@@ -59,7 +70,7 @@ internal sealed partial class PendingResponse<TResponse>(AttOpCode requestOpCode
     [MessageSink]
     private void OnUnreadPdu(L2CapPdu pdu)
     {
-        if (pdu.ChannelId is not 0x0004 || pdu.Pdu.Length == 0 || _answer.Task.IsCompleted)
+        if (pdu.ChannelId is not 0x0004 || pdu.Pdu.Length == 0 || !_isSent || _answer.Task.IsCompleted)
             return;
         var opCode = (AttOpCode)pdu.Pdu[0];
         if (opCode != TResponse.ExpectedOpCode && opCode is not AttOpCode.ATT_ERROR_RSP)

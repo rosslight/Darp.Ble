@@ -13,6 +13,8 @@ internal sealed class MockReadOnlyCharacteristic(ushort uuid, Func<byte[]> read)
 
     public GattProperty Properties => GattProperty.Read;
 
+    public bool NotificationsMayBeOff => false;
+
     public Task<byte[]> ReadAsync(GattRequest request)
     {
         request.OnTransactionSent();

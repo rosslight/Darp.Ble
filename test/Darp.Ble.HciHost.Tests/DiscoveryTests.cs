@@ -141,6 +141,35 @@ public sealed class DiscoveryTests
         ).Message.ShouldContain("malformed");
     }
 
+    [Theory]
+    // No handle
+    [InlineData("0000")]
+    // The declaration itself
+    [InlineData("0200")]
+    // The value of the next characteristic
+    [InlineData("0600")]
+    // Past the end of the service, for the last characteristic
+    [InlineData("0300", "0900")]
+    public async Task ACharacteristicWhoseValueLiesOutsideOfIt_FailsWithABleException(
+        string valueHandle,
+        string nextValueHandle = "0600"
+    )
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = Scripted(
+            controller,
+            Page(ReadByGroupType, () => "1106" + "010007000F18"),
+            Page(ReadByType, () => "0907" + "0200" + $"10{valueHandle}192A" + "0500" + $"10{nextValueHandle}1A2A")
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
+
+        (
+            await Should.ThrowAsync<BleException>(service.DiscoverCharacteristicsAsync(Token).WithWatchdog())
+        ).Message.ShouldContain("malformed");
+    }
+
     [Fact]
     public async Task AFailedDiscovery_LeavesTheKnownCharacteristicsAsTheyAre()
     {

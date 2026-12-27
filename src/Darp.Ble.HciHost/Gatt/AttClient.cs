@@ -136,13 +136,13 @@ internal sealed class AttClient(AclConnection connection)
                 throw new BleException("The link is down", _ended);
             _pending = pending;
         }
-        // The answer is awaited before the request leaves, so an early answer cannot be missed
+        // The answer is awaited before the request leaves, so a fast one cannot be missed
         using IDisposable subscription = _connection.Assembler.Subscribe(pending);
         try
         {
             // The transaction counts as sent once the controller has a buffer for it; until then the caller may cancel
             await _connection
-                .SendGattPacketAsync(request, gattRequest.OnTransactionSent, gattRequest.HandOffToken)
+                .SendGattPacketAsync(request, pending.OnSent, gattRequest.HandOffToken)
                 .ConfigureAwait(false);
             return await pending.Task.ConfigureAwait(false);
         }

@@ -6,16 +6,11 @@ namespace Darp.Ble.HciHost.Gatt;
 
 /// <summary> A descriptor of the peer </summary>
 internal sealed class HciHostRemoteDescriptor(HciHostConnectionDriver connection, ushort handle, BleUuid uuid)
-    : IRemoteDescriptorDriver
+    : HciHostRemoteAttribute(connection, handle, uuid),
+        IRemoteDescriptorDriver
 {
-    private readonly HciHostConnectionDriver _connection = connection;
-
-    public ushort Handle { get; } = handle;
-
-    public BleUuid Uuid { get; } = uuid;
-
-    public Task<byte[]> ReadAsync(GattRequest request) => _connection.ReadAsync(Handle, request);
+    public Task<byte[]> ReadAsync(GattRequest request) => Connection.ReadAsync(this, request);
 
     public Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request) =>
-        _connection.WriteAsync(Handle, value, request);
+        Connection.WriteAsync(this, value, request);
 }

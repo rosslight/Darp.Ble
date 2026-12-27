@@ -440,6 +440,35 @@ public sealed class GattClientTests
         (await stream.FirstAsync(Token)).ShouldBe([79]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TurningNotificationsOn_WithoutACccd_IsAFailureOfThePeer(bool hasOtherDescriptor)
+    {
+        await using var controller = new FakeController();
+        ushort level = 0;
+        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001).AddService(0x180F, service =>
+        {
+            level = service.AddCharacteristic(0x2A19, GattProperty.Read);
+            if (hasOtherDescriptor)
+                service.AddDescriptor(0x2901, []);
+        });
+        // Announces notifications without the descriptor that turns them on
+        peripheral.SetValue((ushort)(level - 1), [(byte)GattProperty.Notify, (byte)level, 0x00, 0x19, 0x2A]);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattCharacteristic characteristic = (
+            await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
+        )[0];
+
+        GattException exception = await Should.ThrowAsync<GattException>(() =>
+            characteristic.EnableNotificationsAsync(Token)
+        );
+
+        exception.Kind.ShouldBe(GattErrorKind.NotFound);
+        connection.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task EnablingCancelledWhileTheCccdIsLookedUp_DoesNotCountAsOn()
     {

@@ -45,10 +45,17 @@ public interface IRemoteCharacteristicDriver
     /// <returns> The descriptors, in handle order as the peer has them now; the same object for the same descriptor every time </returns>
     Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request);
 
+    /// <summary>
+    /// Whether notifications the last <see cref="SetNotificationsAsync"/> turned on may be off without the core having asked,
+    /// e.g. because the peer's services changed. Enabling them then calls <see cref="SetNotificationsAsync"/> again, which it
+    /// otherwise skips
+    /// </summary>
+    bool NotificationsMayBeOff { get; }
+
     /// <summary> Writes the client characteristic configuration descriptor to turn notifications on or off </summary>
     /// <param name="enabled"> Whether notifications are on afterwards </param>
     /// <param name="request"> Reports the transaction </param>
     /// <returns> A task that completes once the peripheral accepted the change </returns>
-    /// <exception cref="GattException"> The peripheral answered with an ATT error </exception>
+    /// <exception cref="GattException"> The peripheral answered with an ATT error, or the characteristic has no such descriptor (<see cref="GattErrorKind.NotFound"/>) </exception>
     Task SetNotificationsAsync(bool enabled, GattRequest request);
 }

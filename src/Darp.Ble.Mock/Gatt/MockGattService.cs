@@ -59,6 +59,8 @@ internal sealed class MockGattService : IRemoteServiceDriver
 
         public GattProperty Properties => GattProperty.Indicate;
 
+        public bool NotificationsMayBeOff => false;
+
         public Task<byte[]> ReadAsync(GattRequest request) =>
             Task.FromException<byte[]>(
                 new GattException(GattProtocolStatus.ReadNotPermitted, "Service Changed is only indicated")
