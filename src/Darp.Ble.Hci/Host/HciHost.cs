@@ -163,7 +163,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
-            _leAclPacketQueue = new AclPacketQueue(_transportLayer, aclPacketLength, aclPacketCount, OnTransportFailed);
+            _leAclPacketQueue = new AclPacketQueue(
+                _transportLayer,
+                aclPacketLength,
+                aclPacketCount,
+                Device.TimeProvider,
+                OnTransportFailed
+            );
         }
         catch (Exception e)
         {
@@ -640,6 +646,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             _ = _transportGone.CancelAsync();
         }
     }
+
+    /// <summary> The device is disposed; its links are no longer reported as stalled </summary>
+    internal void StopWatchingLinks() => _leAclPacketQueue?.Dispose();
 
     /// <summary> Whether the event answers the reset, also when the controller refuses it with a Command Status </summary>
     private static bool IsAnswerToReset(HciPacketEvent packet) =>

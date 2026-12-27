@@ -8,43 +8,67 @@ namespace Darp.Ble.Hci;
 
 /// <summary>
 /// Sends L2CAP frames in ACL packets as far as the controller's buffers allow.
-/// One frame at a time is split into packets, so the packets of two frames never interleave. Links take turns at frame
-/// boundaries, and answers to the peer's ATT and signalling requests go before other frames. A frame is handed off once
-/// its first packet got a buffer; from then on it is sent completely while its link is up.
+/// Links take turns at packets. Each link splits one frame at a time, so the packets of two frames of the same link never
+/// interleave; the peer reassembles per link, so those of different links may. Answers to the peer's ATT and signalling
+/// requests go before the other frames of their link, and links with an answer go before the others.
+/// A frame is handed off once its first packet got a buffer; from then on it is sent completely while its link is up.
 /// </summary>
 /// <remarks>
+/// A link may fill every buffer, because each one kept back would slow it down. The packets of a peer that accepts no data
+/// stay in the controller, though, and on LE only the end of the link gets their buffers back. So a link that stalled is
+/// reported while a frame of another link waits for a buffer. This queue ends no links: whoever owns the link takes it
+/// down, and <see cref="Flush"/> frees the buffers.
+/// <para/>
+/// A link stalled when the controller completed none of its packets for its <see cref="StallLimit"/>. The limit covers the
+/// interval and latency of the link and packets sent over the air in several parts. It does not cover parts that are sent
+/// again and again: a link whose packets do not get through for that long takes no data, whatever the cause.
+/// <para/>
 /// One thread at a time sends: it takes packets under the lock and hands them off and to the transport outside it, so
-/// the hand-off callbacks never run under the queue's lock and the packets keep their order. Frames come from the shared
-/// array pool and go back once their last packet is sent: the transport copies each packet before
+/// the hand-off callbacks never run under the queue's lock and the packets keep their order. The callback of a frame always
+/// runs before its first packet goes to the transport, so no answer to the frame can arrive earlier. Frames come from the
+/// shared array pool and go back once their last packet is sent: the transport copies each packet before
 /// <see cref="ITransportLayer.Enqueue"/> returns
 /// </remarks>
-internal sealed class AclPacketQueue
+internal sealed class AclPacketQueue : IDisposable
 {
+    /// <summary>
+    /// How long every link may go without completing a packet, so a short pause ends none. It is also the longest time
+    /// between two looks at the links: whatever changes a link leaves it at least this long, or as long as it had before,
+    /// so the timer is not moved. Only a link that was overdue while nobody else waited, and whose limit is then raised,
+    /// can be reported late, by less than this time
+    /// </summary>
+    private static readonly TimeSpan MinStallLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary> The data bytes every link can send in one packet over the air; more has to be agreed (Core Vol 6 Part B 4.5.10) </summary>
+    private const int MinAirPacketSize = 27;
+
     private readonly ITransportLayer _transportLayer;
     private readonly int _maxPacketsInFlight;
+    private readonly TimeProvider _timeProvider;
+    private readonly long _createdAt;
     private readonly Action<Exception> _onTransportFailed;
+    private readonly ITimer _stallTimer;
 
     // Guards the fields below and the links' frames: senders, the controller's completions and link ends all change them
     private readonly Lock _lock = new();
     private readonly List<Link> _links = [];
 
-    // The link whose frame goes next, so the links take turns
+    // The link whose packet goes next, so the links take turns
     private int _nextLink;
 
     // The controller's ACL buffers this host may still fill
     private int _freeBuffers;
 
-    // The frames waiting on all links, so the fast path needs no walk over them
-    private int _queuedFrames;
-
     // Whether a thread sends; only one does, so the packets keep their order
     private bool _pumping;
 
-    // The frame being split into packets; the next frame starts once it is sent completely
-    private Frame? _sending;
-
     // The frame whose packet the sending thread hands to the transport outside the lock; it returns the bytes then
     private Frame? _transmitting;
+
+    // Whether the timer runs
+    private bool _stallTimerRuns;
+
+    private bool _isDisposed;
 
     // Why the transport is gone, once it is
     private Exception? _closed;
@@ -52,14 +76,24 @@ internal sealed class AclPacketQueue
     /// <param name="transportLayer"> The transport of the packets </param>
     /// <param name="maxPacketSize"> The data bytes of one ACL packet </param>
     /// <param name="maxPacketsInFlight"> The controller's ACL buffers </param>
+    /// <param name="timeProvider"> The clock of the stall timeout </param>
     /// <param name="onTransportFailed"> Called when the transport refused a packet; ends the links, then calls <see cref="Close"/> </param>
     internal AclPacketQueue(
         ITransportLayer transportLayer,
         ushort maxPacketSize,
         int maxPacketsInFlight,
+        TimeProvider timeProvider,
         Action<Exception> onTransportFailed
     )
     {
+        _timeProvider = timeProvider;
+        _createdAt = timeProvider.GetTimestamp();
+        _stallTimer = timeProvider.CreateTimer(
+            _ => OnStallTimer(),
+            state: null,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan
+        );
         _onTransportFailed = onTransportFailed;
         _transportLayer = transportLayer;
         MaxPacketSize = maxPacketSize;
@@ -70,11 +104,24 @@ internal sealed class AclPacketQueue
     /// <summary> The data bytes of one ACL packet </summary>
     public ushort MaxPacketSize { get; }
 
+    /// <summary> The clock of the links' deadlines </summary>
+    private TimeSpan Now => _timeProvider.GetElapsedTime(_createdAt);
+
     /// <summary> A link came up; frames for it are accepted until <see cref="Flush"/> </summary>
-    public void AddLink(ushort connectionHandle)
+    /// <param name="connectionHandle"> The link </param>
+    /// <param name="parameters"> The timing of the link; <see cref="UpdateLink"/> changes it </param>
+    /// <param name="onStalled"> Called when the link stalled and another one waits, again after the same time. Must not block: a sender may be calling </param>
+    public void AddLink(ushort connectionHandle, LinkParameters parameters, Action onStalled)
     {
         lock (_lock)
-            _links.Add(new Link(connectionHandle));
+            _links.Add(new Link(connectionHandle, StallLimit(parameters), onStalled));
+    }
+
+    /// <summary> The link has a new timing, which also applies to the packets the controller holds </summary>
+    public void UpdateLink(ushort connectionHandle, LinkParameters parameters)
+    {
+        lock (_lock)
+            Find(connectionHandle)?.ChangeLimit(StallLimit(parameters), Now);
     }
 
     /// <summary> Sends a frame of the link and waits until its first packet got a buffer </summary>
@@ -112,9 +159,8 @@ internal sealed class AclPacketQueue
                 ArrayPool<byte>.Shared.Return(frame);
                 return ValueTask.FromCanceled(cancellationToken.IsCancellationRequested ? cancellationToken : released);
             }
-            // Nothing waits and the frame fits into one free buffer: this thread sends it, with no object for the wait
-            bool sendsAtOnce =
-                !_pumping && _sending is null && _queuedFrames == 0 && _freeBuffers > 0 && length <= MaxPacketSize;
+            // Nothing of the link waits and the frame fits into one buffer: this thread sends it, with no object for the wait
+            bool sendsAtOnce = !_pumping && !link.HasFrame && _freeBuffers > 0 && length <= MaxPacketSize;
             if (sendsAtOnce)
             {
                 _pumping = true;
@@ -123,8 +169,8 @@ internal sealed class AclPacketQueue
             else
             {
                 handedOff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                pending = new Frame(this, link, frame, length, onHandOff, handedOff);
-                Enqueue(pending, isAnswer);
+                pending = new Frame(this, frame, length, isAnswer, onHandOff, handedOff);
+                link.Enqueue(pending);
             }
         }
         if (pending is null || handedOff is null)
@@ -189,7 +235,7 @@ internal sealed class AclPacketQueue
                 ArrayPool<byte>.Shared.Return(frame);
                 return;
             }
-            Enqueue(new Frame(this, link, frame, length, onHandOff: null, handedOff: null), isAnswer);
+            link.Enqueue(new Frame(this, frame, length, isAnswer, onHandOff: null, handedOff: null));
         }
         Pump();
     }
@@ -206,6 +252,8 @@ internal sealed class AclPacketQueue
                     continue;
                 int freed = Math.Min(completed.NumCompletedPackets, link.InFlight);
                 link.InFlight -= freed;
+                if (freed > 0)
+                    link.StartWaiting(Now);
                 _freeBuffers = Math.Min(_maxPacketsInFlight, _freeBuffers + freed);
             }
         }
@@ -245,16 +293,21 @@ internal sealed class AclPacketQueue
             _links.Clear();
         }
         Fail(dropped, TransportGone(reason));
+        _stallTimer.Dispose();
     }
 
-    private void Enqueue(Frame frame, bool isAnswer)
+    /// <summary> No link is reported as stalled any more </summary>
+    public void Dispose()
     {
-        (isAnswer ? frame.Link.Answers : frame.Link.Frames).AddLast(frame.Node);
-        _queuedFrames++;
+        lock (_lock)
+            _isDisposed = true;
+        _stallTimer.Dispose();
     }
 
     private void TakeBuffer(Link link)
     {
+        if (link.InFlight == 0)
+            link.StartWaiting(Now);
         link.InFlight++;
         _freeBuffers--;
     }
@@ -271,9 +324,10 @@ internal sealed class AclPacketQueue
         PumpAsSender();
     }
 
-    /// <summary> Sends packets while there are buffers: first the rest of the current frame, then the next frame </summary>
+    /// <summary> Sends packets while a link has one and there is a buffer for it </summary>
     private void PumpAsSender()
     {
+        List<Link>? stalled;
         while (true)
         {
             Frame frame;
@@ -282,31 +336,27 @@ internal sealed class AclPacketQueue
             bool last;
             lock (_lock)
             {
-                if (_closed is not null || _freeBuffers == 0 || (_sending is null && _queuedFrames == 0))
+                if (_closed is not null || NextLink() is not { } link)
                 {
                     _pumping = false;
-                    return;
+                    stalled = TakeStalled();
+                    break;
                 }
-                if (_sending is null)
-                {
-                    _sending = Next();
-                    _sending.MarkHandedOff();
-                }
-                frame = _sending;
+                frame = link.Sending ?? link.StartNextFrame();
                 int count = Math.Min(MaxPacketSize, frame.Length - frame.Offset);
                 first = frame.Offset == 0;
                 packet = new HciAclPacket(
-                    frame.Link.ConnectionHandle,
+                    link.ConnectionHandle,
                     first ? PacketBoundaryFlag.FirstNonAutoFlushable : PacketBoundaryFlag.ContinuingFragment,
                     BroadcastFlag.PointToPoint,
                     (ushort)count,
                     frame.Bytes.AsMemory(frame.Offset, count)
                 );
-                TakeBuffer(frame.Link);
+                TakeBuffer(link);
                 frame.Offset += count;
                 last = frame.Offset >= frame.Length;
                 if (last)
-                    _sending = null;
+                    link.Sending = null;
                 // A link that goes down meanwhile leaves the frame's bytes to this thread
                 _transmitting = frame;
             }
@@ -322,6 +372,86 @@ internal sealed class AclPacketQueue
             if (returnBytes)
                 ArrayPool<byte>.Shared.Return(frame.Bytes);
         }
+        Report(stalled);
+    }
+
+    private void OnStallTimer()
+    {
+        List<Link>? stalled;
+        lock (_lock)
+        {
+            _stallTimerRuns = false;
+            stalled = TakeStalled();
+        }
+        Report(stalled);
+    }
+
+    /// <summary> Finds the stalled links whose buffers another link waits for, and starts the timer for the next look </summary>
+    /// <returns> The links; null when there are none, as after nearly every packet </returns>
+    private List<Link>? TakeStalled()
+    {
+        if (_freeBuffers > 0 || _links.Count < 2 || _isDisposed)
+            return null;
+        int waiting = _links.Count(link => link.HasFrame);
+        if (waiting == 0)
+            return null;
+        List<Link>? stalled = null;
+        TimeSpan now = Now;
+        TimeSpan next = TimeSpan.MaxValue;
+        foreach (Link link in _links)
+        {
+            if (link.InFlight == 0)
+                continue;
+            if (link.Deadline <= now)
+            {
+                // Only its own frames wait; those of another link lead here again as soon as they do
+                if (waiting == (link.HasFrame ? 1 : 0))
+                    continue;
+                stalled ??= [];
+                stalled.Add(link);
+                // It may stay up, so it is reported again if nothing changes
+                link.StartWaiting(now);
+            }
+            TimeSpan remaining = link.Deadline - now;
+            next = remaining < next ? remaining : next;
+        }
+        if (!_stallTimerRuns && next < TimeSpan.MaxValue)
+        {
+            _stallTimerRuns = true;
+            _stallTimer.Change(next < MinStallLimit ? next : MinStallLimit, Timeout.InfiniteTimeSpan);
+        }
+        return stalled;
+    }
+
+    /// <summary>
+    /// How long the controller may hold packets of a link without completing any: the largest of
+    /// <see cref="MinStallLimit"/>, the supervision timeout, and interval × (latency + 1) × (the parts of a packet + 1)
+    /// </summary>
+    /// <remarks>
+    /// In the worst case a packet goes out in parts of <see cref="MinAirPacketSize"/> bytes, one for each connection event
+    /// the peripheral listens to: the central may continue an event for more, but does not have to (Core Vol 6 Part B 4.5.1
+    /// and 4.5.6). One more event is for the acknowledgement of the last part: the central gives the one for
+    /// a part of the peripheral only with its next packet (4.5.9).
+    /// <para/>
+    /// Subrating would multiply the interval by one more factor. It stays 1, because this host neither sets the feature bit
+    /// Connection Subrating (Host Support) nor allows other factors with LE Set Default Subrate (Core Vol 4 Part E 7.8.115
+    /// and 7.8.123). Without the bit a controller rejects the request of a peripheral, and a central may not start the
+    /// update (Core Vol 6 Part B 5.1.20 and 5.1.19)
+    /// </remarks>
+    private TimeSpan StallLimit(LinkParameters parameters)
+    {
+        int parts = (MaxPacketSize + MinAirPacketSize - 1) / MinAirPacketSize;
+        TimeSpan packetTime = parameters.Interval * (parameters.PeripheralLatency + 1) * (parts + 1);
+        TimeSpan limit = packetTime > parameters.SupervisionTimeout ? packetTime : parameters.SupervisionTimeout;
+        return limit > MinStallLimit ? limit : MinStallLimit;
+    }
+
+    private static void Report(List<Link>? stalled)
+    {
+        if (stalled is null)
+            return;
+        foreach (Link link in stalled)
+            link.OnStalled();
     }
 
     private void Transmit(HciAclPacket packet)
@@ -337,24 +467,24 @@ internal sealed class AclPacketQueue
         }
     }
 
-    /// <summary> The next frame: answers first, and the links take turns </summary>
-    private Frame Next()
+    /// <summary> The link whose packet goes next: links with an answer first, and the links take turns </summary>
+    private Link? NextLink()
     {
+        if (_freeBuffers == 0)
+            return null;
         foreach (bool answers in (ReadOnlySpan<bool>)[true, false])
         {
             for (var i = 0; i < _links.Count; i++)
             {
                 int index = (_nextLink + i) % _links.Count;
-                LinkedList<Frame> frames = answers ? _links[index].Answers : _links[index].Frames;
-                if (frames.First is not { } first)
+                Link link = _links[index];
+                if (!(answers ? link.HasAnswer : link.HasFrame))
                     continue;
-                frames.RemoveFirst();
-                _queuedFrames--;
                 _nextLink = (index + 1) % _links.Count;
-                return first.Value;
+                return link;
             }
         }
-        throw new InvalidOperationException("A frame was queued but none was found");
+        return null;
     }
 
     /// <summary> Removes a frame that still waits for a buffer </summary>
@@ -365,7 +495,6 @@ internal sealed class AclPacketQueue
             if (frame.IsHandedOff || frame.Node.List is not { } list)
                 return false;
             list.Remove(frame.Node);
-            _queuedFrames--;
             // Both tokens may live much longer than the frame, e.g. the connection's
             frame.Registration.Unregister();
             frame.ReleasedRegistration.Unregister();
@@ -381,16 +510,14 @@ internal sealed class AclPacketQueue
         foreach (LinkedList<Frame> frames in (ReadOnlySpan<LinkedList<Frame>>)[link.Answers, link.Frames])
         {
             dropped.AddRange(frames);
-            _queuedFrames -= frames.Count;
             frames.Clear();
         }
         foreach (Frame frame in dropped)
             ArrayPool<byte>.Shared.Return(frame.Bytes);
         // The rest of a frame that is half sent belongs to the link that is gone
-        if (_sending?.Link == link)
+        if (link.Sending is { } sending)
         {
-            Frame sending = _sending;
-            _sending = null;
+            link.Sending = null;
             sending.IsDropped = true;
             if (!ReferenceEquals(_transmitting, sending))
                 ArrayPool<byte>.Shared.Return(sending.Bytes);
@@ -419,12 +546,67 @@ internal sealed class AclPacketQueue
 
     private static HciException TransportGone(Exception reason) => new("The HCI transport is gone", reason);
 
-    private sealed class Link(ushort connectionHandle)
+    private sealed class Link(ushort connectionHandle, TimeSpan limit, Action onStalled)
     {
+        // How long the link may go without completing a packet, and since when it does: the last packet it completed, the
+        // first one the controller holds, or the last report
+        private TimeSpan _limit = limit;
+        private TimeSpan _waitingSince;
+
+        public Action OnStalled { get; } = onStalled;
         public ushort ConnectionHandle { get; } = connectionHandle;
         public LinkedList<Frame> Answers { get; } = new();
         public LinkedList<Frame> Frames { get; } = new();
+
+        /// <summary> The packets of this link in the controller's buffers </summary>
         public int InFlight { get; set; }
+
+        /// <summary> When the link counts as stalled, on the queue's clock. Only valid while the controller holds packets of it </summary>
+        public TimeSpan Deadline { get; private set; }
+
+        /// <summary> The frame being split into packets; the link's next frame starts once it is sent completely </summary>
+        public Frame? Sending { get; set; }
+
+        /// <summary> Whether an answer waits, also behind the rest of the current frame </summary>
+        public bool HasAnswer => Answers.Count > 0 || Sending is { IsAnswer: true };
+
+        public bool HasFrame => HasAnswer || Sending is not null || Frames.Count > 0;
+
+        /// <summary> The link has its whole limit from now on </summary>
+        public void StartWaiting(TimeSpan now)
+        {
+            _waitingSince = now;
+            Deadline = now + _limit;
+        }
+
+        /// <summary>
+        /// A lower limit counts from now on, as the packet was started under the old one, but gives no more time than there
+        /// was. A higher one counts from the start and takes no time away, also after a lower one
+        /// </summary>
+        public void ChangeLimit(TimeSpan limit, TimeSpan now)
+        {
+            TimeSpan fromNow = now + limit;
+            TimeSpan fromStart = _waitingSince + limit;
+            if (limit < _limit && fromNow < Deadline)
+                Deadline = fromNow;
+            else if (limit > _limit && fromStart > Deadline)
+                Deadline = fromStart;
+            _limit = limit;
+        }
+
+        public void Enqueue(Frame frame) => (frame.IsAnswer ? Answers : Frames).AddLast(frame.Node);
+
+        /// <summary> Takes the next frame out of the queue, answers first </summary>
+        public Frame StartNextFrame()
+        {
+            LinkedList<Frame> frames = Answers.Count > 0 ? Answers : Frames;
+            if (frames.First is not { } first)
+                throw new InvalidOperationException("The link has no frame to send");
+            frames.Remove(first);
+            Sending = first.Value;
+            Sending.MarkHandedOff();
+            return Sending;
+        }
     }
 
     private sealed class Frame
@@ -435,9 +617,9 @@ internal sealed class AclPacketQueue
 
         public Frame(
             AclPacketQueue queue,
-            Link link,
             byte[] bytes,
             int length,
+            bool isAnswer,
             Action? onHandOff,
             TaskCompletionSource? handedOff
         )
@@ -445,15 +627,17 @@ internal sealed class AclPacketQueue
             _queue = queue;
             _onHandOff = onHandOff;
             _handedOff = handedOff;
-            Link = link;
             Bytes = bytes;
             Length = length;
+            IsAnswer = isAnswer;
             Node = new LinkedListNode<Frame>(this);
         }
 
-        public Link Link { get; }
         public byte[] Bytes { get; }
         public int Length { get; }
+
+        /// <summary> Whether the frame answers a request of the peer </summary>
+        public bool IsAnswer { get; }
         public int Offset { get; set; }
         public LinkedListNode<Frame> Node { get; }
 

@@ -37,7 +37,12 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
             () => RandomAddress,
             loggerFactory.CreateLogger<HciHostBroadcasterDriver>()
         );
-        _peripheral = new HciHostPeripheralDriver(device, includeGattService, _broadcaster.OnCentralConnected);
+        _peripheral = new HciHostPeripheralDriver(
+            device,
+            includeGattService,
+            _broadcaster.OnCentralConnected,
+            loggerFactory.CreateLogger<HciHostPeripheralDriver>()
+        );
     }
 
     /// <summary> Resets the controller, reads what it can do and sets the random address </summary>

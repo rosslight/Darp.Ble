@@ -11,6 +11,7 @@ using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Gatt;
 using Darp.Utils.Messaging;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Connections;
 
@@ -19,6 +20,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 {
     private readonly HciDevice _device;
     private readonly AclConnection _connection;
+    private readonly LinkDisconnector _disconnector;
 
     // Null for a link nobody waits for, which is only there to be taken down
     private readonly IConnectionSink? _sink;
@@ -37,8 +39,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     );
 
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
-    public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink)
+    public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink, ILogger logger)
     {
+        _disconnector = new LinkDisconnector(connection, _down.Task, logger);
         _device = device;
         _connection = connection;
         _sink = sink;
@@ -223,7 +226,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         )
             return;
         LinkDown(
-            HciDisconnects.ToInfo(hciEvent.Reason),
+            _disconnector.ToInfo(hciEvent.Reason),
             new BleException($"The link went down: {hciEvent.Reason}", false, (int)hciEvent.Reason, null)
         );
     }
@@ -320,7 +323,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         try
         {
-            await HciDisconnects.DisconnectAsync(_connection, _down.Task).ConfigureAwait(false);
+            await _disconnector.DisconnectAsync().ConfigureAwait(false);
         }
         finally
         {

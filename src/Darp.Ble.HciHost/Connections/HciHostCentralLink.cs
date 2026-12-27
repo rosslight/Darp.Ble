@@ -6,8 +6,10 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Gatt;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Connections;
 
@@ -17,6 +19,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     private readonly IGattServerSink _sink;
     private readonly AttributeDatabase _database;
     private readonly AttServer _server;
+    private readonly LinkDisconnector _disconnector;
     private readonly TimeProvider _timeProvider;
     private readonly Action<HciHostCentralLink> _onTransactionTimeout;
     private readonly TaskCompletionSource<DisconnectInfo> _down = new(
@@ -25,9 +28,6 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
 
     // Guards the fields below: the read loop serves the central while the app adds services and notifies
     private readonly Lock _lock = new();
-
-    // The last disconnect of the link
-    private Task? _disconnecting;
 
     // The value of each CCCD for this central; reset with every connection
     private readonly Dictionary<GattCharacteristicDefinition, ushort> _configurations = [];
@@ -53,10 +53,12 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         AttributeDatabase database,
         IGattServerSink sink,
         TimeProvider timeProvider,
-        Action<HciHostCentralLink> onTransactionTimeout
+        Action<HciHostCentralLink> onTransactionTimeout,
+        ILogger logger
     )
     {
         Connection = connection;
+        _disconnector = new LinkDisconnector(connection, Down, logger);
         _attFailed = _attFailure.Token;
         _timeProvider = timeProvider;
         _onTransactionTimeout = onTransactionTimeout;
@@ -318,18 +320,11 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         }
     }
 
-    /// <summary> Takes the link down and waits until it is. A disconnect on its way is shared: the controller may refuse a second one </summary>
-    public Task DisconnectAsync()
-    {
-        lock (_lock)
-        {
-            if (_disconnecting is { IsCompleted: false } running)
-                return running;
-            Task disconnecting = HciDisconnects.DisconnectAsync(Connection, Down);
-            _disconnecting = disconnecting;
-            return disconnecting;
-        }
-    }
+    /// <summary> Takes the link down and waits until it is </summary>
+    public Task DisconnectAsync() => _disconnector.DisconnectAsync();
+
+    /// <summary> Why the link went down, from what the controller reports </summary>
+    public DisconnectInfo ToInfo(HciCommandStatus reason) => _disconnector.ToInfo(reason);
 
     /// <summary> The link went down; returns false when it was down already </summary>
     public bool LinkDown(DisconnectInfo info) => _down.TrySetResult(info);

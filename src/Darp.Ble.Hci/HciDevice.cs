@@ -146,6 +146,11 @@ public sealed class HciDevice : IAsyncDisposable
         // A failed or cancelled attempt has no connection
         if (evt.Status is not HciCommandStatus.Success)
             return;
+        LinkParameters parameters = LinkParameters.FromUnits(
+            evt.ConnectionInterval,
+            evt.PeripheralLatency,
+            evt.SupervisionTimeout
+        );
         var connection = new AclConnection(
             this,
             evt.ConnectionHandle,
@@ -155,9 +160,9 @@ public sealed class HciDevice : IAsyncDisposable
             _loggerFactory
         )
         {
-            SupervisionTimeout = AclConnection.ToSupervisionTimeout(evt.SupervisionTimeout),
+            SupervisionTimeout = parameters.SupervisionTimeout,
         };
-        Host.AclPacketQueue.AddLink(evt.ConnectionHandle);
+        Host.AclPacketQueue.AddLink(evt.ConnectionHandle, parameters, connection.OnStalled);
         bool isAdded = _connections.TryAdd(evt.ConnectionHandle, connection);
         Debug.Assert(isAdded, $"Connection {connection.ConnectionHandle} could not be registered at host!");
     }
@@ -187,6 +192,7 @@ public sealed class HciDevice : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         IsDisposed = true;
+        Host.StopWatchingLinks();
         await _transportLayer.DisposeAsync().ConfigureAwait(false);
     }
 }

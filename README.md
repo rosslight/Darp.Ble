@@ -160,6 +160,7 @@ foreach (RemoteGattCharacteristic characteristic in await service.DiscoverCharac
 ```
 
 Requests of a connection run one at a time, in call order. A request whose peer does not answer within 30 seconds ends the connection with `DisconnectReason.AttTimeout`, and requests of an ended connection throw a `BleDisconnectedException` with the same `DisconnectInfo`.
+All connections of an HciHost adapter share the send buffers of its controller. A device that accepts no data for 10 seconds while another connection needs them, or longer on a connection with long intervals or a long supervision timeout, is disconnected with `DisconnectReason.Stalled`.
 
 ### Read, write and notifications
 

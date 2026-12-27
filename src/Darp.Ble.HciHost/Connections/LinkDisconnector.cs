@@ -1,0 +1,114 @@
+using Darp.Ble.Connections;
+using Darp.Ble.Hci;
+using Darp.Ble.Hci.Payload;
+using Microsoft.Extensions.Logging;
+
+namespace Darp.Ble.HciHost.Connections;
+
+/// <summary>
+/// Takes one link down: when its owner asks for it, and when the link stalled and another one needs its buffers in the
+/// controller. A disconnect on its way is shared: the controller may refuse a second one
+/// </summary>
+internal sealed class LinkDisconnector
+{
+    private readonly AclConnection _connection;
+    private readonly Task<DisconnectInfo> _down;
+    private readonly ILogger _logger;
+
+    // Guards the fields below: the app, timers and the read loop all end links
+    private readonly Lock _lock = new();
+
+    // The last disconnect of the link
+    private Task? _disconnecting;
+
+    // Whether the link is being taken down because it stalled
+    private bool _hasStalled;
+
+    /// <param name="connection"> The link </param>
+    /// <param name="down"> Completes once the owner of the link knows that it is down </param>
+    /// <param name="logger"> Logs a link that stalled </param>
+    public LinkDisconnector(AclConnection connection, Task<DisconnectInfo> down, ILogger logger)
+    {
+        _connection = connection;
+        _down = down;
+        _logger = logger;
+        connection.Stalled += OnStalled;
+    }
+
+    /// <summary> Takes the link down unless it is down already, and waits until it is </summary>
+    /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
+    public Task DisconnectAsync()
+    {
+        lock (_lock)
+        {
+            if (_disconnecting is { IsCompleted: false } running)
+                return running;
+            Task disconnecting = HciDisconnects.DisconnectAsync(_connection, _down);
+            _disconnecting = disconnecting;
+            return disconnecting;
+        }
+    }
+
+    /// <summary> Why the link went down, from what the controller reports. A stalled link that ended another way, e.g. because the peer is gone, keeps that reason </summary>
+    public DisconnectInfo ToInfo(HciCommandStatus reason)
+    {
+        DisconnectInfo info = HciDisconnects.ToInfo(reason);
+        lock (_lock)
+        {
+            // The controller reports this for its disconnect also when the peer never acknowledged it (Core Vol 6 Part B 5.1.6)
+            return _hasStalled && reason is HciCommandStatus.ConnectionTerminatedByLocalHost
+                ? info with
+                {
+                    Reason = DisconnectReason.Stalled,
+                }
+                : info;
+        }
+    }
+
+    // Off the caller's thread, which may be sending for another link
+    private void OnStalled(object? sender, EventArgs args) => _ = Task.Run(TakeStalledDownAsync);
+
+    private async Task TakeStalledDownAsync()
+    {
+        lock (_lock)
+        {
+            // Its owner takes it down already
+            if (_down.IsCompleted || _disconnecting is { IsCompleted: false })
+                return;
+            _hasStalled = true;
+        }
+        TryLog(() => _logger.LogStalledLink(_connection.ConnectionHandle));
+        try
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+        }
+        catch (BleException) when (_connection.DisconnectToken.IsCancellationRequested)
+        {
+            // The link is down; only its owner, who gave it up before, did not hear of it
+        }
+        catch (Exception e) when (e is BleException or ObjectDisposedException)
+        {
+            // The controller refused, so a later end has another reason. Without an answer it may still end the link
+            if (e is BleException { NativeCode: not null })
+            {
+                lock (_lock)
+                    _hasStalled = false;
+            }
+            // The queue reports the link again if it still blocks another one
+            TryLog(() => _logger.LogStalledLinkStaysUp(_connection.ConnectionHandle, e));
+        }
+    }
+
+    // The link has to go down also when the app's logger throws, and nobody waits here who could be told
+    private static void TryLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch
+        {
+            // Nowhere left to report it
+        }
+    }
+}

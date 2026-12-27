@@ -1,0 +1,432 @@
+using System.Buffers.Binary;
+using Darp.Ble.Connections;
+using Darp.Ble.Gatt;
+using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Event;
+using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
+using Microsoft.Extensions.Time.Testing;
+using Shouldly;
+
+namespace Darp.Ble.HciHost.Tests;
+
+/// <summary>
+/// A peer that accepts no data keeps its packets in the controller's 3 buffers, which all links share. Its link is taken
+/// down after 10 s without progress, once another link needs a buffer
+/// </summary>
+public sealed class StalledLinkTests
+{
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Rest = TimeSpan.FromMilliseconds(1);
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private readonly FakeTimeProvider _time = new();
+
+    /// <summary> Short writes fill the buffers with whole frames, long ones leave a frame half sent </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(500)]
+    public async Task AReadOfAnotherLink_GoesThrough_AndTheAppOfTheStalledLinkLearnsWhyItEnded(int length)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (ConnectedPeripheral healthy, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        using NotificationStream<byte[]> stream = streamed.Subscribe();
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, length);
+        Task<byte[]> pendingRead = streamed.ReadAsync(Token);
+
+        Task<byte[]> read = stored.ReadAsync(Token);
+        _time.Advance(StallTimeout - Rest);
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        _time.Advance(Rest);
+
+        await read.WithWatchdog();
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        info.Reason.ShouldBe(DisconnectReason.Stalled);
+        info.NativeCode.ShouldBe((int)HciCommandStatus.ConnectionTerminatedByLocalHost);
+        // What waited for a buffer, what waited for an answer and the stream all end with the reason
+        BleDisconnectedException failure = await Should.ThrowAsync<BleDisconnectedException>(writes[^1]);
+        failure.Info.ShouldBe(info);
+        failure.IsTransient.ShouldBeTrue();
+        (await Should.ThrowAsync<BleDisconnectedException>(pendingRead)).Info.ShouldBe(info);
+        BleDisconnectedException streamEnd = await Should.ThrowAsync<BleDisconnectedException>(async () =>
+        {
+            await foreach (byte[] _ in stream.WithCancellation(Token)) { }
+        });
+        streamEnd.Info.ShouldBe(info);
+        healthy.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
+    /// <summary> A peripheral that listens every 4 s takes 44 s for the 10 parts of a packet of 251 bytes and the acknowledgement, longer than a request may </summary>
+    [Fact]
+    public async Task ALinkWithALongIntervalAndLatency_HasLonger()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
+            adapter,
+            controller,
+            1,
+            interval: 0x0320,
+            latency: 0x0003,
+            supervisionTimeout: 0x0321
+        );
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
+
+        _time.Advance(TimeSpan.FromSeconds(44) - Rest);
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        _time.Advance(Rest);
+
+        await waiting.WithWatchdog();
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The update arrives during the stall: 1 s between two events, so 10 parts and the acknowledgement with a latency of 1 take 22 s </summary>
+    [Theory]
+    [InlineData(HciCommandStatus.Success, 22)]
+    [InlineData(HciCommandStatus.UnsupportedRemoteFeature, 10)]
+    public async Task AConnectionUpdate_GivesARunningStallItsNewLimit_UnlessItFailed(
+        HciCommandStatus status,
+        int limitSeconds
+    )
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
+        _time.Advance(TimeSpan.FromSeconds(5));
+
+        await UpdateAsync(controller, 0x0001, interval: 0x0320, latency: 0x0001, supervisionTimeout: 0x0191, status);
+        _time.Advance(TimeSpan.FromSeconds(limitSeconds - 5) - Rest);
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        _time.Advance(Rest);
+
+        await waiting.WithWatchdog();
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The link had 44 s for its packet; from the update on it has 10 s </summary>
+    [Fact]
+    public async Task AConnectionUpdateToAShortInterval_LeavesARunningPacketTheNewLimit()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
+            adapter,
+            controller,
+            1,
+            interval: 0x0320,
+            latency: 0x0003,
+            supervisionTimeout: 0x0321
+        );
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
+        _time.Advance(TimeSpan.FromSeconds(16));
+
+        await UpdateAsync(controller, 0x0001, interval: 0x0018, latency: 0x0000, supervisionTimeout: 0x01F4);
+        // The queue looks at the links again with every frame
+        Task next = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
+        _time.Advance(StallTimeout - Rest);
+        await Task.Delay(50, Token);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        _time.Advance(Rest);
+
+        await Task.WhenAll(waiting, next).WithWatchdog();
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The buffers are full before the second link exists, and the stall is older than 10 s when it comes </summary>
+    [Fact]
+    public async Task ALinkThatConnectsLater_GetsTheBuffersOfASingleStalledLinkAtOnce()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await Task.Delay(50, Token);
+        // Nobody else needs the buffers
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        stalled.Disconnected.IsCompleted.ShouldBeFalse();
+
+        await ConnectAsync(adapter, controller, 2).WithWatchdog();
+
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    [Fact]
+    public async Task ACentralThatAcceptsNoData_IsDisconnected_WhenTheAnswerToAnotherWaits()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        var service = new LocalGattServiceBuilder(0x180F);
+        LocalGattCharacteristic feed = service.AddCharacteristic(0xFF01, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        var stalled = new FakeCentral(controller, 0x0001);
+        var healthy = new FakeCentral(controller, 0x0002);
+        await stalled.ConnectAsync();
+        await healthy.ConnectAsync();
+        ConnectedCentral toStalled = await FindAsync(adapter, stalled);
+        ConnectedCentral toHealthy = await FindAsync(adapter, healthy);
+        // Turns notifications on: GAP and GATT take the handles up to 11, the value has 14 and its CCCD 15
+        (await stalled.RequestAsync(0x12, 0x0F, 0x00, 0x01, 0x00)).ShouldBe([0x13]);
+        // The host handled the completion of that answer before the clock moves, so it is not progress later
+        await controller.CompletePacketsAsync(healthy.Handle, 0);
+        controller.StalledLink = 0x0001;
+        Task[] notifications =
+        [
+            .. Enumerable.Range(0, 5).Select(_ => feed.NotifyAsync(toStalled, new byte[] { 1 }, Token).AsTask()),
+        ];
+        _time.Advance(TimeSpan.FromSeconds(4));
+        Task<byte[]> answer = healthy.RequestAsync(0x0A, 0x0F, 0x00);
+        await Task.Delay(50, Token);
+        answer.IsCompleted.ShouldBeFalse();
+
+        _time.Advance(TimeSpan.FromSeconds(6));
+
+        (await answer.WithWatchdog()).ShouldBe([0x0B, 0x00, 0x00]);
+        (await toStalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        (await Should.ThrowAsync<BleDisconnectedException>(notifications[^1])).Info.Reason.ShouldBe(
+            DisconnectReason.Stalled
+        );
+        toHealthy.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
+    /// <summary> The controller refuses to take the link down at first; the others still need its buffers </summary>
+    [Fact]
+    public async Task AStalledLinkTheControllerKeepsUp_IsTakenDownWithTheNextTry()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        _time.Advance(StallTimeout);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        await Task.Delay(50, Token);
+        stalled.Disconnected.IsCompleted.ShouldBeFalse();
+
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+        _time.Advance(StallTimeout);
+
+        await read.WithWatchdog();
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The controller refused to end the link, which then recovered </summary>
+    [Fact]
+    public async Task AStalledLinkThatRecovered_EndsWithTheReasonOfItsLaterEnd()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        _time.Advance(StallTimeout);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        controller.StalledLink = null;
+        await controller.CompletePacketsAsync(0x0001, 3);
+        await Task.WhenAll(writes).WithWatchdog();
+        await read.WithWatchdog();
+        // Long enough for the refusal to arrive
+        await Task.Delay(50, Token);
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(0x0001, HciCommandStatus.ConnectionTimeout)
+        );
+
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+    }
+
+    /// <summary> The link ends another way while it is being taken down, so that is the reason, not the stall </summary>
+    [Theory]
+    [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.ConnectionTimeout, DisconnectReason.LinkLost)]
+    public async Task AnEndThatComesFirst_IsTheReason(HciCommandStatus status, DisconnectReason reason)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        AnswerDisconnects(controller, status);
+
+        _time.Advance(StallTimeout);
+
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(reason);
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The controller refuses at first, so both log messages of a stalled link fail </summary>
+    [Fact]
+    public async Task AStalledLink_IsTakenDown_WhenTheAppsLoggerThrows()
+    {
+        var loggingFailure = new InvalidOperationException("Logging failed");
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLink" or "StalledLinkStaysUp")
+                throw loggingFailure;
+        });
+
+        IReadOnlyList<Exception> unobserved = await UnobservedExceptions.FindAsync(StallAsync, e =>
+            ReferenceEquals(e, loggingFailure)
+        );
+
+        unobserved.ShouldBeEmpty();
+        loggerFactory.Entries.ShouldContain(entry => entry.EventId.Name == "StalledLinkStaysUp");
+
+        async Task StallAsync()
+        {
+            await using var controller = new FakeController();
+            await using BleAdapter adapter = await HciAdapter.OpenAsync(
+                controller,
+                _time,
+                loggerFactory: loggerFactory
+            );
+            (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
+                adapter,
+                controller,
+                1
+            );
+            (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+            controller.StalledLink = 0x0001;
+            Task[] writes = Stream(streamed, 1);
+            Task<byte[]> read = stored.ReadAsync(Token);
+            controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+                [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+            );
+            _time.Advance(StallTimeout);
+            await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+            // Long enough for the refusal to arrive
+            await Task.Delay(50, Token);
+
+            AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+            _time.Advance(StallTimeout);
+
+            (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
+            await read.WithWatchdog();
+            await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+        }
+    }
+
+    /// <summary> The controller reports new parameters of the link, or why they were not agreed </summary>
+    private static Task UpdateAsync(
+        FakeController controller,
+        ushort handle,
+        ushort interval,
+        ushort latency,
+        ushort supervisionTimeout,
+        HciCommandStatus status = HciCommandStatus.Success
+    ) =>
+        controller.PushAsync(
+            HciMessage.LeEventToHost(
+                new HciLeConnectionUpdateCompleteEvent
+                {
+                    SubEventCode = HciLeConnectionUpdateCompleteEvent.SubEventType,
+                    Status = status,
+                    ConnectionHandle = handle,
+                    ConnectionInterval = interval,
+                    PeripheralLatency = latency,
+                    SupervisionTimeout = supervisionTimeout,
+                }
+            )
+        );
+
+    /// <summary> The controller takes the links down and reports the given reason </summary>
+    private static void AnswerDisconnects(FakeController controller, HciCommandStatus reason) =>
+        controller.Answer(HciOpCode.HCI_Disconnect, command =>
+            [
+                FakeController.CommandStatus(HciOpCode.HCI_Disconnect),
+                // Opcode (2), length (1), handle (2), reason (1)
+                HciMessages.HciDisconnectionCompleteEvent(
+                    BinaryPrimitives.ReadUInt16LittleEndian(command.PduBytes.AsSpan(3)),
+                    reason
+                ),
+            ]
+        );
+
+    /// <summary> More writes than the controller has buffers </summary>
+    private static Task[] Stream(RemoteGattCharacteristic characteristic, int length) =>
+        [
+            .. Enumerable
+                .Range(0, 5)
+                .Select(_ => characteristic.WriteWithoutResponseAsync(new byte[length], Token).AsTask()),
+        ];
+
+    private static async Task<ConnectedCentral> FindAsync(BleAdapter adapter, FakeCentral central)
+    {
+        while (true)
+        {
+            if (adapter.Peripheral.ConnectedCentrals.FirstOrDefault(c => c.Address == central.Address) is { } connected)
+                return connected;
+            await Task.Delay(5, Token);
+        }
+    }
+
+    /// <summary> Connects the n-th link to a peripheral that answers </summary>
+    private static async Task<(ConnectedPeripheral, RemoteGattCharacteristic)> ConnectAsync(
+        BleAdapter adapter,
+        FakeController controller,
+        ushort handle,
+        ushort interval = 0x0050,
+        ushort latency = 0x0000,
+        ushort supervisionTimeout = 0x0048
+    )
+    {
+        var peripheral = new FakePeripheral(controller, handle) { Mtu = 517 }.AddService(0x180F, service =>
+            service.AddCharacteristic(
+                0xFF01,
+                GattProperty.WriteWithoutResponse | GattProperty.Read | GattProperty.Notify
+            )
+        );
+        _ = FakePeripheral.ServeAsync(controller, peripheral);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1, occurrence: handle);
+        await controller.PushAsync(
+            HciAdapter.ConnectionComplete(
+                handle,
+                interval: interval,
+                latency: latency,
+                supervisionTimeout: supervisionTimeout
+            )
+        );
+        ConnectedPeripheral connection = await connecting;
+        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
+        return (connection, (await service.DiscoverCharacteristicsAsync(Token))[0]);
+    }
+}
