@@ -102,6 +102,8 @@ internal sealed partial class HciPacketInFlightHandler<
             }
             finally
             {
+                // Before the next command goes, so its answer does not reach this one when it timed out
+                _subscription?.Dispose();
                 _host.ReleaseCommandSlot();
             }
         }
@@ -139,7 +141,11 @@ internal sealed partial class HciPacketInFlightHandler<
             return;
         if (_waitingForCommandComplete)
         {
-            if (message.ReturnParameters.Span is [(byte)HciCommandStatus.Success, ..])
+            // Only for the first answer: a later one is for the next command with the same opcode
+            if (
+                !_completionSource.Task.IsCompleted
+                && message.ReturnParameters.Span is [(byte)HciCommandStatus.Success, ..]
+            )
                 _onAccepted?.Invoke();
             HciCommandCompleteEvent complete = message;
             _completionSource.TrySetResult(Unsafe.As<HciCommandCompleteEvent, TResponse>(ref complete));
