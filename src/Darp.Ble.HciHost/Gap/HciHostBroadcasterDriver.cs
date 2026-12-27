@@ -36,8 +36,13 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // The controller reports a link and the end of the set it came through as two events, in either order, and the
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
     // The end of a set that was removed meanwhile waits as null, so its link is not taken for the link of another set
-    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
+    private readonly Dictionary<ushort, WaitingLink> _linksWithoutSet = [];
     private readonly Dictionary<ushort, HciHostAdvertisingSetDriver.Run?> _endsWithoutLink = [];
+
+    // The connection handles whose last link has its set end, and whether another end with the handle is a repeated one for
+    // sure, as it is while that link is up. Afterwards it may be one, or belong to the next link with the handle, so the
+    // handle is remembered until that link is reported
+    private readonly Dictionary<ushort, bool> _linksWithSet = [];
 
     // Numbers the runs of all sets in the order the controller started them. A link came through a run that started before it
     private int _lastRun;
@@ -170,13 +175,40 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         HciHostAdvertisingSetDriver.Run? ended;
         lock (_lock)
         {
-            if (!_endsWithoutLink.Remove(connectionHandle, out ended))
-            {
-                _linksWithoutSet[connectionHandle] = (link, _lastRun);
-                return;
-            }
+            bool mayBeRepeated = _linksWithSet.ContainsKey(connectionHandle);
+            // An end whose run ended with another link was a repeated one
+            bool hasEnd = _endsWithoutLink.Remove(connectionHandle, out ended) && ended is not { HasEnded: true };
+            // The end that waited may be a repeated one of the last link, or this link was reported late. Only when the
+            // set started again since, that matters: the end of this link may still come
+            bool isUnsure = hasEnd && mayBeRepeated && ended is not { IsLatest: true };
+            if (hasEnd)
+                _linksWithSet[connectionHandle] = !isUnsure;
+            else
+                _linksWithSet.Remove(connectionHandle);
+            if (!hasEnd || isUnsure)
+                _linksWithoutSet[connectionHandle] = new WaitingLink(link, _lastRun, IsUp: true, isUnsure);
         }
         ended?.OnStoppedByConnection(link);
+    }
+
+    [MessageSink]
+    private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
+    {
+        // With another status the link is still up
+        if (hciEvent.Status is not HciCommandStatus.Success)
+            return;
+        ushort handle = hciEvent.ConnectionHandle;
+        lock (_lock)
+        {
+            if (_linksWithSet.ContainsKey(handle))
+                _linksWithSet[handle] = false;
+            if (!_linksWithoutSet.TryGetValue(handle, out WaitingLink? waiting))
+                return;
+            if (waiting.MayHaveSet)
+                _linksWithoutSet.Remove(handle);
+            else
+                _linksWithoutSet[handle] = waiting with { IsUp = false };
+        }
     }
 
     [MessageSink]
@@ -190,24 +222,35 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
             return;
         }
-        (ICentralConnectionDriver Link, int LastRun) connected;
+        WaitingLink? connected;
         HciHostAdvertisingSetDriver.Run? run;
         lock (_lock)
         {
-            set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            bool hasLink = _linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected);
-            run = set?.EndRun(hasLink ? connected.LastRun : null);
-            // Reported before: it would wait for a link of its own, and take the one of the next central
-            if (set is not null && run is null)
+            if (_linksWithSet.GetValueOrDefault(hciEvent.ConnectionHandle))
                 return;
-            if (!hasLink)
+            set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
+            connected = _linksWithoutSet.GetValueOrDefault(hciEvent.ConnectionHandle);
+            run = set?.FindEndedRun(connected?.LastRun);
+            // A repeated end too: the link that waits came through another set
+            if (run is { HasEnded: true })
+                return;
+            if (connected is null)
             {
                 _endsWithoutLink[hciEvent.ConnectionHandle] = run;
                 return;
             }
+            _linksWithoutSet.Remove(hciEvent.ConnectionHandle);
+            _linksWithSet[hciEvent.ConnectionHandle] = connected.IsUp;
         }
         run?.OnStoppedByConnection(connected.Link);
     }
+
+    /// <summary> A link whose set end was not reported yet </summary>
+    /// <param name="Link"> The link </param>
+    /// <param name="LastRun"> The last run it can have come through </param>
+    /// <param name="IsUp"> Whether it is still up </param>
+    /// <param name="MayHaveSet"> Whether an end was reported that may be the one of this link </param>
+    private sealed record WaitingLink(ICentralConnectionDriver Link, int LastRun, bool IsUp, bool MayHaveSet);
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
     {

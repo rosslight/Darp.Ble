@@ -14,8 +14,8 @@ public sealed class AdvertisingSetEndTests
 {
     private static readonly AdvertisingData Data = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x06 });
 
-    private static readonly HciMessage Link = HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral);
-    private static readonly HciMessage End = HciAdapter.SetTerminated(advertisingHandle: 0, connectionHandle: 1);
+    private static readonly HciMessage Link = LinkOf(1);
+    private static readonly HciMessage End = EndOf(1);
     private static readonly HciMessage Refused = HciMessage.CommandCompleteEventToHost("0139200C");
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -48,6 +48,150 @@ public sealed class AdvertisingSetEndTests
         }
 
         enables.Sent.ShouldBe([true, true, true, true]);
+    }
+
+    /// <summary> The end is repeated after the restart, and the next central gets another connection handle </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEndThatIsRepeatedAfterTheRestart_DoesNotHideTheEndOfTheNextCentral(bool endsBeforeTheLink)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: true);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await enables.ShouldEndWithAsync(set, [true]);
+        await controller.PushAsync(EndOf(1));
+
+        await PushAsync(controller, endsBeforeTheLink ? [EndOf(2), LinkOf(2)] : [LinkOf(2), EndOf(2)]);
+        await DisconnectAsync(controller, connectionHandle: 2);
+        await enables.ShouldEndWithAsync(set, [true, true]);
+
+        // The repeated end does not wait for the next link with its handle either
+        await PushAsync(controller, endsBeforeTheLink ? [EndOf(1), LinkOf(1)] : [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await enables.ShouldEndWithAsync(set, [true, true, true]);
+    }
+
+    /// <summary> The app starts the set again between the repeated end and the next central, which gets the same connection handle </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeatedBeforeAnotherStart_DoesNotHideTheEndOfTheNextCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await set.StartAsync(Token);
+        await controller.PushAsync(EndOf(1));
+        await set.StopAsync(Token);
+        await set.StartAsync(Token);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
+    /// <summary> The central before was reported while a change started the set, so its end was the one of an earlier run too </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeatedAfterAChange_DoesNotHideTheEndOfTheNextCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await set.StartAsync(Token);
+        var enables = new RecordedEnables(controller, number =>
+            number is 2 ? [EndOf(1), LinkOf(1), RecordedEnables.Accepted] : [RecordedEnables.Accepted]
+        );
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await DisconnectAsync(controller);
+        await controller.PushAsync(EndOf(1));
+        await set.StartAsync(Token);
+
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([false, true, false, true, true]);
+    }
+
+    /// <summary> The first central is still connected when the set, which the app started again, gets another one </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeatedWhileItsCentralIsConnected_DoesNotEndTheNewRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await set.StartAsync(Token);
+
+        await controller.PushAsync(EndOf(1));
+        await PushAsync(controller, [LinkOf(2), EndOf(2)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true, true]);
+    }
+
+    /// <summary> Two sets; the end of the first is repeated when a link of the second has its connection handle </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeated_LeavesTheLinkToTheSetItCameThrough()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet first = await StartAsync(adapter, autoRestart: false);
+        await using AdvertisingSet second = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+
+        await PushAsync(controller, [LinkOf(1), EndOf(1), EndOf(1, advertisingHandle: 1)]);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+        await second.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
+    [Fact]
+    public async Task TheEndOfARemovedSet_DoesNotEndTheNextSetOnItsHandle()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        AdvertisingSet removed = await StartAsync(adapter, autoRestart: false);
+        await controller.PushAsync(LinkOf(1));
+        await removed.DisposeAsync();
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await controller.PushAsync(EndOf(1));
+        await set.StopAsync(Token);
+
+        enables.Sent.ShouldBe([false]);
+    }
+
+    /// <summary> The app started the set twice since the link came up; a change of the parameters replaces only the last of these runs </summary>
+    [Fact]
+    public async Task AnEndReportedTwoStartsLate_DoesNotStopAChange()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await controller.PushAsync(LinkOf(2));
+        await set.StopAsync(Token);
+        await set.StartAsync(Token);
+        await set.StopAsync(Token);
+        await set.StartAsync(Token);
+        var enables = new RecordedEnables(controller, number =>
+            number is 2 ? [EndOf(2), RecordedEnables.Accepted] : [RecordedEnables.Accepted]
+        );
+
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+
+        enables.Sent.ShouldBe([false, true]);
     }
 
     /// <summary> A central connects while the app stops the set, and the controller reports it only while the app starts the set again </summary>
@@ -142,6 +286,12 @@ public sealed class AdvertisingSetEndTests
         enables.Sent.ShouldBe([false, true]);
     }
 
+    private static HciMessage LinkOf(ushort connectionHandle) =>
+        HciAdapter.ConnectionComplete(connectionHandle, role: HciLeConnectionRole.Peripheral);
+
+    private static HciMessage EndOf(ushort connectionHandle, byte advertisingHandle = 0) =>
+        HciAdapter.SetTerminated(advertisingHandle, connectionHandle);
+
     private static HciMessage[] Reports(string names) =>
         [.. names.Split(", ", StringSplitOptions.RemoveEmptyEntries).Select(name => name is "Link" ? Link : End)];
 
@@ -151,9 +301,9 @@ public sealed class AdvertisingSetEndTests
             await controller.PushAsync(message);
     }
 
-    private static Task DisconnectAsync(FakeController controller) =>
+    private static Task DisconnectAsync(FakeController controller, ushort connectionHandle = 1) =>
         controller.PushAsync(
-            HciMessages.HciDisconnectionCompleteEvent(1, HciCommandStatus.RemoteUserTerminatedConnection)
+            HciMessages.HciDisconnectionCompleteEvent(connectionHandle, HciCommandStatus.RemoteUserTerminatedConnection)
         );
 
     private static Task<AdvertisingSet> StartAsync(BleAdapter adapter, bool autoRestart) =>

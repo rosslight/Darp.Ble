@@ -141,32 +141,35 @@ internal sealed class HciHostAdvertisingSetDriver(
     }
 
     /// <summary> The controller reported the end of the set; finds the run that ended </summary>
-    /// <remarks> The controller answers a start before it reports what came of it, so an end reported before that answer is the one of the previous run </remarks>
+    /// <remarks>
+    /// The controller answers a start before it reports what came of it, so an end reported before that answer is the
+    /// one of the previous run. The run is not marked as ended: without its link, the end may still be a repeated one
+    /// </remarks>
     /// <param name="lastRun"> The last run the central can have connected through, when its link was reported already </param>
-    /// <returns> The run, or null when its end was reported before </returns>
-    public Run? EndRun(int? lastRun)
+    /// <returns> The run, which may have ended before; null when it is older than the runs the set still knows </returns>
+    public Run? FindEndedRun(int? lastRun)
     {
         lock (_lock)
         {
-            if (_run is not { } run)
-                return null;
-            bool isCurrent = run.Number is { } number && (lastRun is null || number <= lastRun);
-            if (!isCurrent && _previousRun is { HasEnded: false } previous)
-                run = previous;
-            if (run.HasEnded || !run.IsSent)
-                return null;
-            run.HasEnded = true;
-            return run;
+            if (lastRun is null)
+                return _run is { Number: null } && _previousRun is { HasEnded: false } ? _previousRun : _run;
+            if (_run?.Number <= lastRun)
+                return _run;
+            return _previousRun?.Number <= lastRun ? _previousRun : null;
         }
     }
 
-    /// <summary> Who learns of the end of a run. While the next one is not sent yet, that one: it does not go on air any more </summary>
-    private IAdvertisingSetSink EndedSink(Run ended)
+    /// <summary> Ends a run, and with it the next one while that is not sent yet: it does not go on air any more </summary>
+    /// <returns> Who has to learn of it, or null when the run ended before </returns>
+    private IAdvertisingSetSink? End(Run run)
     {
         lock (_lock)
         {
-            if (_run is not { IsSent: false } next || !ReferenceEquals(ended, _previousRun))
-                return ended.Sink;
+            if (run.HasEnded)
+                return null;
+            run.HasEnded = true;
+            if (_run is not { IsSent: false } next || !ReferenceEquals(run, _previousRun))
+                return run.Sink;
             next.HasEnded = true;
             return next.Sink;
         }
@@ -175,8 +178,8 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> The controller stopped the set because of an error </summary>
     public void OnFailed(BleException error)
     {
-        if (EndRun(lastRun: null) is { } run)
-            EndedSink(run).OnFailed(error);
+        if (FindEndedRun(lastRun: null) is { } run)
+            End(run)?.OnFailed(error);
     }
 
     /// <summary> The controller is lost, and the set with it </summary>
@@ -457,11 +460,13 @@ internal sealed class HciHostAdvertisingSetDriver(
         /// <summary> The place among the runs of all sets; null until the controller took the start </summary>
         public int? Number { get; set; }
 
-        /// <summary> Whether its end was reported </summary>
+        /// <summary> Whether it ended, which the core learned </summary>
         public bool HasEnded { get; set; }
 
+        /// <summary> Whether the set did not start again since </summary>
+        public bool IsLatest => ReferenceEquals(this, _set._run);
+
         /// <summary> The link of the central that ended this run was reported </summary>
-        public void OnStoppedByConnection(ICentralConnectionDriver link) =>
-            _set.EndedSink(this).OnStoppedByConnection(link);
+        public void OnStoppedByConnection(ICentralConnectionDriver link) => _set.End(this)?.OnStoppedByConnection(link);
     }
 }
