@@ -484,19 +484,19 @@ public sealed class AdvertisingSet : IAsyncDisposable
             throw;
         }
         bool hasReplacedRunEnded;
+        bool hasEnded;
         lock (_lock)
         {
             hasReplacedRunEnded = _isUncertain;
+            hasEnded = !_isAdvertising;
             // The change is through; the end of the run it replaced comes too late from now on
             if (!hasReplacedRunEnded)
                 _replacedRun = null;
         }
         if (hasReplacedRunEnded)
-        {
             await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-            return;
-        }
-        _logger.LogAdvertisingStarted(RandomAddress);
+        if (!hasEnded)
+            _logger.LogAdvertisingStarted(RandomAddress);
     }
 
     /// <summary> Undoes a failed change of the parameters of a set that advertised. A failure is only logged, as the caller throws the one of the change </summary>

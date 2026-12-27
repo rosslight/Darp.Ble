@@ -216,10 +216,36 @@ public sealed class BleBroadcasterTests
         driver.OnStarting = () => End(earlierRun, isError);
 
         await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
-        await set.StopAsync(Token);
 
         driver.Calls.ShouldBe(["start", "stop", "parameters", "start", "stop"]);
         set.Parameters.ShouldBe(Fast);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheNewRunEndsDuringTheStartToo_DoesNotLogItAsStarted()
+    {
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory: loggerFactory);
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        IAdvertisingSetSink earlierRun = driver.Sink;
+        driver.OnStarting = () =>
+        {
+            End(earlierRun, isError: false);
+            End(driver.Sink, isError: false);
+        };
+
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+
+        // The first start and the stop for the change
+        loggerFactory
+            .Entries.Where(entry => entry.EventId.Id is 1200 or 1201)
+            .Select(entry => entry.EventId.Id)
+            .ShouldBe([1200, 1201]);
     }
 
     [Theory]
