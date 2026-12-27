@@ -27,12 +27,13 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     public Action? OnStopping { get; set; }
 
     /// <summary> Whether starting never completes, unless it is cancelled </summary>
+    /// <remarks> Cancelling it runs the code that awaits it at once, on the thread that cancels </remarks>
     public bool StartHangs { get; set; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         OnStarting?.Invoke();
-        return StartHangs ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Record("start");
+        return StartHangs ? new TaskCompletionSource().Task.WaitAsync(cancellationToken) : Record("start");
     }
 
     public Task StopAsync(CancellationToken cancellationToken)

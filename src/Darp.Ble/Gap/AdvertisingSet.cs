@@ -300,7 +300,22 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         _restarts.Close();
         CancelPendingRestart();
-        _closing.Cancel();
+        _ = CancelOperationsAsync();
+    }
+
+    /// <summary> Ends the operation that puts the set back on air </summary>
+    /// <remarks> Never awaited: code of the app that waits for that operation may run in here, and wait for the disposal itself </remarks>
+    private async Task CancelOperationsAsync()
+    {
+        try
+        {
+            // Not Cancel: that code would run within the disposal that closes the set
+            await _closing.CancelAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
+        }
     }
 
     /// <summary> A central connected through the set, which stopped. Called on the driver's thread </summary>

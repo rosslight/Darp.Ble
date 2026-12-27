@@ -221,6 +221,47 @@ public sealed class BleBroadcasterTests
         _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
     }
 
+    /// <summary> Closing ends the change; the app's code after it closes too, as <c>await using</c> does </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetThatClosesDuringAChange_CanBeClosedByTheCodeAfterTheChangeToo(bool closesAdapter)
+    {
+        // Not disposed at the end, which would hang where this test fails
+        BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        var starts = 0;
+        _driver.Sets[0].OnStarting = () => Interlocked.Increment(ref starts);
+        _driver.Sets[0].StartHangs = true;
+        using var cancellation = new CancellationTokenSource();
+        Task app = Task.Run(ChangeAndCloseAsync, Token);
+        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 1);
+        await cancellation.CancelAsync();
+        // Advertising as before, which does not end either
+        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 2);
+
+        await Task.Run(CloseAsync, Token).WithWatchdog();
+
+        await app.WithWatchdog();
+        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
+
+        Task CloseAsync() => closesAdapter ? adapter.DisposeAsync().AsTask() : set.DisposeAsync().AsTask();
+
+        async Task ChangeAndCloseAsync()
+        {
+            try
+            {
+                await set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            await CloseAsync().ConfigureAwait(false);
+        }
+    }
+
     [Fact]
     public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
     {
