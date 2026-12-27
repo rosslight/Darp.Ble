@@ -163,6 +163,24 @@ public sealed class CommandFlowTests
         (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
     }
 
+    [Fact]
+    public async Task ACommandWithTheLongestTimeoutATimerTakes_CanBeHeldBack()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+
+        Task<HciLeSetRandomAddressResult> second = device.Host.QueryCommandCompletionAsync<
+            SetRandomAddress,
+            HciLeSetRandomAddressResult
+        >(new SetRandomAddress(2), TimeSpan.FromMilliseconds(uint.MaxValue - 1), Token);
+        await HciAdapter.TimeOutAsync(second, time);
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
     /// <summary> A command waits longer for one earlier answer only, or the last one would wait for all before it </summary>
     [Fact]
     public async Task CommandsWhoseAnswersAreAllMissing_DoNotAddUpTheirWaits()
@@ -186,7 +204,7 @@ public sealed class CommandFlowTests
 
         await Should.ThrowAsync<TimeoutException>(all.WaitAsync(Watchdog, Token));
         // The last one started after 3.6 seconds and has 5, and 2.5 more for the lost answer to the first
-        (time.GetUtcNow() - started).ShouldBeLessThan(TimeSpan.FromSeconds(20));
+        (time.GetUtcNow() - started).ShouldBeLessThan(TimeSpan.FromSeconds(14));
     }
 
     /// <summary> The command times out soon after it was sent, but the controller has as long to answer it as any other </summary>

@@ -31,6 +31,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     : IMessageSource,
         IDisposable
 {
+    // The longest time a timer takes
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly MessageSinks _sinks = new();
     private readonly ITransportLayer _transportLayer = transportLayer;
     private readonly ILogger<HciHost>? _logger = logger;
@@ -59,8 +62,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // timeout after its sender gave up. Counting from the sending gives the controller as long to answer a command that
     // was sent late in its timeout.
     // The wait does not use up the timeout of the command held back: its deadline moves by the longest the wait may take,
-    // which is 1.5 command timeouts at most. It moves only while the controller has room, as one that fell silent answers
-    // nothing, and only once, so commands whose answers are all lost do not add up their waits
+    // which is 1.5 command timeouts at most, but is never later than one timeout after its turn came, as the other
+    // commands wait behind it. It moves only while the controller has room, as one that fell silent answers nothing, and
+    // only once, so commands whose answers are all lost do not add up their waits
     private readonly Dictionary<HciOpCode, long> _unanswered = [];
 
     // The command whose sender waits for the answer
@@ -316,19 +320,21 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// </summary>
     /// <remarks> The caller sends its command right away and gives the slot back with <see cref="ReleaseCommandSlot"/> </remarks>
     /// <param name="opCode"> The opcode of the command </param>
-    /// <param name="timeout"> The timeout of the command, which starts with this call </param>
-    /// <param name="timeoutSource"> Ends the command after its timeout; moved once if the command is held back for its opcode </param>
+    /// <param name="startedAt"> When the timeout of the command started </param>
+    /// <param name="timeout"> The timeout of the command </param>
+    /// <param name="timeoutSource"> Ends the command after its timeout; set to a later time if the command is held back for its opcode </param>
     /// <param name="cancellationToken"> Ends the wait, also when the timeout is up </param>
     /// <returns> The report the room came from, which <see cref="EnqueuePacket{T}"/> needs to give it back </returns>
     internal async Task<int> WaitForCommandSlotAsync(
         HciOpCode opCode,
+        long startedAt,
         TimeSpan timeout,
         CancellationTokenSource timeoutSource,
         CancellationToken cancellationToken
     )
     {
-        long startedAt = Device.TimeProvider.GetTimestamp();
-        var isDeadlineMoved = false;
+        // How long after its start the command ends
+        TimeSpan deadline = timeout;
         while (true)
         {
             await _packetInFlightSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -340,6 +346,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 {
                     // Also when there is room: a command cancelled before it goes is not sent
                     cancellationToken.ThrowIfCancellationRequested();
+                    int? takenReport = null;
                     lock (_roomLock)
                     {
                         answerWait = AnswerWait(opCode);
@@ -347,11 +354,18 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                         {
                             _hasRoom = false;
                             _inFlight = opCode;
-                            return _roomReports;
+                            takenReport = _roomReports;
                         }
                         nextReport = _nextReport.Task;
                         if (_hasRoom)
                             break;
+                    }
+                    if (takenReport is { } roomReport)
+                    {
+                        // The missing answer came early, so not all of the time to wait for it was needed
+                        if (deadline != timeout && deadline - Device.TimeProvider.GetElapsedTime(startedAt) > timeout)
+                            timeoutSource.CancelAfter(ToWholeMilliseconds(timeout));
+                        return roomReport;
                     }
                     await nextReport.WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
@@ -363,13 +377,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             }
             // Only this command has to wait, so the others go first
             _packetInFlightSemaphore.Release();
-            if (!isDeadlineMoved)
+            TimeSpan elapsed = Device.TimeProvider.GetElapsedTime(startedAt);
+            // Not when it was moved already, the time is up or the timeout is infinite
+            if (deadline == timeout && elapsed < timeout)
             {
-                isDeadlineMoved = true;
-                TimeSpan left = timeout - Device.TimeProvider.GetElapsedTime(startedAt);
-                // Otherwise the time is up, or the timeout is infinite
-                if (left > TimeSpan.Zero)
-                    timeoutSource.CancelAfter(ToWholeMilliseconds(left) + answerWait);
+                deadline = timeout + answerWait;
+                TimeSpan left = ToWholeMilliseconds(deadline - elapsed);
+                timeoutSource.CancelAfter(left < MaxTimerDelay ? left : MaxTimerDelay);
             }
             try
             {

@@ -165,6 +165,37 @@ public sealed class HeldBackCommandTests
         (await second.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }
 
+    /// <summary> The missing answer comes early, so most of the time to wait for it is left when the command is sent </summary>
+    [Fact]
+    public async Task ACommandThatWasHeldBack_DoesNotKeepADisconnectFromBeingSent_WhenItGetsNoAnswerEither()
+    {
+        const HciOpCode setAddress = HciOpCode.HCI_LE_Set_Random_Address;
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
+        controller.StartRecording();
+        controller.Answer(setAddress, _ => [Room]);
+        Task first = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.WaitForCommandAsync(setAddress);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<BleException>(first.WithWatchdog());
+
+        Task second = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+        await controller.WaitForCommandAsync(setAddress, occurrence: 2).WithWatchdog();
+        time.Advance(TimeSpan.FromSeconds(1));
+        Task disconnecting = connection.DisconnectAsync(Token);
+        // Long enough for the disconnect to queue behind the command
+        await Task.Delay(50, Token);
+        // The adapter closes before the asserts, as it needs the clock when they fail
+        await HciAdapter.TimeOutAsync(Task.WhenAll(disconnecting, second), time);
+        await HciAdapter.TimeOutAsync(adapter.DisposeAsync().AsTask(), time);
+
+        await disconnecting.WithWatchdog();
+        await Should.ThrowAsync<BleException>(second.WithWatchdog());
+    }
+
     private static HciMessage Down(ushort handle) =>
         HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost);
 
