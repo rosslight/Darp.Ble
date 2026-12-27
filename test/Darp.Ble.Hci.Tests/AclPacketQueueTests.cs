@@ -201,9 +201,11 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     [Fact]
     public void ACompletedPacketsEvent_AllocatesNothing()
     {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Fill(queue, Stalled, 5);
-        var nothingCompleted = new HciNumberOfCompletedPacketsEvent { NumHandles = 0, Handles = [] };
+        // Every packet is in the controller, so the events free buffers but send nothing, which would allocate the packet
+        AclPacketQueue queue = CreateQueue(buffers: 4000, Stalled, Healthy);
+        Fill(queue, Stalled, 2000);
+        Fill(queue, Healthy, 2000);
+        HciNumberOfCompletedPacketsEvent completed = CompletedPackets(count: 1, Stalled, Healthy);
         Handle(1000);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
@@ -212,12 +214,15 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
         // Less than one object for each event; the runtime itself may allocate a few
         allocated.ShouldBeLessThan(10_000);
+        // The events did free all the buffers
+        Fill(queue, Healthy, 5000);
+        _transport.Packets.Count.ShouldBe(8000);
 
         void Handle(int times)
         {
 #pragma warning disable CS0618 // The test takes the place of the host
             for (var i = 0; i < times; i++)
-                queue.OnHciNumberOfPacketsEvent(nothingCompleted);
+                queue.OnHciNumberOfPacketsEvent(completed);
 #pragma warning restore CS0618
         }
     }
@@ -273,18 +278,25 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets[^1].ShouldBe((Healthy, "First:02"));
     }
 
-    /// <summary> The threads of the process are so busy that every look comes late, which must not hide a stall </summary>
+    /// <summary>
+    /// The threads of the process are busy, so every look comes later than planned. That delays the report but must not
+    /// hide the stall
+    /// </summary>
     [Theory]
-    [InlineData(1600)]
-    [InlineData(2500)]
-    public void AStall_IsReported_AlsoWhenEveryLookIsLate(int intervalMs)
+    // On time up to 1.5 s: ten looks for the limit, as each counts one second, and two more to confirm it
+    [InlineData(1000, 12)]
+    [InlineData(1100, 12)]
+    [InlineData(1500, 12)]
+    // Late: five more to confirm it
+    [InlineData(1501, 15)]
+    [InlineData(5000, 15)]
+    public void AStall_IsReportedLater_WhenTheLooksComeLater(int intervalMs, int looks)
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);
         Post(queue, Healthy, [0x02]);
 
-        // The limit counts one second for each look, and five more looks confirm it
-        for (var i = 0; i < 14; i++)
+        for (var i = 0; i < looks - 1; i++)
             _time.Advance(TimeSpan.FromMilliseconds(intervalMs));
         _reported.ShouldBeEmpty();
         _time.Advance(TimeSpan.FromMilliseconds(intervalMs));
@@ -310,8 +322,9 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets[^1].ShouldBe((Healthy, "First:02"));
     }
 
+    /// <summary> One more would be a stall, see the next test </summary>
     [Fact]
-    public void SeveralPausesInARow_AreNoStall()
+    public void FiveLongPausesInARow_AreNoStall()
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);
@@ -325,6 +338,31 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         }
 
         _reported.ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// A known limit: the queue counts looks and not the time the process ran. So it reports a link that was silent for
+    /// nearly its whole limit before several pauses, if the process has no time to handle an event in between
+    /// </summary>
+    [Theory]
+    [InlineData(15_000, 1400, 1400)]
+    [InlineData(15_000, 15_000, 1400)]
+    [InlineData(15_000, 15_000, 15_000, 15_000, 15_000, 15_000)]
+    public void PausesInARowWithHardlyAnyTimeInBetween_ReportALinkThatWasSilentBefore(params int[] pausesMs)
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+        _time.Run(TimeSpan.FromSeconds(9));
+
+        foreach (int pauseMs in pausesMs)
+        {
+            _reported.ShouldBeEmpty();
+            _time.Advance(TimeSpan.FromMilliseconds(pauseMs));
+            _time.Run(TimeSpan.FromMilliseconds(20));
+        }
+
+        _reported.ShouldBe([Stalled]);
     }
 
     /// <summary> A link that really stalled still has the rest of its limit after the pause, and is reported then </summary>
@@ -400,6 +438,82 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _time.Run(TimeSpan.FromSeconds(1));
 
         _reported.ShouldBe([Stalled]);
+    }
+
+    /// <summary> Only the rest of its frame waits, and no frame behind it </summary>
+    [Fact]
+    public void ALinkInTheMiddleOfItsFrame_WaitsForTheBufferOfAStalledOne()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 2, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, new byte[MaxPacketSize * 5]);
+        _time.Run(TimeSpan.FromSeconds(8));
+        Complete(queue, Healthy);
+
+        _time.Run(StallTimeout - TimeSpan.FromSeconds(8));
+
+        _reported.ShouldBe([Stalled]);
+    }
+
+    /// <summary> Otherwise a handler that waits for such a thread would block every link for good </summary>
+    [Fact]
+    public void WhileAStalledLinkIsReported_OtherThreadsCanUseTheQueue()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1);
+        var finished = false;
+        queue.AddLink(Stalled, Usual, () =>
+        {
+            var sender = new Thread(() => Post(queue, Healthy, [0x03])) { IsBackground = true };
+            sender.Start();
+            finished = sender.Join(TimeSpan.FromSeconds(5));
+        });
+        queue.AddLink(Healthy, Usual, () => { });
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+
+        _time.Run(StallTimeout);
+
+        finished.ShouldBeTrue();
+    }
+
+    /// <summary> Other stalled links are still found meanwhile </summary>
+    [Fact]
+    public async Task AHandlerThatDoesNotReturn_DoesNotStopTheLooks()
+    {
+        // The looks need a thread of their own, as the clock of the other tests waits for the handler
+        var time = new BackgroundTimeProvider();
+        using var queue = new AclPacketQueue(_transport, MaxPacketSize, 2, time, onTransportFailed: _ => { });
+        using var release = new ManualResetEventSlim();
+        var blocked = new TaskCompletionSource();
+        var second = new TaskCompletionSource();
+        queue.AddLink(1, Usual, () =>
+        {
+            blocked.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10), Token);
+        });
+        queue.AddLink(2, Usual, () => second.TrySetResult());
+        queue.AddLink(3, Usual, () => { });
+        Post(queue, 1, [0x11]);
+        // Its limit ends later than that of the first link, so a later look has to report it
+        await RunUntil(Task.Delay(TimeSpan.FromSeconds(4), time, Token));
+        Post(queue, 2, [0x21]);
+        Post(queue, 3, [0x31]);
+
+        await RunUntil(blocked.Task);
+        second.Task.IsCompleted.ShouldBeFalse();
+        await RunUntil(second.Task);
+        release.Set();
+
+        async Task RunUntil(Task reached)
+        {
+            using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            watchdog.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!reached.IsCompleted)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(100));
+                await Task.Delay(1, watchdog.Token);
+            }
+        }
     }
 
     [Fact]
@@ -752,7 +866,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
     private static void CompletePackets(AclPacketQueue queue, ushort count, params ushort[] links)
     {
-        var completed = new HciNumberOfCompletedPacketsEvent
+#pragma warning disable CS0618 // The test takes the place of the host
+        queue.OnHciNumberOfPacketsEvent(CompletedPackets(count, links));
+#pragma warning restore CS0618
+    }
+
+    private static HciNumberOfCompletedPacketsEvent CompletedPackets(ushort count, params ushort[] links) =>
+        new()
         {
             NumHandles = (byte)links.Length,
             Handles =
@@ -764,9 +884,12 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
                 }),
             ],
         };
-#pragma warning disable CS0618 // The test takes the place of the host
-        queue.OnHciNumberOfPacketsEvent(completed);
-#pragma warning restore CS0618
+
+    /// <summary> Runs the timers on other threads, as the clock of the system does </summary>
+    private sealed class BackgroundTimeProvider : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(_ => _ = Task.Run(() => callback(state)), state: null, dueTime, period);
     }
 
     /// <summary> Keeps the packets as "First:bytes" or "Continuing:bytes" </summary>
