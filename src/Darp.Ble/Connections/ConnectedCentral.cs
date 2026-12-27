@@ -362,8 +362,9 @@ public sealed class ConnectedCentral
             _ending = info;
             _subscriptions.Clear();
         }
-        // No handler or notification starts from now on. The handlers' token is cancelled before anything makes a notification
-        // fail, so a handler that waits for one sees its own cancellation. Only the callbacks run later, on another thread
+        // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
+        // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification
+        // before that, when it notices the lost link first. Only the callbacks run later, on another thread
         Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         _notifications.Close();
         _ = CancelAsync(_notificationLifetime);
