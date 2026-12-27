@@ -17,7 +17,11 @@ namespace Darp.Ble.HciHost.Tests;
 /// </summary>
 public sealed class StalledLinkTests
 {
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10);
+    /// <summary> Two more looks at the links, one second apart, have to find the same </summary>
+    private static readonly TimeSpan Confirmation = TimeSpan.FromSeconds(2);
+
+    /// <summary> The 10 s every link has, and the confirmation </summary>
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10) + Confirmation;
     private static readonly TimeSpan Rest = TimeSpan.FromMilliseconds(1);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -40,10 +44,10 @@ public sealed class StalledLinkTests
         Task<byte[]> pendingRead = streamed.ReadAsync(Token);
 
         Task<byte[]> read = stored.ReadAsync(Token);
-        _time.Advance(StallTimeout - Rest);
+        _time.Run(StallTimeout - Rest);
         await Task.Delay(50, Token);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Advance(Rest);
+        _time.Run(Rest);
 
         await read.WithWatchdog();
         DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
@@ -81,10 +85,10 @@ public sealed class StalledLinkTests
         Task[] writes = Stream(streamed, 1);
         Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
 
-        _time.Advance(TimeSpan.FromSeconds(44) - Rest);
+        _time.Run(TimeSpan.FromSeconds(44) + Confirmation - Rest);
         await Task.Delay(50, Token);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Advance(Rest);
+        _time.Run(Rest);
 
         await waiting.WithWatchdog();
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
@@ -107,13 +111,13 @@ public sealed class StalledLinkTests
         controller.StalledLink = 0x0001;
         Task[] writes = Stream(streamed, 1);
         Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-        _time.Advance(TimeSpan.FromSeconds(5));
+        _time.Run(TimeSpan.FromSeconds(5));
 
         await UpdateAsync(controller, 0x0001, interval: 0x0320, latency: 0x0001, supervisionTimeout: 0x0191, status);
-        _time.Advance(TimeSpan.FromSeconds(limitSeconds - 5) - Rest);
+        _time.Run(TimeSpan.FromSeconds(limitSeconds - 5) + Confirmation - Rest);
         await Task.Delay(50, Token);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Advance(Rest);
+        _time.Run(Rest);
 
         await waiting.WithWatchdog();
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
@@ -138,37 +142,37 @@ public sealed class StalledLinkTests
         controller.StalledLink = 0x0001;
         Task[] writes = Stream(streamed, 1);
         Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-        _time.Advance(TimeSpan.FromSeconds(16));
+        _time.Run(TimeSpan.FromSeconds(16));
 
         await UpdateAsync(controller, 0x0001, interval: 0x0018, latency: 0x0000, supervisionTimeout: 0x01F4);
-        // The queue looks at the links again with every frame
-        Task next = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-        _time.Advance(StallTimeout - Rest);
+        _time.Run(StallTimeout - Rest);
         await Task.Delay(50, Token);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Advance(Rest);
+        _time.Run(Rest);
 
-        await Task.WhenAll(waiting, next).WithWatchdog();
+        await waiting.WithWatchdog();
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
     }
 
     /// <summary> The buffers are full before the second link exists, and the stall is older than 10 s when it comes </summary>
     [Fact]
-    public async Task ALinkThatConnectsLater_GetsTheBuffersOfASingleStalledLinkAtOnce()
+    public async Task ALinkThatConnectsLater_GetsTheBuffersOfASingleStalledLink()
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
         (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
         controller.StalledLink = 0x0001;
         Task[] writes = Stream(streamed, 1);
-        _time.Advance(TimeSpan.FromMinutes(5));
+        _time.Run(TimeSpan.FromMinutes(5));
         await Task.Delay(50, Token);
         // Nobody else needs the buffers
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
         stalled.Disconnected.IsCompleted.ShouldBeFalse();
 
-        await ConnectAsync(adapter, controller, 2).WithWatchdog();
+        Task connecting = ConnectAsync(adapter, controller, 2);
+        await HciAdapter.TimeOutAsync(connecting, _time);
+        await connecting;
 
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
@@ -197,12 +201,12 @@ public sealed class StalledLinkTests
         [
             .. Enumerable.Range(0, 5).Select(_ => feed.NotifyAsync(toStalled, new byte[] { 1 }, Token).AsTask()),
         ];
-        _time.Advance(TimeSpan.FromSeconds(4));
+        _time.Run(TimeSpan.FromSeconds(4));
         Task<byte[]> answer = healthy.RequestAsync(0x0A, 0x0F, 0x00);
         await Task.Delay(50, Token);
         answer.IsCompleted.ShouldBeFalse();
 
-        _time.Advance(TimeSpan.FromSeconds(6));
+        _time.Run(TimeSpan.FromSeconds(6) + Confirmation);
 
         (await answer.WithWatchdog()).ShouldBe([0x0B, 0x00, 0x00]);
         (await toStalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
@@ -210,6 +214,43 @@ public sealed class StalledLinkTests
             DisconnectReason.Stalled
         );
         toHealthy.Disconnected.IsCompleted.ShouldBeFalse();
+    }
+
+    /// <summary>
+    /// The process stands still while both links are busy, e.g. in a debugger or in standby. The controller completes
+    /// packets meanwhile, but the host handles their event only after it looked for stalled links
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task APauseOfTheProcess_EndsNoLink(int pauses)
+    {
+        await using var controller = new FakeController();
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral paused, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (ConnectedPeripheral other, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
+        _time.Run(TimeSpan.FromSeconds(5));
+
+        for (var i = 0; i < pauses; i++)
+        {
+            // One jump: the timer fires once, late
+            _time.Advance(TimeSpan.FromSeconds(15));
+            _time.Run(TimeSpan.FromMilliseconds(500));
+        }
+        // Long enough for a disconnect to be sent
+        await Task.Delay(50, Token);
+        controller.StalledLink = null;
+        await controller.CompletePacketsAsync(0x0001, 3);
+
+        await Task.WhenAll([.. writes, waiting]).WithWatchdog();
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+        loggerFactory.Entries.ShouldNotContain(entry => entry.EventId.Name == "StalledLink");
+        paused.Disconnected.IsCompleted.ShouldBeFalse();
+        other.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
     /// <summary> The controller refuses to take the link down at first; the others still need its buffers </summary>
@@ -226,13 +267,13 @@ public sealed class StalledLinkTests
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>
             [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
         );
-        _time.Advance(StallTimeout);
+        _time.Run(StallTimeout);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
         await Task.Delay(50, Token);
         stalled.Disconnected.IsCompleted.ShouldBeFalse();
 
         AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
-        _time.Advance(StallTimeout);
+        _time.Run(StallTimeout);
 
         await read.WithWatchdog();
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
@@ -253,7 +294,7 @@ public sealed class StalledLinkTests
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>
             [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
         );
-        _time.Advance(StallTimeout);
+        _time.Run(StallTimeout);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
         controller.StalledLink = null;
         await controller.CompletePacketsAsync(0x0001, 3);
@@ -285,7 +326,7 @@ public sealed class StalledLinkTests
         Task<byte[]> read = stored.ReadAsync(Token);
         AnswerDisconnects(controller, status);
 
-        _time.Advance(StallTimeout);
+        _time.Run(StallTimeout);
 
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(reason);
         await read.WithWatchdog();
@@ -330,13 +371,13 @@ public sealed class StalledLinkTests
             controller.Answer(HciOpCode.HCI_Disconnect, _ =>
                 [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
             );
-            _time.Advance(StallTimeout);
+            _time.Run(StallTimeout);
             await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
             // Long enough for the refusal to arrive
             await Task.Delay(50, Token);
 
             AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
-            _time.Advance(StallTimeout);
+            _time.Run(StallTimeout);
 
             (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
             await read.WithWatchdog();

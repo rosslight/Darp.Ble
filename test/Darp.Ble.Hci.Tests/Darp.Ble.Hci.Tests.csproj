@@ -22,4 +22,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Darp.Ble.Hci\Darp.Ble.Hci.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\FakeTimeExtensions.cs" Link="FakeTimeExtensions.cs" />
+  </ItemGroup>
 </Project>

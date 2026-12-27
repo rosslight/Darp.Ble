@@ -65,7 +65,7 @@ internal sealed class LinkDisconnector
         }
     }
 
-    // Off the caller's thread, which may be sending for another link
+    // Off the timer that looks at the links, as the app's logger may block
     private void OnStalled(object? sender, EventArgs args) => _ = Task.Run(TakeStalledDownAsync);
 
     private async Task TakeStalledDownAsync()
