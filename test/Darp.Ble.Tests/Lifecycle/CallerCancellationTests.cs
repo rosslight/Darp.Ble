@@ -5,6 +5,7 @@ using Darp.Ble.Gatt;
 using Darp.Ble.Gatt.Services;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
+using Darp.Ble.Tests.Advertising;
 using Darp.Ble.Tests.Connections;
 using Darp.Ble.Tests.Scanning;
 using Shouldly;
@@ -86,6 +87,27 @@ public sealed class CallerCancellationTests : IDisposable
     }
 
     [Fact]
+    public async Task NotifyAllAsync_ThrowsWithTheCallersToken()
+    {
+        var peripheral = new TestPeripheralDriver();
+        await using BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = peripheral }
+        );
+        var service = new LocalGattServiceBuilder(BleUuid.FromUInt16(0x180F));
+        LocalCharacteristic<Properties.Notify> values = service.AddCharacteristic<Properties.Notify>(
+            BleUuid.FromUInt16(0x2A19)
+        );
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        peripheral.ConnectSubscribed(1);
+        peripheral.Hold(peripheral.ConnectSubscribed(2));
+        Task notifying = values.NotifyAllAsync(new byte[] { 1 }, _caller.Token).AsTask();
+
+        await _caller.CancelAsync();
+
+        await ShouldCarryTheCallersTokenAsync(notifying);
+    }
+
+    [Fact]
     public async Task ARequestTheDriverEndsWithItsHandOffToken_ThrowsWithTheCallersToken()
     {
         (BleAdapter adapter, ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync();
@@ -110,6 +132,7 @@ public sealed class CallerCancellationTests : IDisposable
         RemoteGattCharacteristic characteristic = (
             await (await discovery).Single().DiscoverCharacteristicsAsync(Token)
         ).Single();
+        driver.Characteristic.CancelsWithConnectionToken = true;
         ValueTask write = characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, _caller.Token);
         await driver.NextRequestAsync(Token);
 

@@ -32,9 +32,12 @@ internal sealed class TestRemoteCharacteristic(TestConnectionDriver connection) 
     public bool AcceptCommandsAtOnce { get; set; }
 
     /// <summary>
-    /// Waits for buffer space until the test accepts it. When the caller cancels, it ends with the connection's token, as
-    /// when the connection ended just before
+    /// Whether a write without response the caller cancels ends with the connection's token, as when the connection ended
+    /// just before
     /// </summary>
+    public bool CancelsWithConnectionToken { get; set; }
+
+    /// <summary> Waits for buffer space until the test accepts it, honouring the caller's token meanwhile </summary>
     public ValueTask WriteWithoutResponseAsync(
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken,
@@ -48,7 +51,8 @@ internal sealed class TestRemoteCharacteristic(TestConnectionDriver connection) 
     private ValueTask HoldCommand(CancellationToken cancellationToken, CancellationToken connectionClosed)
     {
         PendingRequest pending = _connection.HandOverCommand();
-        cancellationToken.Register(() => pending.Fail(new OperationCanceledException(connectionClosed)));
+        CancellationToken endsWith = CancelsWithConnectionToken ? connectionClosed : cancellationToken;
+        cancellationToken.Register(() => pending.Fail(new OperationCanceledException(endsWith)));
         return new ValueTask(pending.Done);
     }
 }
