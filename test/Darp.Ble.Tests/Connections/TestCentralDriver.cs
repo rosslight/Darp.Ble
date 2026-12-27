@@ -16,6 +16,9 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> When set, connecting waits until the test completes it </summary>
     public TaskCompletionSource? HoldConnect { get; init; }
 
+    /// <summary> When set, a cancelled connect says with it why the attempt could not be taken back </summary>
+    public BleException? NotTakenBack { get; init; }
+
     /// <summary> Completes when a connect reached the driver </summary>
     public TaskCompletionSource Connecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -34,8 +37,15 @@ internal sealed class TestCentralDriver : ICentralDriver
     {
         Interlocked.Increment(ref _connectCount);
         Connecting.TrySetResult();
-        if (HoldConnect is not null)
-            await HoldConnect.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (HoldConnect is not null)
+                await HoldConnect.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (NotTakenBack is not null)
+        {
+            throw new OperationCanceledException("Not taken back", NotTakenBack, cancellationToken);
+        }
         var connection = new TestConnectionDriver(sink);
         _connected.TrySetResult(connection);
         return connection;

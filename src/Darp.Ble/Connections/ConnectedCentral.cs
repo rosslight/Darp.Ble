@@ -181,8 +181,10 @@ public sealed class ConnectedCentral
                 _notifyTurn.Release();
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
         {
+            if (e.LacksTokenOf(cancellationToken))
+                throw e.WithToken(cancellationToken);
             throw;
         }
         catch (Exception e) when (IsEnding)

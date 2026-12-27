@@ -31,7 +31,13 @@ internal sealed class TestRemoteCharacteristic(TestConnectionDriver connection) 
     /// <summary> When true, writes without response are accepted at once, as with free buffer space </summary>
     public bool AcceptCommandsAtOnce { get; set; }
 
-    /// <summary> Waits for buffer space until the test accepts it, honouring the hand-off token meanwhile </summary>
+    /// <summary>
+    /// Whether a write without response the caller cancels ends with the connection's token, as when the connection ended
+    /// just before
+    /// </summary>
+    public bool CancelsWithConnectionToken { get; set; }
+
+    /// <summary> Waits for buffer space until the test accepts it, honouring the caller's token meanwhile </summary>
     public ValueTask WriteWithoutResponseAsync(
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken,
@@ -39,13 +45,14 @@ internal sealed class TestRemoteCharacteristic(TestConnectionDriver connection) 
     )
     {
         // A separate method for the slow path, so the fast path allocates no closure
-        return AcceptCommandsAtOnce ? ValueTask.CompletedTask : HoldCommand(cancellationToken);
+        return AcceptCommandsAtOnce ? ValueTask.CompletedTask : HoldCommand(cancellationToken, connectionClosed);
     }
 
-    private ValueTask HoldCommand(CancellationToken cancellationToken)
+    private ValueTask HoldCommand(CancellationToken cancellationToken, CancellationToken connectionClosed)
     {
         PendingRequest pending = _connection.HandOverCommand();
-        cancellationToken.Register(() => pending.Fail(new OperationCanceledException(cancellationToken)));
+        CancellationToken endsWith = CancelsWithConnectionToken ? connectionClosed : cancellationToken;
+        cancellationToken.Register(() => pending.Fail(new OperationCanceledException(endsWith)));
         return new ValueTask(pending.Done);
     }
 }
