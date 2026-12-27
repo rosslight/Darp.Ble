@@ -91,6 +91,107 @@ public sealed class DisconnectTests
     }
 
     [Theory]
+    // What the host of the peer can give as its reason (Core Vol 4 Part E 7.1.6)
+    [InlineData(HciCommandStatus.AuthenticationFailure, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.RemoteDeviceTerminatedConnectionDueToLowResources, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.RemoteDeviceTerminatedConnectionDueToPowerOff, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.UnsupportedRemoteFeature, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.PairingWithUnitKeyNotSupported, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.UnacceptableConnectionParameters, DisconnectReason.RemoteRequest)]
+    [InlineData(HciCommandStatus.ConnectionTerminatedByLocalHost, DisconnectReason.LocalRequest)]
+    // The controller gave the link up
+    [InlineData(HciCommandStatus.ConnectionTimeout, DisconnectReason.LinkLost)]
+    [InlineData((HciCommandStatus)0x22, DisconnectReason.LinkLost)] // LL Response Timeout
+    [InlineData((HciCommandStatus)0x28, DisconnectReason.LinkLost)] // Instant Passed
+    [InlineData((HciCommandStatus)0x2A, DisconnectReason.LinkLost)] // Different Transaction Collision
+    [InlineData((HciCommandStatus)0x3D, DisconnectReason.LinkLost)] // Terminated Due To MIC Failure
+    [InlineData(HciCommandStatus.ConnectionFailedToBeEstablishedOrSynchronizationTimeout, DisconnectReason.LinkLost)]
+    // A reason the library does not know does not say that anyone asked
+    [InlineData((HciCommandStatus)0xF0, DisconnectReason.LinkLost)]
+    public async Task ALinkThatGoesDown_EndsTheConnectionsOfBothRolesWithItsReason(
+        HciCommandStatus reason,
+        DisconnectReason expected
+    )
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral peripheral = await HciAdapter.ConnectAsync(adapter, controller, Handle);
+        var central = new FakeCentral(controller, handle: 0x0002);
+        await central.ConnectAsync();
+        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle, reason));
+        await central.DisconnectAsync(reason);
+
+        var end = new DisconnectInfo(expected, (int)reason);
+        (await peripheral.Disconnected.WaitAsync(Watchdog, Token)).ShouldBe(end);
+        (await connected.Disconnected.WaitAsync(Watchdog, Token)).ShouldBe(end);
+    }
+
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    public async Task DisconnectingALinkTheControllerDoesNotKnow_EndsAtOnce(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [UnknownLink()]);
+        // On the real clock, so closing the adapter ends too when the link was not forgotten
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, TimeProvider.System);
+        Link link = await ConnectAsync(adapter, controller, role);
+
+        await link.DisconnectAsync().WaitAsync(Watchdog, Token);
+
+        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        // Nothing is left to take down
+        controller.StartRecording();
+        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
+    }
+
+    /// <summary> The link went down while the disconnect was on its way; its event may come before or after the refusal, or not at all </summary>
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central, null)]
+    [InlineData(HciLeConnectionRole.Central, true)]
+    [InlineData(HciLeConnectionRole.Central, false)]
+    [InlineData(HciLeConnectionRole.Peripheral, null)]
+    [InlineData(HciLeConnectionRole.Peripheral, true)]
+    [InlineData(HciLeConnectionRole.Peripheral, false)]
+    public async Task TheHandleOfALinkTheControllerDoesNotKnow_ServesTheNextLink(
+        HciLeConnectionRole role,
+        bool? isReportedFirst
+    )
+    {
+        await using var controller = new FakeController();
+        HciMessage end = HciMessages.HciDisconnectionCompleteEvent(Handle);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            isReportedFirst switch
+            {
+                true => [end, UnknownLink()],
+                false => [UnknownLink(), end],
+                null => [UnknownLink()],
+            }
+        );
+        // On the real clock, so closing the adapter ends too when the link was not forgotten
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, TimeProvider.System);
+        Link link = await ConnectAsync(adapter, controller, role);
+        // The controller holds the buffers of the link, and more waits for one
+        controller.CompletePacketsAutomatically = false;
+        for (var i = 0; i < 4; i++)
+            await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
+        await link.DisconnectAsync().WaitAsync(Watchdog, Token);
+        controller.StartRecording();
+
+        var next = new FakeCentral(controller, Handle);
+        await next.ConnectAsync();
+
+        byte[] answer = await next.RequestAsync((byte)AttOpCode.ATT_EXCHANGE_MTU_REQ, 0x64, 0x00)
+            .WaitAsync(Watchdog, Token);
+        answer[0].ShouldBe((byte)AttOpCode.ATT_EXCHANGE_MTU_RSP);
+        adapter.Peripheral.ConnectedCentrals.Select(central => central.Address).ShouldBe([next.Address]);
+    }
+
+    [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
     public async Task ATransportLostWhileDisconnecting_IsTheEndOfTheConnection(HciLeConnectionRole role)
@@ -182,6 +283,10 @@ public sealed class DisconnectTests
     /// <summary> Disconnection Complete with the status Command Disallowed: the link stays up </summary>
     private static HciMessage FailedDisconnection() =>
         HciMessages.HciDisconnectionCompleteEvent(Handle, status: HciCommandStatus.CommandDisallowed);
+
+    /// <summary> The controller refuses a disconnect because it has no link with the handle </summary>
+    private static HciMessage UnknownLink() =>
+        FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier);
 
     /// <summary> Connects the adapter in the given role to a peer on <see cref="Handle"/> </summary>
     private static async Task<Link> ConnectAsync(

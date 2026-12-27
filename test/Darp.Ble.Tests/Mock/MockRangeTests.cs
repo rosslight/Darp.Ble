@@ -23,7 +23,7 @@ public sealed class MockRangeTests
     private readonly TaskCompletionSource<(BleAdapter Device, AdvertisingSet Set)> _sensor = new();
 
     [Fact]
-    public async Task Leave_EndsTheAppsConnectionToThePeripheral_WithConnectionTimeoutOnBothSides()
+    public async Task Leave_EndsTheAppsConnectionToThePeripheral_WithLinkLostOnBothSides()
     {
         var range = new MockRange();
         await using BleAdapter adapter = await OpenAsync(range);
@@ -37,8 +37,8 @@ public sealed class MockRangeTests
         range.Leave();
 
         range.IsInRange.ShouldBeFalse();
-        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.ConnectionTimeout);
-        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.ConnectionTimeout);
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public sealed class MockRangeTests
     }
 
     [Fact]
-    public async Task Leave_EndsTheConnectionOfASimulatedCentral_WithConnectionTimeoutOnBothSides()
+    public async Task Leave_EndsTheConnectionOfASimulatedCentral_WithLinkLostOnBothSides()
     {
         var range = new MockRange();
         await using BleAdapter adapter = await OpenAsync(range);
@@ -121,8 +121,8 @@ public sealed class MockRangeTests
 
         range.Leave();
 
-        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.ConnectionTimeout);
-        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.ConnectionTimeout);
+        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
     }
 
     [Fact]
@@ -150,7 +150,7 @@ public sealed class MockRangeTests
         failed.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
         failed
             .InnerException.ShouldBeOfType<BleDisconnectedException>()
-            .Info.Reason.ShouldBe(DisconnectReason.ConnectionTimeout);
+            .Info.Reason.ShouldBe(DisconnectReason.LinkLost);
         device.Central.Connections.ShouldBeEmpty();
         await Watchdog.UntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 0);
     }

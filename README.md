@@ -224,7 +224,7 @@ Awaited calls and `await foreach` loops over scans and notification streams resu
 
 `await MockBle.OpenAdapterAsync()` opens a mock adapter in one line. `AddMock(mock => mock.AddPeripheral(...))` adds simulated peripherals; each is a full adapter of its own, which advertises into the mock adapter's scans, hosts services, and can also connect as a central to the services the app hosts.
 A peripheral is set up when the mock adapter opens, so a test gets hold of it through a `TaskCompletionSource` the test owns.
-A `MockRange` takes the peripheral out of range: `Leave()` ends its links with `DisconnectReason.ConnectionTimeout` on both sides and makes it unreachable until `Enter()`, so a test can check how the app handles a lost link and connects again.
+A `MockRange` takes the peripheral out of range: `Leave()` ends its links with `DisconnectReason.LinkLost` on both sides and makes it unreachable until `Enter()`, so a test can check how the app handles a lost link and connects again.
 
 ```csharp
 var range = new MockRange();
@@ -242,7 +242,7 @@ AdvertisingSet set = await sensor.Task;
 
 await using ConnectedPeripheral connection = await adapter.Central.ConnectAsync(set.RandomAddress, cancellationToken: ct);
 range.Leave();
-DisconnectInfo lost = await connection.Disconnected;   // ConnectionTimeout; connecting now fails as Unreachable
+DisconnectInfo lost = await connection.Disconnected;   // LinkLost; connecting now fails as Unreachable
 range.Enter();
 // Connect once it is heard again: autoRestart starts its advertising after the lost link has ended on its side too
 await adapter.Observer.ScanAsync(ct).Where(advertisement => advertisement.Address == set.RandomAddress).FirstAsync(ct);

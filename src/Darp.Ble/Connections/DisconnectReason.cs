@@ -9,8 +9,8 @@ public enum DisconnectReason
     /// <summary> The other device ended it </summary>
     RemoteRequest,
 
-    /// <summary> The link was lost because the other device stopped answering (supervision timeout) </summary>
-    ConnectionTimeout,
+    /// <summary> The link was lost and neither device asked for it: mostly because the other device stopped answering (supervision timeout), or a controller gave the link up after an error. Connecting again may work </summary>
+    LinkLost,
 
     /// <summary> A GATT request was not answered within 30 s: by the other device, or by a hosted handler of this app </summary>
     AttTimeout,

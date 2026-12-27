@@ -225,7 +225,7 @@ public sealed class RequestQueueTests
         (ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync(adapter);
         Task<IReadOnlyList<RemoteGattService>> discovery = connection.DiscoverServicesAsync(Token);
         PendingRequest request = await driver.NextRequestAsync(Token);
-        var info = new DisconnectInfo(DisconnectReason.ConnectionTimeout);
+        var info = new DisconnectInfo(DisconnectReason.LinkLost);
         var failure = new BleException("The device cannot be reached");
         driver.LostLinkOfFailedDiscovery = info;
 
@@ -248,7 +248,7 @@ public sealed class RequestQueueTests
         // The driver's cleanup still runs when the read fails
         driver.HoldDispose = new TaskCompletionSource();
 
-        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.ConnectionTimeout));
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
 
         (bool disconnected, IReadOnlyList<ConnectedPeripheral> open) = await ReleasedAfter(failed, driver);
         disconnected.ShouldBeTrue();
@@ -284,7 +284,7 @@ public sealed class RequestQueueTests
         // The driver's cleanup still runs when the stream ends
         driver.HoldDispose = new TaskCompletionSource();
 
-        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.ConnectionTimeout));
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
 
         (bool disconnected, IReadOnlyList<ConnectedPeripheral> open) = await ReleasedAfter(ended, driver);
         disconnected.ShouldBeTrue();
@@ -310,7 +310,7 @@ public sealed class RequestQueueTests
         BleAdapter adapter = await OpenAsync();
         (ConnectedPeripheral connection, TestConnectionDriver driver) = await ConnectAsync(adapter);
         driver.HoldDispose = new TaskCompletionSource();
-        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.ConnectionTimeout));
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
 
         Task disposingConnection = connection.DisposeAsync().AsTask();
         Task disposingAdapter = adapter.DisposeAsync().AsTask();

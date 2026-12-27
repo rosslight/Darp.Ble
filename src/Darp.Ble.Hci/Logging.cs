@@ -272,6 +272,14 @@ internal static partial class Logging
     )]
     public static partial void LogLateCommandAnswer(this ILogger logger, HciOpCode opCode);
 
+    [LoggerMessage(
+        EventId = 2105,
+        EventName = "UnknownLink",
+        Level = LogLevel.Warning,
+        Message = "The controller does not know the link 0x{ConnectionHandle:X3} it should take down, and has not reported its end; the link counts as down"
+    )]
+    public static partial void LogUnknownLink(this ILogger logger, ushort connectionHandle);
+
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {
         return logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { [name] = value });
