@@ -308,6 +308,31 @@ public sealed class StalledLinkTests
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
     }
 
+    /// <summary> The link was down already, and its end was never reported. The refusal frees its buffers and is no stall </summary>
+    [Fact]
+    public async Task AStalledLinkTheControllerDoesNotKnow_EndsAsLost()
+    {
+        await using var controller = new FakeController();
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)]
+        );
+
+        _time.Run(StallTimeout);
+
+        await read.WithWatchdog();
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        info.ShouldBe(new DisconnectInfo(DisconnectReason.LinkLost, (int)HciCommandStatus.UnknownConnectionIdentifier));
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+        loggerFactory.Entries.ShouldNotContain(entry => entry.EventId.Name == "StalledLinkStaysUp");
+    }
+
     /// <summary> The controller refused to end the link, which then recovered </summary>
     [Fact]
     public async Task AStalledLinkThatRecovered_EndsWithTheReasonOfItsLaterEnd()
