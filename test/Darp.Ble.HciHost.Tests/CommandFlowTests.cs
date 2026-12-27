@@ -145,7 +145,7 @@ public sealed class CommandFlowTests
     public async Task ACommandHeldBackForItsOpCode_HasItsWholeTimeoutForItsAnswer_AlsoWhenOthersGoMeanwhile()
     {
         await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
         await device.Host.ResetAsync(Token);
         await TimeOutWithRoomAsync(device, controller, time);
@@ -175,7 +175,7 @@ public sealed class CommandFlowTests
     public async Task ACommandBehindOneThatWasHeldBack_IsSent(bool isAnotherInFlight)
     {
         await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
         await device.Host.ResetAsync(Token);
         await TimeOutWithRoomAsync(device, controller, time);
@@ -201,11 +201,14 @@ public sealed class CommandFlowTests
         await Should.ThrowAsync<TimeoutException>(heldBack.WaitAsync(Watchdog, Token));
     }
 
-    [Fact]
-    public async Task ACommandWithTheLongestTimeoutATimerTakes_CanBeHeldBack()
+    [Theory]
+    [InlineData(uint.MaxValue - 1)] // The longest a timer takes
+    [InlineData(-1)] // Infinite
+    [InlineData(-1.5)] // Timers drop the fraction
+    public async Task ACommandWithAnExtremeTimeout_CanBeHeldBack(double milliseconds)
     {
         await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
         await device.Host.ResetAsync(Token);
         await TimeOutWithRoomAsync(device, controller, time);
@@ -213,7 +216,7 @@ public sealed class CommandFlowTests
         Task<HciLeSetRandomAddressResult> second = device.Host.QueryCommandCompletionAsync<
             SetRandomAddress,
             HciLeSetRandomAddressResult
-        >(new SetRandomAddress(2), TimeSpan.FromMilliseconds(uint.MaxValue - 1), Token);
+        >(new SetRandomAddress(2), TimeSpan.FromMilliseconds(milliseconds), Token);
         await HciAdapter.TimeOutAsync(second, time);
 
         (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
@@ -224,7 +227,7 @@ public sealed class CommandFlowTests
     public async Task CommandsWhoseAnswersAreAllMissing_DoNotAddUpTheirWaits()
     {
         await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
         await device.Host.ResetAsync(Token);
         // Room for the next command, but no answer

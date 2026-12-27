@@ -62,10 +62,11 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // timeout after its sender gave up. Counting from the sending gives the controller as long to answer a command that
     // was sent late in its timeout.
     // The clock of a command stands still while it is held back, so the wait does not use up its timeout. Once the wait is
-    // over it runs on before the command queues again: a command that queues later then has a later deadline, and still
-    // gets its turn. It stands still only while the controller has room, as one that fell silent answers nothing, and for
-    // the longest the first wait may take, 1.5 command timeouts at most. So commands whose answers are all lost do not add
-    // up their waits
+    // over it runs on before the command queues again, so a command that starts to queue later, with the same timeout, has
+    // a later deadline. That does not hold for one that is itself held back after it waited behind another command. Every
+    // command sent takes time from those behind it, as any slow command does. The clock stands still only if the
+    // controller has room when the wait starts, as one that fell silent answers nothing, and for the longest the first
+    // wait may take, 1.5 command timeouts at most. So commands whose answers are all lost do not add up their waits
     private readonly Dictionary<HciOpCode, long> _unanswered = [];
 
     // The command whose sender waits for the answer
@@ -393,7 +394,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Lets a command end once its timeout and the time it was held back are over </summary>
     private void SetDeadline(CancellationTokenSource timeoutSource, long startedAt, TimeSpan timeout, TimeSpan heldBack)
     {
-        if (timeout == Timeout.InfiniteTimeSpan)
+        // Infinite. A token source also takes fractions of a millisecond below -1 ms for it, and nothing lower
+        if (timeout < TimeSpan.Zero)
             return;
         TimeSpan left = ToWholeMilliseconds(timeout + heldBack - Device.TimeProvider.GetElapsedTime(startedAt));
         timeoutSource.CancelAfter(TimeSpan.FromTicks(Math.Clamp(left.Ticks, 0, MaxTimerDelay.Ticks)));
