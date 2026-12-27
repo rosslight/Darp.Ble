@@ -121,9 +121,60 @@ public sealed class RefusedSettingsTests
         Task changing = ChangeAsync(set, opCode);
         await HciAdapter.TimeOutAsync(changing, time);
         await Should.ThrowAsync<BleException>(changing);
-        await set.StartAsync(Token).WithWatchdog();
+        await StartAsync(set, time);
 
         sets.Sent(0).ShouldBe(sent);
+    }
+
+    /// <summary> The controller took the change, its answer is lost, and it then refuses the earlier setting </summary>
+    [Theory]
+    [InlineData(FakeAdvertisingSets.SetParameters)]
+    [InlineData(FakeAdvertisingSets.SetAddress)]
+    [InlineData(FakeAdvertisingSets.SetData)]
+    [InlineData(FakeAdvertisingSets.SetScanResponse)]
+    public async Task ASetWithAnUnknownSetting_DoesNotStart_UntilTheControllerTakesTheEarlierOne(HciOpCode opCode)
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        await set.StopAsync(Token);
+        controller.StartRecording();
+        sets.LoseNextAnswer(opCode);
+        Task changing = ChangeAsync(set, opCode);
+        await controller.WaitForCommandAsync(opCode);
+        sets.Refuse(opCode, HciCommandStatus.UnspecifiedError);
+        await HciAdapter.TimeOutAsync(changing, time);
+        await Should.ThrowAsync<BleException>(changing);
+
+        await Should.ThrowAsync<BleException>(() => StartAsync(set, time));
+        sets.OnAir.ShouldBeEmpty();
+
+        sets.Accept();
+        await StartAsync(set, time);
+        sets.Sent(0).ShouldBe(sent);
+    }
+
+    [Fact]
+    public async Task ParametersWithoutAnAnswer_ThatCannotBePutBack_LeaveTheSetOffAir()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        controller.StartRecording();
+        sets.LoseNextAnswer(FakeAdvertisingSets.SetParameters);
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
+        await controller.WaitForCommandAsync(FakeAdvertisingSets.SetParameters);
+        sets.Refuse(FakeAdvertisingSets.SetParameters, HciCommandStatus.UnspecifiedError);
+        await HciAdapter.TimeOutAsync(changing, time);
+
+        await Should.ThrowAsync<BleException>(changing);
+
+        sets.OnAir.ShouldBeEmpty();
     }
 
     /// <summary> The start of the change gets no answer, and the controller reports a central while the set stops again </summary>
@@ -353,6 +404,14 @@ public sealed class RefusedSettingsTests
 
     private static Task ChangeAsync(AdvertisingSet set, bool isScanResponse, AdvertisingData data) =>
         isScanResponse ? set.SetScanResponseDataAsync(data, Token) : set.SetAdvertisingDataAsync(data, Token);
+
+    /// <summary> Starts the set while the clock runs: a command may wait for the lost answer to an earlier one </summary>
+    private static async Task StartAsync(AdvertisingSet set, FakeTimeProvider time)
+    {
+        Task starting = set.StartAsync(Token);
+        await HciAdapter.TimeOutAsync(starting, time);
+        await starting.WithWatchdog();
+    }
 
     private static Task<AdvertisingSet> StartAsync(BleAdapter adapter, BleEventType type) =>
         adapter.Broadcaster.StartAdvertisingAsync(

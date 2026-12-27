@@ -44,6 +44,9 @@ internal sealed class HciHostAdvertisingSetDriver(
     private AdvertisingData _data = AdvertisingData.Empty;
     private AdvertisingData _scanResponseData = AdvertisingData.Empty;
 
+    // How to put back the settings the controller may not hold any more. It has to take them before the set starts again
+    private readonly SortedDictionary<Setting, Func<CancellationToken, Task>> _putBacks = [];
+
     // Not after a creation without an answer: such a set never advertises, and the next one on its handle configures it anew
     private bool _created;
 
@@ -69,6 +72,8 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        foreach (Setting setting in _putBacks.Keys.ToArray())
+            await PutBackAsync(setting, cancellationToken).ConfigureAwait(false);
         Run = _nextRun();
         _mayAdvertise = true;
         try
@@ -121,7 +126,7 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public async Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
     {
-        await ChangeAsync(SendParametersAsync, parameters, _parameters, "parameters", cancellationToken)
+        await ChangeAsync(SendParametersAsync, parameters, _parameters, Setting.Parameters, cancellationToken)
             .ConfigureAwait(false);
         _parameters = parameters;
     }
@@ -164,7 +169,14 @@ internal sealed class HciHostAdvertisingSetDriver(
     public async Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         CheckLength(data, _maxDataLength, nameof(data));
-        await ChangeAsync(SendDataAsync, data, _data, "data", cancellationToken, discardsWhenRefused: _data.Count > 0)
+        await ChangeAsync(
+                SendDataAsync,
+                data,
+                _data,
+                Setting.Data,
+                cancellationToken,
+                discardsWhenRefused: _data.Count > 0
+            )
             .ConfigureAwait(false);
         _data = data;
     }
@@ -176,7 +188,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 SendScanResponseDataAsync,
                 data,
                 _scanResponseData,
-                "scan response",
+                Setting.ScanResponse,
                 cancellationToken,
                 discardsWhenRefused: _scanResponseData.Count > 0
             )
@@ -184,7 +196,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         _scanResponseData = data;
     }
 
-    /// <summary> Sends a new setting. When that fails and the controller may not hold the earlier one any more, puts that back </summary>
+    /// <summary> Sends a new setting. When that fails and the controller may not hold the earlier one any more, that has to be put back: at once while the set may advertise, else before it starts </summary>
     /// <remarks>
     /// A controller that does not answer may have taken the new one. One that refuses keeps the earlier one, except for
     /// data: when they are too long, it discards the earlier ones too (Core Vol 4 Part E 7.8.54 and 7.8.55)
@@ -193,7 +205,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         Func<T, CancellationToken, Task> send,
         T value,
         T? previous,
-        string setting,
+        Setting setting,
         CancellationToken cancellationToken,
         bool discardsWhenRefused = false
     )
@@ -202,21 +214,43 @@ internal sealed class HciHostAdvertisingSetDriver(
         try
         {
             await send(value, cancellationToken).ConfigureAwait(false);
+            _putBacks.Remove(setting);
         }
-        catch (BleException e)
-            when (!_transportFailed && previous is not null && (e.NativeCode is null || discardsWhenRefused))
+        catch (BleException e) when (previous is not null && (e.NativeCode is null || discardsWhenRefused))
         {
-            try
-            {
-                await send(previous, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (BleException putBackFailure)
-            {
-                // The caller needs to know why the change failed
-                _logger.LogAdvertisingSettingNotPutBack(_handle, setting, putBackFailure);
-            }
+            _putBacks[setting] = token => send(previous, token);
+            if (_mayAdvertise && !_transportFailed)
+                await TryPutBackAsync(setting).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private async Task PutBackAsync(Setting setting, CancellationToken cancellationToken)
+    {
+        await _putBacks[setting](cancellationToken).ConfigureAwait(false);
+        _putBacks.Remove(setting);
+    }
+
+    /// <summary> Puts a setting back for a set that may advertise. A failure is only logged, as the caller throws the one of the change </summary>
+    private async Task TryPutBackAsync(Setting setting)
+    {
+        try
+        {
+            await PutBackAsync(setting, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (BleException e)
+        {
+            _logger.LogAdvertisingSettingNotPutBack(_handle, setting, e);
+        }
+    }
+
+    /// <summary> The settings of a set, in the order they are put back: which data the controller takes depends on the parameters </summary>
+    internal enum Setting
+    {
+        Parameters,
+        Address,
+        Data,
+        ScanResponse,
     }
 
     private Task SendDataAsync(AdvertisingData data, CancellationToken cancellationToken)
@@ -257,7 +291,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     {
         // Right after its creation, the set has no address to put back
         BleAddress? previous = RandomAddress == BleAddress.NotAvailable ? null : RandomAddress;
-        await ChangeAsync(SendRandomAddressAsync, address, previous, "address", cancellationToken)
+        await ChangeAsync(SendRandomAddressAsync, address, previous, Setting.Address, cancellationToken)
             .ConfigureAwait(false);
         RandomAddress = address;
     }
