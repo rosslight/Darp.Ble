@@ -81,6 +81,9 @@ public sealed class FakeController : ITransportLayer
     /// <summary> What the transport throws for every ACL packet; it takes them when null </summary>
     public Exception? AclFailure { get; set; }
 
+    /// <summary> The most data an ACL packet to the host holds; the controller splits longer ones. Null delivers them as they are </summary>
+    public int? AclToHostLength { get; set; }
+
     /// <summary> The traffic since the last <see cref="StartRecording"/>, in order </summary>
     public IReadOnlyList<HciMessage> Messages
     {
@@ -261,11 +264,14 @@ public sealed class FakeController : ITransportLayer
     {
         await foreach ((HciMessage message, TaskCompletionSource delivered) in _toHost.Reader.ReadAllAsync())
         {
-            lock (_lock)
-                _messages.Add(message);
             try
             {
-                _onReceived?.Invoke(new HciPacket(message.Type, message.PduBytes));
+                foreach (HciMessage part in Split(message))
+                {
+                    lock (_lock)
+                        _messages.Add(part);
+                    _onReceived?.Invoke(new HciPacket(part.Type, part.PduBytes));
+                }
                 delivered.TrySetResult();
             }
             catch (Exception e)
@@ -273,6 +279,33 @@ public sealed class FakeController : ITransportLayer
                 delivered.TrySetException(e);
             }
         }
+    }
+
+    private IEnumerable<HciMessage> Split(HciMessage message)
+    {
+        if (
+            message.Type is not HciPacketType.HciAclData
+            || AclToHostLength is not { } length
+            || !HciAclPacket.TryReadLittleEndian(message.PduBytes, out HciAclPacket packet)
+        )
+        {
+            return [message];
+        }
+        return packet
+            .DataBytes.ToArray()
+            .Chunk(length)
+            .Select(
+                (data, index) =>
+                    HciMessage.AclToHost(
+                        new HciAclPacket(
+                            packet.ConnectionHandle,
+                            index is 0 ? packet.PacketBoundaryFlag : PacketBoundaryFlag.ContinuingFragment,
+                            packet.BroadcastFlag,
+                            (ushort)data.Length,
+                            data
+                        ).ToArrayLittleEndian()
+                    )
+            );
     }
 
     /// <summary> Whether the host closed the transport </summary>

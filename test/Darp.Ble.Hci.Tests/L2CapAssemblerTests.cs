@@ -1,5 +1,7 @@
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Testing;
 using Darp.Utils.Messaging;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Hci.Tests;
@@ -22,6 +24,37 @@ public sealed class L2CapAssemblerTests
         Continue("03");
 
         _received.Pdus.ShouldBe(["0040:010203"]);
+    }
+
+    /// <summary>
+    /// A start fragment begins with the first octet of the header or is empty (Core 6.0, Vol 3, Part A, 1.4); nothing
+    /// says that it holds the whole header
+    /// </summary>
+    [Theory]
+    [InlineData("", "03004000010203")]
+    [InlineData("03", "004000010203")]
+    [InlineData("0300", "4000010203")]
+    [InlineData("030040", "00010203")]
+    [InlineData("03", "0040", "00010203")]
+    [InlineData("", "0300", "", "4000", "010203")]
+    [InlineData("03", "00", "40", "00", "01", "02", "03")]
+    public void AFrameWhoseHeaderIsSpreadOverFragments_IsAssembled(string first, params string[] others)
+    {
+        Start(first);
+        foreach (string other in others)
+            Continue(other);
+        Start("0100400004");
+
+        _received.Pdus.ShouldBe(["0040:010203", "0040:04"]);
+    }
+
+    [Fact]
+    public void AFrameWithoutPayload_IsAssembledFromAHeaderInTwoFragments()
+    {
+        Start("0000");
+        Continue("4000");
+
+        _received.Pdus.ShouldBe(["0040:"]);
     }
 
     /// <summary> Some controllers start frames with the flag that is meant for the host's own packets </summary>
@@ -74,15 +107,69 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:0203"]);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("02")]
+    [InlineData("020040")]
+    public void AStartFragment_ReplacesAFrameWithoutAWholeHeader(string unfinished)
+    {
+        Start(unfinished);
+        Start("0200");
+        Continue("40000203");
+
+        _received.Pdus.ShouldBe(["0040:0203"]);
+    }
+
     [Fact]
-    public void AStartFragmentWithoutAWholeHeader_DropsTheUnfinishedFrameToo()
+    public void AShortStartFragment_ReplacesAFrameThatWasNeverFinished()
     {
         Start("0200400001");
-        Start("0100");
-        Continue("02");
-        Start("0100400003");
+        Start("01");
+        Continue("00400002");
 
-        _received.Pdus.ShouldBe(["0040:03"]);
+        _received.Pdus.ShouldBe(["0040:02"]);
+    }
+
+    [Fact]
+    public void AContinuationWithoutAStart_IsDropped()
+    {
+        Continue("0100400001");
+        Start("0100400002");
+        Continue("0100400003");
+
+        _received.Pdus.ShouldBe(["0040:02"]);
+    }
+
+    [Fact]
+    public void AContinuationThatCompletesTheHeaderButIsTooLong_DropsTheFrame_WithWhatContinuesIt()
+    {
+        Start("0100");
+        Continue("40000102");
+        Continue("03");
+        Start("0100400004");
+
+        _received.Pdus.ShouldBe(["0040:04"]);
+    }
+
+    [Theory]
+    // Replaced before anything of it arrived, replaced with a part of its header, and longer than announced
+    [InlineData("", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 0 bytes")]
+    [InlineData("0100", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 2 bytes")]
+    [InlineData("0100", PacketBoundaryFlag.ContinuingFragment, "40000102", "longer than its header announces: 2 bytes")]
+    public void ADroppedFrame_IsLoggedWithWhatHadArrivedOfIt(
+        string first,
+        PacketBoundaryFlag nextFlag,
+        string next,
+        string expectedReason
+    )
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        var assembler = new L2CapAssembler(Handle, loggerFactory.CreateLogger<L2CapAssembler>());
+
+        assembler.OnAclPacket(Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(first)));
+        assembler.OnAclPacket(Packet(nextFlag, Convert.FromHexString(next)));
+
+        loggerFactory.Entries.ShouldHaveSingleItem().Message.ShouldContain(expectedReason);
     }
 
     [Fact]

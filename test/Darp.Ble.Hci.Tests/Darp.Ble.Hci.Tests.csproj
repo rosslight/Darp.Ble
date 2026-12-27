@@ -16,6 +16,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Darp.Ble.Hci\Darp.Ble.Hci.csproj" />
   </ItemGroup>
 </Project>
