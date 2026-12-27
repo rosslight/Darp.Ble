@@ -122,6 +122,10 @@ public sealed class BleCentral
         }
         finally
         {
+            // Closing cancels the attempts one after another, and the caller's code goes on wherever this method ends. It
+            // must not go on inside the cancellation: a caller that blocks there would keep the other attempts from ending
+            if (_closing.IsCancellationRequested)
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             _attempts.Exit();
         }
     }
