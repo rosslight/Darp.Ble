@@ -20,7 +20,14 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
 
     public BleAddress RandomAddress { get; private set; } = new(BleAddressType.Random, (UInt48)0xC0FFEE);
 
-    public Task StartAsync(CancellationToken cancellationToken) => Record("start");
+    /// <summary> Runs while the set starts, also when that fails </summary>
+    public Action? OnStarting { get; set; }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        OnStarting?.Invoke();
+        return Record("start");
+    }
 
     public Task StopAsync(CancellationToken cancellationToken) => Record("stop");
 

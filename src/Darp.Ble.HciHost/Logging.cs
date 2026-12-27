@@ -58,9 +58,14 @@ internal static partial class Logging
 
     [LoggerMessage(
         EventId = 2135,
-        EventName = "AdvertisingDataLost",
+        EventName = "AdvertisingSettingNotPutBack",
         Level = LogLevel.Warning,
-        Message = "Advertising set {AdvertisingHandle} did not take new data, and its earlier data could not be put back; it may advertise without data"
+        Message = "Advertising set {AdvertisingHandle} did not take a new {Setting}, and the earlier one could not be put back; what it advertises with is unknown"
     )]
-    public static partial void LogAdvertisingDataLost(this ILogger logger, byte advertisingHandle, Exception exception);
+    public static partial void LogAdvertisingSettingNotPutBack(
+        this ILogger logger,
+        byte advertisingHandle,
+        string setting,
+        Exception exception
+    );
 }

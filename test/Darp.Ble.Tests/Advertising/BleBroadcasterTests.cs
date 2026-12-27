@@ -139,6 +139,55 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsBeforeTheStartFails_LeavesTheSetStopped()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        AdvertisingParameters earlier = set.Parameters;
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        _driver.Failing.Add("start");
+        driver.OnStarting = () =>
+        {
+            driver.Sink.OnStoppedByConnection(
+                new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
+            );
+            // Starting it again would work, but the connection stopped the set
+            driver.OnStarting = () => _driver.Failing.Clear();
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        driver.Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters"]);
+        set.Parameters.ShouldBe(earlier);
+    }
+
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _driver.Failing.Add("start");
+        _driver.Sets[0].OnStarting = () => _driver.Failing.Add("parameters");
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        set.Parameters.ShouldBe(Fast);
+        _driver.Failing.Clear();
+    }
+
+    [Fact]
     public async Task SetAdvertisingParametersAsync_AfterAFailedStart_StopsTheSetFirst_ButOnlyOnce()
     {
         await using BleAdapter adapter = await OpenAsync();

@@ -1,4 +1,5 @@
 using Darp.Ble.Connections;
+using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
@@ -54,6 +55,21 @@ public sealed class AutoRestartTests
         await connection.DisposeAsync();
         IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
         advertisement.Address.ShouldBe(set.RandomAddress);
+    }
+
+    [Fact]
+    public async Task ChangingTheAddress_WhileACentralIsConnected_AppliesToTheRestart()
+    {
+        (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: true);
+        await using BleAdapter owned = adapter;
+        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+        BleAddress address = BleAddress.NewRandomStaticAddress();
+
+        await set.SetRandomAddressAsync(address, Token);
+
+        await connection.DisposeAsync();
+        IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
+        advertisement.Address.ShouldBe(address);
     }
 
     [Fact]

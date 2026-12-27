@@ -37,6 +37,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // that depends on it stops the set first
     private bool _isUncertain;
 
+    // Whether the backend ended the last run on its own, by a connection or an error, instead of a stop
+    private bool _endedByBackend;
+
     // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
 
@@ -148,7 +151,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new parameters </remarks>
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels the change </param>
-    /// <returns> A task that completes once the parameters apply. When it fails, the set advertises again as before; only when that fails too, which is logged, it stays stopped </returns>
+    /// <returns> A task that completes once the parameters apply. When it fails, a set that advertised goes on as before; only when that fails too, which is logged, it may stay stopped </returns>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -160,15 +163,18 @@ public sealed class AdvertisingSet : IAsyncDisposable
             async () =>
             {
                 AdvertisingParameters previous = Parameters;
-                bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                bool wasAdvertising;
+                lock (_lock)
+                    wasAdvertising = _isAdvertising;
                 try
                 {
+                    bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                     await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
                     Parameters = parameters;
                     if (stopped)
                         await StartCoreAsync(cancellationToken).ConfigureAwait(false);
                 }
-                catch when (stopped)
+                catch when (wasAdvertising)
                 {
                     await TryAdvertiseAgainAsync(previous).ConfigureAwait(false);
                     throw;
@@ -293,6 +299,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
             if (!_isAdvertising)
                 return;
             _isAdvertising = false;
+            _endedByBackend = true;
             // A closing adapter wins over the restart
             if (_autoRestart && _restarts.TryEnter())
             {
@@ -321,6 +328,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
             if (!_isAdvertising)
                 return;
             _isAdvertising = false;
+            _endedByBackend = true;
         }
         _logger.LogAdvertisingFailed(RandomAddress, error);
     }
@@ -403,7 +411,10 @@ public sealed class AdvertisingSet : IAsyncDisposable
         await StopCoreAsync(cancellationToken).ConfigureAwait(false);
         // Before the driver call: a central may connect as soon as the set advertises
         lock (_lock)
+        {
             _isAdvertising = true;
+            _endedByBackend = false;
+        }
         try
         {
             await _driver.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -420,15 +431,24 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _logger.LogAdvertisingStarted(RandomAddress);
     }
 
-    /// <summary> Starts a set again that was stopped for a change of its parameters which failed. A failure is only logged, as the caller throws the one of the change </summary>
+    /// <summary> Undoes a failed change of the parameters of a set that advertised. A failure is only logged, as the caller throws the one of the change </summary>
     private async Task TryAdvertiseAgainAsync(AdvertisingParameters previous)
     {
         try
         {
-            // The change may have failed as late as the start, or without an answer
+            // The change may have failed at the stop or at the start, so the set may be on air
             await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
-            Parameters = previous;
-            await _driver.SetParametersAsync(previous, CancellationToken.None).ConfigureAwait(false);
+            if (Parameters != previous)
+            {
+                await _driver.SetParametersAsync(previous, CancellationToken.None).ConfigureAwait(false);
+                Parameters = previous;
+            }
+            lock (_lock)
+            {
+                // A central connected meanwhile, or the backend failed: the set stays stopped, as without the change
+                if (_endedByBackend)
+                    return;
+            }
             await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception e)

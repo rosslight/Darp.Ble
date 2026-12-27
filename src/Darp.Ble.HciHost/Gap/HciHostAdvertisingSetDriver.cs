@@ -39,7 +39,8 @@ internal sealed class HciHostAdvertisingSetDriver(
     private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
     private readonly ILogger _logger = logger;
 
-    // What the controller took last
+    // What the controller took last; the address is below
+    private AdvertisingParameters? _parameters;
     private AdvertisingData _data = AdvertisingData.Empty;
     private AdvertisingData _scanResponseData = AdvertisingData.Empty;
 
@@ -118,7 +119,14 @@ internal sealed class HciHostAdvertisingSetDriver(
         }
     }
 
-    public Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
+    public async Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
+    {
+        await ChangeAsync(SendParametersAsync, parameters, _parameters, "parameters", cancellationToken)
+            .ConfigureAwait(false);
+        _parameters = parameters;
+    }
+
+    private Task SendParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
     {
         return _device.RunAsync<
             HciLeSetExtendedAdvertisingParametersV1Command,
@@ -156,44 +164,56 @@ internal sealed class HciHostAdvertisingSetDriver(
     public async Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         CheckLength(data, _maxDataLength, nameof(data));
-        await ReplaceDataAsync(SendDataAsync, data, _data, cancellationToken).ConfigureAwait(false);
+        await ChangeAsync(SendDataAsync, data, _data, "data", cancellationToken, discardsWhenRefused: _data.Count > 0)
+            .ConfigureAwait(false);
         _data = data;
     }
 
     public async Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         CheckLength(data, _maxDataLength, nameof(data));
-        await ReplaceDataAsync(SendScanResponseDataAsync, data, _scanResponseData, cancellationToken)
+        await ChangeAsync(
+                SendScanResponseDataAsync,
+                data,
+                _scanResponseData,
+                "scan response",
+                cancellationToken,
+                discardsWhenRefused: _scanResponseData.Count > 0
+            )
             .ConfigureAwait(false);
         _scanResponseData = data;
     }
 
-    /// <summary> Sends new data; when that fails, puts the earlier data back </summary>
+    /// <summary> Sends a new setting. When that fails and the controller may not hold the earlier one any more, puts that back </summary>
     /// <remarks>
-    /// A controller that refuses data for their length discards the earlier ones too (Core Vol 4 Part E 7.8.54 and 7.8.55),
-    /// and one that does not answer may have taken the new ones
+    /// A controller that does not answer may have taken the new one. One that refuses keeps the earlier one, except for
+    /// data: when they are too long, it discards the earlier ones too (Core Vol 4 Part E 7.8.54 and 7.8.55)
     /// </remarks>
-    private async Task ReplaceDataAsync(
-        Func<AdvertisingData, CancellationToken, Task> send,
-        AdvertisingData data,
-        AdvertisingData previous,
-        CancellationToken cancellationToken
+    private async Task ChangeAsync<T>(
+        Func<T, CancellationToken, Task> send,
+        T value,
+        T? previous,
+        string setting,
+        CancellationToken cancellationToken,
+        bool discardsWhenRefused = false
     )
+        where T : class
     {
         try
         {
-            await send(data, cancellationToken).ConfigureAwait(false);
+            await send(value, cancellationToken).ConfigureAwait(false);
         }
-        catch (BleException) when (!_transportFailed && previous.Count > 0)
+        catch (BleException e)
+            when (!_transportFailed && previous is not null && (e.NativeCode is null || discardsWhenRefused))
         {
             try
             {
                 await send(previous, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (BleException e)
+            catch (BleException putBackFailure)
             {
                 // The caller needs to know why the change failed
-                _logger.LogAdvertisingDataLost(_handle, e);
+                _logger.LogAdvertisingSettingNotPutBack(_handle, setting, putBackFailure);
             }
             throw;
         }
@@ -235,19 +255,23 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public async Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken)
     {
-        await _device
-            .RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciLeSetAdvertisingSetRandomAddressResult>(
-                new HciLeSetAdvertisingSetRandomAddressCommand
-                {
-                    AdvertisingHandle = _handle,
-                    RandomAddress = address.Value.ToUInt64(),
-                },
-                "set the advertising address",
-                cancellationToken
-            )
+        // Right after its creation, the set has no address to put back
+        BleAddress? previous = RandomAddress == BleAddress.NotAvailable ? null : RandomAddress;
+        await ChangeAsync(SendRandomAddressAsync, address, previous, "address", cancellationToken)
             .ConfigureAwait(false);
         RandomAddress = address;
     }
+
+    private Task SendRandomAddressAsync(BleAddress address, CancellationToken cancellationToken) =>
+        _device.RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciLeSetAdvertisingSetRandomAddressResult>(
+            new HciLeSetAdvertisingSetRandomAddressCommand
+            {
+                AdvertisingHandle = _handle,
+                RandomAddress = address.Value.ToUInt64(),
+            },
+            "set the advertising address",
+            cancellationToken
+        );
 
     /// <summary> Removes the set from the controller; the core stopped it before </summary>
     public ValueTask DisposeAsync() => new(_remove(this, CancellationToken.None));

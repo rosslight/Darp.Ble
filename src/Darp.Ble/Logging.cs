@@ -99,7 +99,7 @@ internal static partial class Logging
         EventId = 1106,
         EventName = "ScanSettingsRefused",
         Level = LogLevel.Warning,
-        Message = "The radio could not scan with {Refused}; the scans go on with {Current}"
+        Message = "The scan settings could not change to {Refused}; the scans go on with {Current}"
     )]
     public static partial void LogScanSettingsRefused(
         this ILogger logger,
@@ -160,7 +160,7 @@ internal static partial class Logging
         EventId = 1205,
         EventName = "AdvertisingNotResumed",
         Level = LogLevel.Warning,
-        Message = "The parameters of advertising set {Address} could not change, and it could not start again with the earlier ones"
+        Message = "The parameters of advertising set {Address} could not change, and the set could not go on with the earlier ones"
     )]
     public static partial void LogAdvertisingNotResumed(this ILogger logger, BleAddress address, Exception exception);
 

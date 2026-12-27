@@ -4,6 +4,7 @@ using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -11,7 +12,7 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> A change of settings that is refused leaves what ran before as it was, and the app sees what the controller does </summary>
 public sealed class RefusedSettingsTests
 {
-    private const int DataLostWarning = 2135;
+    private const int NotPutBackWarning = 2135;
 
     private static readonly AdvertisingData Earlier = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x06 });
     private static readonly AdvertisingData Later = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x04 });
@@ -20,9 +21,9 @@ public sealed class RefusedSettingsTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(10)] // Below the 20 ms of the specification: refused before the controller learns of it
-    [InlineData(50)] // Refused by the controller
-    public async Task ParametersTheControllerDoesNotTake_LeaveTheSetAdvertisingAsBefore(int intervalMs)
+    [InlineData(10, typeof(ArgumentOutOfRangeException))] // Below the 20 ms of the specification: never sent
+    [InlineData(50, typeof(BleException))] // Refused by the controller
+    public async Task ParametersTheControllerDoesNotTake_LeaveTheSetAdvertisingAsBefore(int intervalMs, Type exception)
     {
         await using var controller = new FakeController();
         // 100 ms
@@ -33,7 +34,7 @@ public sealed class RefusedSettingsTests
         FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
         TimeSpan interval = TimeSpan.FromMilliseconds(intervalMs);
 
-        await Should.ThrowAsync<Exception>(() =>
+        Exception thrown = await Should.ThrowAsync<Exception>(() =>
             set.SetAdvertisingParametersAndRestartAsync(
                 parameters with
                 {
@@ -44,6 +45,7 @@ public sealed class RefusedSettingsTests
             )
         );
 
+        thrown.ShouldBeOfType(exception);
         set.Parameters.ShouldBe(parameters);
         sets.Sent(0).ShouldBe(sent);
     }
@@ -89,6 +91,67 @@ public sealed class RefusedSettingsTests
         sets.Sent(0).ShouldBe(sent);
     }
 
+    /// <summary> The controller ran the command, but the app has to take the change as failed </summary>
+    [Theory]
+    [InlineData(FakeAdvertisingSets.SetParameters)]
+    [InlineData(FakeAdvertisingSets.SetAddress)]
+    [InlineData(FakeAdvertisingSets.SetData)]
+    [InlineData(FakeAdvertisingSets.SetScanResponse)]
+    public async Task AChangeWithoutAnAnswer_IsUndone(HciOpCode opCode)
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        // Without data, which the change would add
+        await using AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            BleEventType.AdvScanInd,
+            cancellationToken: Token
+        );
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        await set.StopAsync(Token);
+        sets.LoseNextAnswer(opCode);
+
+        Task changing = opCode switch
+        {
+            FakeAdvertisingSets.SetParameters => set.SetAdvertisingParametersAsync(
+                set.Parameters with
+                {
+                    MaxPrimaryAdvertisingInterval = TimeSpan.FromSeconds(3),
+                    MinPrimaryAdvertisingInterval = TimeSpan.FromSeconds(2),
+                },
+                Token
+            ),
+            FakeAdvertisingSets.SetAddress => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token),
+            _ => ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later),
+        };
+        await HciAdapter.TimeOutAsync(changing, time);
+        await Should.ThrowAsync<BleException>(changing);
+        await set.StartAsync(Token).WithWatchdog();
+
+        sets.Sent(0).ShouldBe(sent);
+    }
+
+    [Fact]
+    public async Task AStopWithoutAnAnswer_StillLeavesTheSetAdvertisingAsBefore()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        sets.LoseNextAnswer(FakeAdvertisingSets.Enable);
+
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(new AdvertisingParameters(), Token);
+        await HciAdapter.TimeOutAsync(changing, time);
+
+        await Should.ThrowAsync<BleException>(changing);
+        sets.Sent(0).ShouldBe(sent);
+    }
+
     [Fact]
     public async Task DataThatCannotBePutBack_AreLogged()
     {
@@ -101,7 +164,7 @@ public sealed class RefusedSettingsTests
 
         await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
 
-        loggerFactory.Entries.Count(entry => entry.EventId.Id == DataLostWarning).ShouldBe(1);
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == NotPutBackWarning).ShouldBe(1);
     }
 
     [Theory]
@@ -126,9 +189,9 @@ public sealed class RefusedSettingsTests
     }
 
     [Theory]
-    [InlineData(41)] // Above the 40.96 s of the specification: refused before the controller learns of it
-    [InlineData(20)] // Refused by the controller
-    public async Task ScanSettingsTheControllerDoesNotTake_LeaveTheScansAsTheyWere(int intervalSeconds)
+    [InlineData(41, typeof(ArgumentOutOfRangeException))] // Above the 40.96 s of the specification: never sent
+    [InlineData(20, typeof(BleException))] // Refused by the controller
+    public async Task ScanSettingsTheControllerDoesNotTake_LeaveTheScansAsTheyWere(int intervalSeconds, Type exception)
     {
         await using var controller = new FakeController();
         // The interval follows the opcode, the length, address type, filter policy, PHYs and scan type
@@ -146,13 +209,14 @@ public sealed class RefusedSettingsTests
             .GetAsyncEnumerator(Token);
         await HearAsync(running, controller, 1);
 
-        await Should.ThrowAsync<Exception>(() =>
+        Exception thrown = await Should.ThrowAsync<Exception>(() =>
             adapter.Observer.ConfigureAsync(
                 new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(intervalSeconds) },
                 Token
             )
         );
 
+        thrown.ShouldBeOfType(exception);
         adapter.Observer.Parameters.ShouldBe(parameters);
         await HearAsync(running, controller, 2);
         await running.DisposeAsync();
