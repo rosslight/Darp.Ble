@@ -152,6 +152,39 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:04"]);
     }
 
+    /// <summary>
+    /// The buffer grows with the fragments as they arrive. Adding parts of them separately, such as the header, puts it
+    /// on another path of doubling that can end in a much larger buffer
+    /// </summary>
+    [Fact]
+    public void AFrame_GrowsTheBufferByWholeFragments()
+    {
+        const int frameLength = 49_152;
+        var frame = new byte[frameLength];
+        BinaryPrimitives.WriteUInt16LittleEndian(frame, frameLength - 4);
+        // Fragments of 6, 2, 13 and then 21 bytes, without the last one, so that only the buffer allocates
+        List<HciAclPacket> packets =
+        [
+            Packet(PacketBoundaryFlag.FirstAutoFlushable, frame[..6]),
+            Packet(PacketBoundaryFlag.ContinuingFragment, frame[6..8]),
+            Packet(PacketBoundaryFlag.ContinuingFragment, frame[8..21]),
+        ];
+        for (var start = 21; start + 21 < frameLength; start += 21)
+            packets.Add(Packet(PacketBoundaryFlag.ContinuingFragment, frame[start..(start + 21)]));
+        List<byte> wholeFragments = [];
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        foreach (HciAclPacket packet in packets)
+            wholeFragments.AddRange(packet.DataBytes.Span);
+        long expected = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        foreach (HciAclPacket packet in packets)
+            _assembler.OnAclPacket(packet);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        allocated.ShouldBe(expected);
+    }
+
     /// <summary> A fragment that fits no frame is not kept, so a peer cannot grow the buffer beyond what it announces </summary>
     [Theory]
     // 0xC000 bytes of payload announced, 4 bytes of them missing when 5 more arrive

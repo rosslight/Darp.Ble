@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
 using Darp.BinaryObjects;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Att;
@@ -65,25 +64,22 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
                 return;
         }
 
-        int assembledLength = _frame.Count;
-        if (_frame.Count < HeaderLength)
+        int length = _frame.Count + fragment.Length;
+        if (length < HeaderLength)
         {
-            int headerBytes = Math.Min(HeaderLength - _frame.Count, fragment.Length);
-            _frame.AddRange(fragment[..headerBytes]);
-            fragment = fragment[headerBytes..];
-            if (_frame.Count < HeaderLength)
-                return;
+            _frame.AddRange(fragment);
+            return;
         }
-        int frameLength = HeaderLength + BinaryPrimitives.ReadUInt16LittleEndian(CollectionsMarshal.AsSpan(_frame));
-        if (_frame.Count + fragment.Length > frameLength)
+        int frameLength = HeaderLength + (ByteAt(0, fragment) | (ByteAt(1, fragment) << 8));
+        if (length > frameLength)
         {
-            LogDropped("it is longer than its header announces", assembledLength, packet);
+            LogDropped("it is longer than its header announces", _frame.Count, packet);
             _frame.Clear();
             _hasStarted = false;
             return;
         }
         _frame.AddRange(fragment);
-        if (_frame.Count < frameLength)
+        if (length < frameLength)
             return;
         _hasStarted = false;
         ReadOnlySpan<byte> frame = _frame.ToArray();
@@ -92,6 +88,10 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         ushort channelId = BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]);
         PublishL2CapPdu(new L2CapPdu(channelId, frame[HeaderLength..]));
     }
+
+    // A byte of the frame, whether it arrived earlier or comes with the fragment
+    private byte ByteAt(int index, ReadOnlySpan<byte> fragment) =>
+        index < _frame.Count ? _frame[index] : fragment[index - _frame.Count];
 
     private void LogDropped(string reason, int assembledLength, HciAclPacket packet) =>
         _logger?.LogL2CapFrameDropped(_connectionHandle, reason, assembledLength, packet);
