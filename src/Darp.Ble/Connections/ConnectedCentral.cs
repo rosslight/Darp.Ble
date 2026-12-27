@@ -63,6 +63,9 @@ public sealed class ConnectedCentral
 
     // Notifications to this central, sent one after another in call order; the connection's end cancels and awaits them
     private readonly OperationTracker _notifications = new();
+
+    // Not the handlers' lifetime: the app's code that blocks in reaction to that one would hold the notifications back
+    private readonly CancellationTokenSource _notificationLifetime = new();
     private readonly SemaphoreSlim _notifyTurn = new(1, 1);
 
     internal ConnectedCentral(
@@ -114,12 +117,22 @@ public sealed class ConnectedCentral
             throw BleException.TakeDownFailed(failure);
     }
 
-    /// <summary> Ends the connection and waits until its handlers returned and its states were disposed </summary>
-    internal Task ReleaseAsync()
+    /// <summary>
+    /// Ends the connection like <see cref="DisconnectAsync"/> and waits for its notifications too, so the driver can be
+    /// released. Only logs when the backend could not take the link down
+    /// </summary>
+    internal async Task EndAsync()
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
-        return _released.Task;
+        await _disconnected.Task.ConfigureAwait(false);
+        await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
     }
+
+    /// <summary> Whether the link is down and no notification is with the driver any more; handlers may still run </summary>
+    internal bool IsOffDriver => _disconnected.Task.IsCompleted && _notifications.IsDrained;
+
+    /// <summary> Completes after the link is down, once the handlers returned and the states were disposed </summary>
+    internal Task Released => _released.Task;
 
     /// <summary> The address as logs and spans may show it </summary>
     internal object Peer { get; }
@@ -152,7 +165,7 @@ public sealed class ConnectedCentral
         try
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength, nameof(value));
-            CancellationToken lifetime = _lifetime.Token;
+            CancellationToken lifetime = _notificationLifetime.Token;
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)
                 : null;
@@ -179,6 +192,9 @@ public sealed class ConnectedCentral
         }
         finally
         {
+            // The caller must not go on inside the cancellation: one that blocks there would hold the others back
+            if (IsEnding)
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             _notifications.Exit();
         }
     }
@@ -296,8 +312,7 @@ public sealed class ConnectedCentral
             try
             {
                 // Off the driver's thread: a handler may block before its first await
-                T result = await Task.Run(async () => await handler(lifetime).ConfigureAwait(false), lifetime)
-                    .ConfigureAwait(false);
+                T result = await Task.Run(() => InvokeAsync(handler, lifetime), lifetime).ConfigureAwait(false);
                 Telemetry.Finish(activity, Telemetry.Success);
                 return result;
             }
@@ -329,6 +344,12 @@ public sealed class ConnectedCentral
         }
     }
 
+    private async Task<T> InvokeAsync<T>(Func<CancellationToken, ValueTask<T>> handler, CancellationToken lifetime)
+    {
+        using HandlerScope scope = HandlerScope.Enter(_peripheral);
+        return await handler(lifetime).ConfigureAwait(false);
+    }
+
     /// <summary> Ends the connection exactly once; the first reason wins </summary>
     /// <param name="info"> Why it ended </param>
     /// <param name="takeLinkDown"> Whether the driver still has to take the link down; not when it reported the end </param>
@@ -341,9 +362,12 @@ public sealed class ConnectedCentral
             _ending = info;
             _subscriptions.Clear();
         }
-        // No handler or notification starts from now on
-        Task handlersReturned = _handlers.CloseAndWaitAsync();
+        // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
+        // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification
+        // before that, when it notices the lost link first. Only the callbacks run later, on another thread
+        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         _notifications.Close();
+        _ = CancelAsync(_notificationLifetime);
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
@@ -359,7 +383,8 @@ public sealed class ConnectedCentral
     {
         // Every step runs, also when the app's logger throws: disposal and the app wait for the end of this connection
         var steps = new DisposalSteps();
-        await steps.RunAsync(CancelHandlersAsync).ConfigureAwait(false);
+        // The app's code never delays the end of the link: a handler that ignores its cancellation or blocks in reaction to
+        // it delays only the release of this connection's state
         if (takeLinkDown)
             await steps.RunAsync(TakeLinkDownAsync).ConfigureAwait(false);
         bool counted;
@@ -371,12 +396,12 @@ public sealed class ConnectedCentral
         // Before the handlers returned: a handler that awaits the end of its own central must not wait for itself
         _disconnected.TrySetResult(info);
 
-        // A handler that ignores its token delays only the release of this connection's state
         await steps.RunAsync(() => handlersReturned).ConfigureAwait(false);
         await steps.RunAsync(() => slowHandlers.DisposeAsync().AsTask()).ConfigureAwait(false);
         await steps.RunAsync(_notifications.CloseAndWaitAsync).ConfigureAwait(false);
         await steps.RunAsync(DisposeStatesAsync).ConfigureAwait(false);
         _lifetime.Dispose();
+        _notificationLifetime.Dispose();
         _handlerTurn.Dispose();
         _notifyTurn.Dispose();
         _peripheral.Remove(_connection);
@@ -384,16 +409,16 @@ public sealed class ConnectedCentral
         steps.ThrowIfAnyFailed();
     }
 
-    private async Task CancelHandlersAsync()
+    private async Task CancelAsync(CancellationTokenSource lifetime)
     {
         try
         {
-            // Here, not in End: cancellation callbacks of the app must not run on the driver's thread
-            await _lifetime.CancelAsync().ConfigureAwait(false);
+            // Runs the cancellation callbacks, also those of the app, on another thread; End may run on the driver's
+            await lifetime.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            // A failing callback of the app must not keep the link up
+            // A failing callback must not keep the state from being released
             _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
         }
     }
@@ -446,6 +471,9 @@ public sealed class ConnectedCentral
         {
             try
             {
+                // A state may close the adapter too, e.g. a session that shuts the app down. One scope each: what a state
+                // leaves behind waits for the next ones
+                using HandlerScope scope = HandlerScope.Enter(_peripheral);
                 if (state is IAsyncDisposable asyncDisposable)
                     await asyncDisposable.DisposeAsync().ConfigureAwait(false);
                 else

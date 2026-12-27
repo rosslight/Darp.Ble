@@ -69,6 +69,7 @@ With WinRT it is `builder.AddWinRT()` (namespace `Darp.Ble.WinRT`), and the app 
 
 A `BleManager` lists the adapters of the backends you register. Opening one returns a ready `BleAdapter`, or throws a `BleOpenException` whose `Kind` says why (`NotAvailable`, `Disabled`, `MissingPermission`).
 You own the adapter: disposing it closes it. That never throws for a failure of the backend, e.g. a controller that does not answer; what could not be ended or released is logged as a warning.
+Disposing it also waits until the read and write handlers of your hosted services returned. A handler may dispose the adapter itself, e.g. for a "shut down" command: that call waits for everything but the handlers and the states of the connected centrals.
 
 ```csharp
 var bleManager = new BleManager(builder => builder.AddMock());

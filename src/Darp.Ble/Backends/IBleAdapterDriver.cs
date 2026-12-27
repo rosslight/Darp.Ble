@@ -4,7 +4,10 @@ using Darp.Ble.Data;
 namespace Darp.Ble.Backends;
 
 /// <summary> The driver of an opened adapter. The core wraps it in a <see cref="BleAdapter"/> and disposes it once </summary>
-/// <remarks> Disposing it releases everything it can, also when a part of it fails. The core only logs the failure, as the adapter is closed for the app either way </remarks>
+/// <remarks>
+/// Disposing it releases everything it can, also when a part of it fails. The core only logs the failure, as the adapter is closed for the app either way.
+/// The core ended every connection before, but handlers of the app may still run: a request of a central may be answered after the disposal. The answer reaches nobody then, and failing to send it is not an error of the driver: it may log it
+/// </remarks>
 [Experimental(Experiments.Backends)]
 public interface IBleAdapterDriver : IAsyncDisposable
 {

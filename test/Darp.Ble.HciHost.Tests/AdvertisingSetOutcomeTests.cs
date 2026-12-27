@@ -96,6 +96,28 @@ public sealed class AdvertisingSetOutcomeTests
     }
 
     [Fact]
+    public async Task ClosingTheAdapter_RemovesASetWhoseRemovalWasNotAnswered_OnceTheControllerAnswersAgain()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        AdvertisingSet unanswered = await StartAsync(adapter);
+        // The controller does nothing with the commands whose answers are lost
+        sets.Refuse(FakeAdvertisingSets.Enable, HciCommandStatus.UnspecifiedError);
+        sets.LoseNextAnswer(FakeAdvertisingSets.Enable);
+        sets.LoseNextAnswer(FakeAdvertisingSets.Remove);
+        await TimeOutAsync(unanswered.DisposeAsync().AsTask(), time);
+        sets.Accept();
+        sets.OnAir.ShouldBe([0]);
+        await adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+
+        await TimeOutAsync(adapter.DisposeAsync().AsTask(), time);
+
+        sets.OnAir.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task ClosingTheAdapter_ClosesTheTransport_WhenTheControllerStillDoesNotRemoveASet()
     {
         var loggerFactory = new RecordingLoggerFactory();

@@ -134,16 +134,22 @@ public sealed class BleBroadcaster
             set.CloseAdmission();
     }
 
-    /// <summary> Closes admission, waits for creations in flight, then disposes every set </summary>
+    /// <summary> Closes admission and disposes every set, then waits until the creations in flight returned </summary>
     internal async Task DisposeAsync()
     {
-        await _creations.CloseAndWaitAsync().ConfigureAwait(false);
+        _creations.Close();
+        // All there are: a creation in flight adds no set any more, but disposes its own
         AdvertisingSet[] sets;
         lock (_lock)
             sets = [.. _sets];
         var steps = new DisposalSteps();
-        foreach (AdvertisingSet set in sets)
-            await steps.RunAsync(() => set.DisposeAsync().AsTask()).ConfigureAwait(false);
+        // At once: each set and each creation would wait its own timeout for a controller that does not answer
+        await steps
+            .RunAllAsync(
+                sets.Select<AdvertisingSet, Func<Task>>(set => () => set.DisposeAsync().AsTask())
+                    .Append(_creations.CloseAndWaitAsync)
+            )
+            .ConfigureAwait(false);
         steps.ThrowIfAnyFailed();
     }
 }
