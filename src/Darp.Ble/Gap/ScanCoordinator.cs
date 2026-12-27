@@ -319,6 +319,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
         }
         catch (Exception e)
         {
+            // The scans end with the second failure, so the log says why they had to restart
+            _logger.LogScanFailed(refusal);
             lock (_lock)
                 _run = null;
             FailListeners(e);
