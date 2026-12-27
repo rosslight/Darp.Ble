@@ -175,7 +175,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 _data,
                 Setting.Data,
                 cancellationToken,
-                discardsWhenRefused: _data.Count > 0
+                discardsWhenRefused: !_data.AsReadOnlyMemory().IsEmpty
             )
             .ConfigureAwait(false);
         _data = data;
@@ -190,7 +190,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 _scanResponseData,
                 Setting.ScanResponse,
                 cancellationToken,
-                discardsWhenRefused: _scanResponseData.Count > 0
+                discardsWhenRefused: !_scanResponseData.AsReadOnlyMemory().IsEmpty
             )
             .ConfigureAwait(false);
         _scanResponseData = data;

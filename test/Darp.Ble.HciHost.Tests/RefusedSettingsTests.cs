@@ -78,6 +78,8 @@ public sealed class RefusedSettingsTests
     [Theory]
     [InlineData(false, new byte[] { 0x02, 0x01, 0x04 })]
     [InlineData(true, new byte[] { 0x02, 0x01, 0x04 })]
+    [InlineData(false, new byte[] { 0x00, 0x00, 0x00 })] // Bytes, but no section
+    [InlineData(true, new byte[] { 0x00, 0x00, 0x00 })]
     public async Task DataTheControllerDoesNotTake_LeaveTheEarlierOnAir(bool isScanResponse, byte[] bytes)
     {
         await using var controller = new FakeController();
