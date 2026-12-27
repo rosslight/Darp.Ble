@@ -362,10 +362,11 @@ public sealed class ConnectedCentral
             _ending = info;
             _subscriptions.Clear();
         }
-        // No handler or notification starts from now on
+        // No handler or notification starts from now on. The handlers' token is cancelled before anything makes a notification
+        // fail, so a handler that waits for one sees its own cancellation. Only the callbacks run later, on another thread
+        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         _notifications.Close();
         _ = CancelAsync(_notificationLifetime);
-        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
