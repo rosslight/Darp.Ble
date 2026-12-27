@@ -500,13 +500,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Stops the set if it advertises, or may do so after a failure; a restart that waits for a central stays pending </summary>
-    /// <returns> Whether this stopped the set; not when it was stopped already, or a connection or an error was faster </returns>
-    private async Task<bool> StopCoreAsync(CancellationToken cancellationToken)
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             if (!_isAdvertising && !_isUncertain)
-                return false;
+                return;
         }
         try
         {
@@ -521,12 +520,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         lock (_lock)
         {
             _isUncertain = false;
+            // A connection or an error was faster, and logged it
             if (!_isAdvertising)
-                return false;
+                return;
             _isAdvertising = false;
         }
         _logger.LogAdvertisingStopped(RandomAddress);
-        return true;
     }
 
     private async Task RunAsync(Func<Task> operation, CancellationToken cancellationToken)
