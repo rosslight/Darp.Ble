@@ -156,6 +156,49 @@ public sealed class AdvertisingSetEndTests
         enables.Sent.ShouldBe([true]);
     }
 
+    /// <summary> No end is repeated, but the first one comes so late that it counts for the run a change started since. The end of that run follows </summary>
+    [Fact]
+    public async Task AnEndOfARunThatEndedAlready_DoesNotHideTheEndOfTheNextCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        for (var central = 0; central < 2; central++)
+        {
+            await PushAsync(controller, [EndOf(1), LinkOf(1)]);
+            await DisconnectAsync(controller);
+        }
+        await set.StartAsync(Token);
+
+        await PushAsync(controller, [EndOf(1), LinkOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([false, true, true, true]);
+    }
+
+    /// <summary> The next central gets the handle of the repeated end, and its own end is reported last </summary>
+    [Fact]
+    public async Task AnEndAfterTheDisconnection_StillCountsWhenAnEarlierOneWasRepeated()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [LinkOf(1), EndOf(1)]);
+        await DisconnectAsync(controller);
+        await controller.PushAsync(EndOf(1));
+        await set.StartAsync(Token);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await controller.PushAsync(LinkOf(1));
+        await DisconnectAsync(controller);
+        await controller.PushAsync(EndOf(1));
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
     [Fact]
     public async Task TheEndOfARemovedSet_DoesNotEndTheNextSetOnItsHandle()
     {
@@ -262,6 +305,32 @@ public sealed class AdvertisingSetEndTests
         enables.Sent.ShouldBe(whileConnected);
         await DisconnectAsync(controller);
         await enables.ShouldEndWithAsync(set, autoRestart ? [.. whileConnected, true] : whileConnected);
+    }
+
+    /// <summary> The central of the replaced run is gone, so only the one of the new run keeps the set from starting again </summary>
+    [Fact]
+    public async Task ACentralThatEndsTheNewRunOfAChange_ReplacesTheRestartOfTheEarlierRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: true);
+        HciMessage gone = HciMessages.HciDisconnectionCompleteEvent(1, HciCommandStatus.RemoteUserTerminatedConnection);
+        var enables = new RecordedEnables(controller, number =>
+            number switch
+            {
+                1 => [LinkOf(1), gone, RecordedEnables.Accepted],
+                2 => [EndOf(1), RecordedEnables.Accepted, LinkOf(2), EndOf(2)],
+                _ => [RecordedEnables.Accepted],
+            }
+        );
+
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        // An operation that runs after a restart would have
+        await set.SetAdvertisingDataAsync(Data, Token);
+
+        enables.Sent.Count(isStart => isStart).ShouldBe(1);
+        await DisconnectAsync(controller, connectionHandle: 2);
+        await Watchdog.UntilAsync(() => enables.Sent.Count(isStart => isStart) is 2);
     }
 
     /// <summary> The central of the new run is as fast as the answer to its start </summary>

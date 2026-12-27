@@ -175,18 +175,16 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         HciHostAdvertisingSetDriver.Run? ended;
         lock (_lock)
         {
-            bool mayBeRepeated = _linksWithSet.ContainsKey(connectionHandle);
-            // An end whose run ended with another link was a repeated one
-            bool hasEnd = _endsWithoutLink.Remove(connectionHandle, out ended) && ended is not { HasEnded: true };
-            // The end that waited may be a repeated one of the last link, or this link was reported late. Only when the
-            // set started again since, that matters: the end of this link may still come
-            bool isUnsure = hasEnd && mayBeRepeated && ended is not { IsLatest: true };
+            bool mayBeRepeated = _linksWithSet.Remove(connectionHandle);
+            bool hasEnd = _endsWithoutLink.Remove(connectionHandle, out ended);
+            // The end that waited may be a repeated one of the last link, or this link was reported late. When its run
+            // ended already or the set started again since, that matters: the end of this link may still come
+            bool isUnsure =
+                hasEnd && (ended is { HasEnded: true } || (mayBeRepeated && ended is not { IsLatest: true }));
             if (hasEnd)
                 _linksWithSet[connectionHandle] = !isUnsure;
-            else
-                _linksWithSet.Remove(connectionHandle);
             if (!hasEnd || isUnsure)
-                _linksWithoutSet[connectionHandle] = new WaitingLink(link, _lastRun, IsUp: true, isUnsure);
+                _linksWithoutSet[connectionHandle] = new WaitingLink(link, _lastRun, IsUp: true, MayHaveSet: isUnsure);
         }
         ended?.OnStoppedByConnection(link);
     }
@@ -202,11 +200,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         {
             if (_linksWithSet.ContainsKey(handle))
                 _linksWithSet[handle] = false;
-            if (!_linksWithoutSet.TryGetValue(handle, out WaitingLink? waiting))
-                return;
-            if (waiting.MayHaveSet)
-                _linksWithoutSet.Remove(handle);
-            else
+            if (_linksWithoutSet.TryGetValue(handle, out WaitingLink? waiting))
                 _linksWithoutSet[handle] = waiting with { IsUp = false };
         }
     }
@@ -231,12 +225,23 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
             connected = _linksWithoutSet.GetValueOrDefault(hciEvent.ConnectionHandle);
             run = set?.FindEndedRun(connected?.LastRun);
-            // A repeated end too: the link that waits came through another set
-            if (run is { HasEnded: true })
-                return;
+            // The link has its end already, unless its run still goes on. This one belongs to the next link with the handle
+            if (connected is { IsUp: false, MayHaveSet: true } && run is not { HasEnded: false, IsLatest: true })
+            {
+                _linksWithoutSet.Remove(hciEvent.ConnectionHandle);
+                connected = null;
+                run = set?.FindEndedRun(lastRun: null);
+            }
             if (connected is null)
             {
                 _endsWithoutLink[hciEvent.ConnectionHandle] = run;
+                return;
+            }
+            // Either a repeated end, and the link came through another set, or the end of this link, and an earlier one
+            // was counted for its run
+            if (run is { HasEnded: true } && connected.IsUp)
+            {
+                _linksWithoutSet[hciEvent.ConnectionHandle] = connected with { MayHaveSet = true };
                 return;
             }
             _linksWithoutSet.Remove(hciEvent.ConnectionHandle);

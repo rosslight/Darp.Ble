@@ -464,7 +464,14 @@ internal sealed class HciHostAdvertisingSetDriver(
         public bool HasEnded { get; set; }
 
         /// <summary> Whether the set did not start again since </summary>
-        public bool IsLatest => ReferenceEquals(this, _set._run);
+        public bool IsLatest
+        {
+            get
+            {
+                lock (_set._lock)
+                    return ReferenceEquals(this, _set._run);
+            }
+        }
 
         /// <summary> The link of the central that ended this run was reported </summary>
         public void OnStoppedByConnection(ICentralConnectionDriver link) => _set.End(this)?.OnStoppedByConnection(link);
