@@ -221,6 +221,61 @@ public sealed class BleBroadcasterTests
         set.Parameters.ShouldBe(Fast);
     }
 
+    /// <summary> A set does not start again after an error, whatever ended the run before </summary>
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheNewRunFailsAfterTheEarlierOneEnded_LeavesTheSetStopped()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        IAdvertisingSetSink earlierRun = driver.Sink;
+        driver.OnStarting = () =>
+        {
+            // Its central is gone already, so only the change keeps the set from starting again
+            End(earlierRun, isError: false);
+            End(driver.Sink, isError: true);
+        };
+
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+        // Runs after a restart would have
+        await set.SetAdvertisingDataAsync(AdvertisingData.Empty, Token);
+
+        driver.Calls.ShouldBe(["start", "stop", "parameters", "start", "data"]);
+    }
+
+    /// <summary> The end of the earlier run was reported during the start, so the change stops the set again and is cancelled there </summary>
+    [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenCancelledWhileItStopsTheSetAgain_IsUndone()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        AdvertisingParameters before = set.Parameters;
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        IAdvertisingSetSink earlierRun = driver.Sink;
+        using var cancellation = new CancellationTokenSource();
+        driver.OnStarting = () =>
+        {
+            End(earlierRun, isError: false);
+            driver.OnStopping = cancellation.Cancel;
+        };
+
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token)
+        );
+
+        set.Parameters.ShouldBe(before);
+        driver.Calls.ShouldBe(["start", "stop", "parameters", "start", "stop", "parameters"]);
+    }
+
     [Fact]
     public async Task SetAdvertisingParametersAndRestartAsync_WhenTheNewRunEndsDuringTheStartToo_DoesNotLogItAsStarted()
     {

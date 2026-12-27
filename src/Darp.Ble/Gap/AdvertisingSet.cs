@@ -369,7 +369,13 @@ public sealed class AdvertisingSet : IAsyncDisposable
         bool isLatest = ReferenceEquals(run, _run);
         if (!isLatest && (_replacedRun is null || run.Number < _replacedRun.Number))
             return false;
-        bool ended = _isAdvertising || _replacedRun is not null;
+        // A restart that is pending while this run has not ended waits for the central of an earlier run. The end of this
+        // run decides instead
+        bool ended =
+            _isAdvertising || _replacedRun is not null || (isLatest && !run.HasEnded && _pendingRestart is not null);
+        if (ended)
+            CancelPendingRestart();
+        run.HasEnded = true;
         // The start of the latest run may be under way, and the end of an earlier one does not take it off air
         _isUncertain = !isLatest && (_isUncertain || _isAdvertising);
         _isAdvertising = false;
@@ -573,6 +579,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
         /// <summary> Counts the runs of the set </summary>
         public int Number { get; } = number;
+
+        /// <summary> Whether its end was reported; only used under the lock of the set </summary>
+        public bool HasEnded { get; set; }
 
         public void OnStoppedByConnection(ICentralConnectionDriver central) =>
             _set.OnStoppedByConnection(this, central);

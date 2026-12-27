@@ -41,6 +41,7 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     public Task StopAsync(CancellationToken cancellationToken)
     {
         OnStopping?.Invoke();
+        cancellationToken.ThrowIfCancellationRequested();
         return Record("stop");
     }
 
