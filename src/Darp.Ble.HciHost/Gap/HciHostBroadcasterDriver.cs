@@ -184,7 +184,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             if (hasEnd)
                 _linksWithSet[connectionHandle] = !isUnsure;
             if (!hasEnd || isUnsure)
-                _linksWithoutSet[connectionHandle] = new WaitingLink(link, _lastRun, IsUp: true, MayHaveSet: isUnsure);
+                _linksWithoutSet[connectionHandle] = new WaitingLink(link, _lastRun, IsUp: true);
         }
         ended?.OnStoppedByConnection(link);
     }
@@ -225,18 +225,18 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
             connected = _linksWithoutSet.GetValueOrDefault(hciEvent.ConnectionHandle);
             run = set?.FindEndedRun(connected?.LastRun);
-            // The run of the link that waits is over, so its end was counted for another link, or may have been. This one
-            // belongs to the next link with the handle
-            bool isForNextLink =
-                set is not null
-                && connected is { IsUp: false }
-                && (run is null or { HasEnded: true } || (connected.MayHaveSet && !run.IsLatest));
-            if (isForNextLink)
+            // A link that is down takes only the end of the run under way. Its own end may have been counted for another link,
+            // so any other end belongs to the next link with the handle; the next link shows when it does not
+            if (
+                connected is { IsUp: false }
+                && set?.FindEndedRun(lastRun: null) is { } current
+                && (run != current || current.HasEnded)
+            )
             {
                 _linksWithoutSet.Remove(hciEvent.ConnectionHandle);
                 _linksWithSet[hciEvent.ConnectionHandle] = false;
                 connected = null;
-                run = set?.FindEndedRun(lastRun: null);
+                run = current;
             }
             if (connected is null)
             {
@@ -244,12 +244,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 return;
             }
             // Either a repeated end, and the link came through another set, or the end of this link, and an earlier one
-            // was counted for its run
-            if (run is { HasEnded: true } && connected.IsUp)
-            {
-                _linksWithoutSet[hciEvent.ConnectionHandle] = connected with { MayHaveSet = true };
+            // was counted for its run. The link waits on, in case its end still comes
+            if (run is { HasEnded: true })
                 return;
-            }
             _linksWithoutSet.Remove(hciEvent.ConnectionHandle);
             _linksWithSet[hciEvent.ConnectionHandle] = connected.IsUp;
         }
@@ -260,8 +257,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     /// <param name="Link"> The link </param>
     /// <param name="LastRun"> The last run it can have come through </param>
     /// <param name="IsUp"> Whether it is still up </param>
-    /// <param name="MayHaveSet"> Whether an end was reported that may be the one of this link </param>
-    private sealed record WaitingLink(ICentralConnectionDriver Link, int LastRun, bool IsUp, bool MayHaveSet);
+    private sealed record WaitingLink(ICentralConnectionDriver Link, int LastRun, bool IsUp);
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
     {

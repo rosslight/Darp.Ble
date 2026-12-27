@@ -203,6 +203,25 @@ public sealed class AdvertisingSetEndTests
         enables.Sent.ShouldBe([true]);
     }
 
+    /// <summary> As before, but the set starts once more before the end of the later central </summary>
+    [Fact]
+    public async Task ALinkThatNeverGetsItsEnd_DoesNotTakeTheEndOfALaterRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        // The end was counted for a link before this one
+        await controller.PushAsync(LinkOf(1));
+        await DisconnectAsync(controller);
+        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        var enables = new RecordedEnables(controller, _ => [RecordedEnables.Accepted]);
+
+        await PushAsync(controller, [EndOf(1), LinkOf(1)]);
+        await set.StartAsync(Token);
+
+        enables.Sent.ShouldBe([true]);
+    }
+
     /// <summary> The app started the set twice between the disconnection and the end, which then waits for a link that is not its own </summary>
     [Fact]
     public async Task AnEndReportedTwoStartsAfterItsCentralLeft_DoesNotHideTheEndOfTheNextCentral()
