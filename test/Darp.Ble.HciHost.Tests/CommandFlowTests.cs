@@ -9,6 +9,7 @@ using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using SetEventMask = Darp.Ble.Hci.Payload.Command.HciSetEventMaskCommand;
+using SetLeEventMask = Darp.Ble.Hci.Payload.Command.HciLeSetEventMaskCommand;
 using SetRandomAddress = Darp.Ble.Hci.Payload.Command.HciLeSetRandomAddressCommand;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -137,6 +138,114 @@ public sealed class CommandFlowTests
 
         (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
         sentBeforeItIsLost.ShouldBe([HciOpCode.HCI_Set_Event_Mask]);
+    }
+
+    /// <summary> Every answer to another command ends the wait for a moment, which must not cost time either </summary>
+    [Fact]
+    public async Task ACommandHeldBackForItsOpCode_HasItsWholeTimeoutForItsAnswer_AlsoWhenOthersGoMeanwhile()
+    {
+        await using var controller = new FakeController();
+        var time = new LockingFakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        controller.StartRecording();
+
+        Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
+        time.Advance(TimeSpan.FromSeconds(2));
+        await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
+        await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
+        Task sent = controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        // In small steps, so little of its timeout is over once it is sent
+        await Testing.Watchdog.UntilAsync(
+            () => sent.IsCompleted,
+            step: () => time.Advance(TimeSpan.FromMilliseconds(10))
+        );
+        time.Advance(TimeSpan.FromSeconds(4.5));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> The missing answer comes, but the command held back for it has to wait on, and others queue behind it </summary>
+    [Theory]
+    [InlineData(false)] // For room
+    [InlineData(true)] // For another command in flight
+    public async Task ACommandBehindOneThatWasHeldBack_IsSent(bool isAnotherInFlight)
+    {
+        await using var controller = new FakeController();
+        var time = new LockingFakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+        // Room for the next command, but no answer
+        controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ => [FakeController.CommandStatus(HciOpCode.None)]);
+        controller.Hold(HciOpCode.HCI_Set_Event_Mask);
+        controller.StartRecording();
+
+        Task heldBack = SetRandomAddressAsync(device, 2);
+        Task inFlight = isAnotherInFlight ? SetEventMaskAsync(device) : Task.CompletedTask;
+        // The missing answer
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost(isAnotherInFlight ? "01052000" : "00052000"));
+        // Long enough for the command to queue again
+        await Task.Delay(50, Token);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Task behind = SetLeEventMaskAsync(device);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost(isAnotherInFlight ? "01010C00" : "010000"));
+        await HciAdapter.TimeOutAsync(Task.WhenAll(heldBack, behind), time);
+
+        await behind.WaitAsync(Watchdog, Token);
+        await inFlight.WaitAsync(Watchdog, Token);
+        await Should.ThrowAsync<TimeoutException>(heldBack.WaitAsync(Watchdog, Token));
+    }
+
+    [Theory]
+    [InlineData(uint.MaxValue - 1)] // The longest a timer takes
+    [InlineData(-1)] // Infinite
+    [InlineData(-1.5)] // Timers drop the fraction
+    public async Task ACommandWithAnExtremeTimeout_CanBeHeldBack(double milliseconds)
+    {
+        await using var controller = new FakeController();
+        var time = new LockingFakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+
+        Task<HciLeSetRandomAddressResult> second = device.Host.QueryCommandCompletionAsync<
+            SetRandomAddress,
+            HciLeSetRandomAddressResult
+        >(new SetRandomAddress(2), TimeSpan.FromMilliseconds(milliseconds), Token);
+        await HciAdapter.TimeOutAsync(second, time);
+
+        (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> A command waits longer for one earlier answer only, or the last one would wait for all before it </summary>
+    [Fact]
+    public async Task CommandsWhoseAnswersAreAllMissing_DoNotAddUpTheirWaits()
+    {
+        await using var controller = new FakeController();
+        var time = new LockingFakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        // Room for the next command, but no answer
+        controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ => [FakeController.CommandStatus(HciOpCode.None)]);
+        DateTimeOffset started = time.GetUtcNow();
+        var commands = new List<Task>();
+        for (var i = 0; i < 5; i++)
+        {
+            commands.Add(SetRandomAddressAsync(device, 1));
+            time.Advance(TimeSpan.FromSeconds(0.9));
+        }
+
+        Task all = Task.WhenAll(commands);
+        await HciAdapter.TimeOutAsync(all, time);
+
+        await Should.ThrowAsync<TimeoutException>(all.WaitAsync(Watchdog, Token));
+        // The last one started after 3.6 seconds and has 5, and 2.5 more for the lost answer to the first
+        (time.GetUtcNow() - started).ShouldBeLessThan(TimeSpan.FromSeconds(14));
     }
 
     /// <summary> The command times out soon after it was sent, but the controller has as long to answer it as any other </summary>
@@ -448,6 +557,9 @@ public sealed class CommandFlowTests
 
     private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
         device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, timeout: null, Token);
+
+    private static Task<HciLeSetEventMaskResult> SetLeEventMaskAsync(HciDevice device) =>
+        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciLeSetEventMaskResult>(default, timeout: null, Token);
 
     private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
         HciDevice device,

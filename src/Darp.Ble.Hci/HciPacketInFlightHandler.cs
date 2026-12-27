@@ -34,7 +34,9 @@ internal sealed partial class HciPacketInFlightHandler<
     )
     {
         Activity? activity = Logging.StartCommandResponseActivity(command, _host.Device.Address);
-        // One deadline on the device's clock for waiting for the command slot and for the answer
+        // One deadline on the device's clock for waiting for the command slot and for the answer; the host moves it when it
+        // holds the command back for its opcode
+        long startedAt = _host.Device.TimeProvider.GetTimestamp();
         using var timeoutSource = new CancellationTokenSource(timeout, _host.Device.TimeProvider);
         // The deadline ends early when the transport fails: no answer can come then
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token, _host.TransportGone);
@@ -49,7 +51,7 @@ internal sealed partial class HciPacketInFlightHandler<
             try
             {
                 roomReport = await _host
-                    .WaitForCommandSlotAsync(TCommand.OpCode, linkedSource.Token)
+                    .WaitForCommandSlotAsync(TCommand.OpCode, startedAt, timeout, timeoutSource, linkedSource.Token)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -96,7 +98,10 @@ internal sealed partial class HciPacketInFlightHandler<
             }
             catch (OperationCanceledException e) when (timeoutSource.IsCancellationRequested)
             {
-                throw new TimeoutException($"The controller did not answer {TCommand.OpCode} within {timeout}", e);
+                throw new TimeoutException(
+                    $"The controller did not answer {TCommand.OpCode} in time (timeout {timeout})",
+                    e
+                );
             }
             finally
             {
