@@ -28,13 +28,17 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
     private readonly ushort _connectionHandle = connectionHandle;
     private readonly ILogger<L2CapAssembler>? _logger = logger;
 
-    // The frame being assembled, empty between frames; never longer than the length its header announces
+    // The frame being assembled. One that has started may still be empty, as a start fragment may be;
+    // it never gets longer than its header announces
     private readonly List<byte> _frame = [];
-    private int _frameLength;
+    private bool _hasStarted;
 
     /// <summary> Adds an incoming ACL packet; a complete PDU goes to the subscribers </summary>
     /// <param name="packet"> The ACL packet </param>
-    /// <remarks> A malformed frame is dropped with everything that continues it; the next start fragment begins a new one </remarks>
+    /// <remarks>
+    /// A fragment may have any length, also shorter than the header. A malformed frame is dropped with everything that
+    /// continues it; the next start fragment begins a new one
+    /// </remarks>
     public void OnAclPacket(HciAclPacket packet)
     {
         if (packet.ConnectionHandle != _connectionHandle)
@@ -45,37 +49,41 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
             // Controllers are to start every frame with FirstAutoFlushable, but some use the flag of the host's own
             // packets. It only ever marks a start, so the frame cannot be mistaken for a continuation
             case PacketBoundaryFlag.FirstAutoFlushable or PacketBoundaryFlag.FirstNonAutoFlushable:
-                if (_frame.Count > 0)
-                {
-                    LogDropped("its rest never arrived", packet);
-                    _frame.Clear();
-                }
-                if (fragment.Length < HeaderLength)
-                {
-                    LogDropped("its first fragment is too short for the header", packet);
-                    return;
-                }
-                _frameLength = HeaderLength + BinaryPrimitives.ReadUInt16LittleEndian(fragment);
+                if (_hasStarted)
+                    LogDropped("its rest never arrived", _frame.Count, packet);
+                _frame.Clear();
+                _hasStarted = true;
                 break;
-            case PacketBoundaryFlag.ContinuingFragment when _frame.Count > 0:
+            case PacketBoundaryFlag.ContinuingFragment when _hasStarted:
                 break;
             case PacketBoundaryFlag.ContinuingFragment:
-                LogDropped("it continues no frame", packet);
+                LogDropped("it continues no frame", 0, packet);
                 return;
             default:
                 _logger?.LogUnsupportedPacketBoundaryFlag(_connectionHandle, packet);
                 return;
         }
 
-        if (_frame.Count + fragment.Length > _frameLength)
+        int length = _frame.Count + fragment.Length;
+        if (length < HeaderLength)
         {
-            LogDropped("it is longer than its header announces", packet);
+            _frame.AddRange(fragment);
+            return;
+        }
+        int frameLength = HeaderLength + (ByteAt(0, fragment) | (ByteAt(1, fragment) << 8));
+        if (length > frameLength)
+        {
+            int assembledLength = _frame.Count;
+            // Before logging, so a logger that throws does not leave the frame open
             _frame.Clear();
+            _hasStarted = false;
+            LogDropped("it is longer than its header announces", assembledLength, packet);
             return;
         }
         _frame.AddRange(fragment);
-        if (_frame.Count < _frameLength)
+        if (length < frameLength)
             return;
+        _hasStarted = false;
         ReadOnlySpan<byte> frame = _frame.ToArray();
         // Before the subscribers run, so one that throws does not leave the frame behind
         _frame.Clear();
@@ -83,8 +91,12 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         PublishL2CapPdu(new L2CapPdu(channelId, frame[HeaderLength..]));
     }
 
-    private void LogDropped(string reason, HciAclPacket packet) =>
-        _logger?.LogL2CapFrameDropped(_connectionHandle, reason, _frame.Count, packet);
+    // A byte of the frame, whether it arrived earlier or comes with the fragment
+    private byte ByteAt(int index, ReadOnlySpan<byte> fragment) =>
+        index < _frame.Count ? _frame[index] : fragment[index - _frame.Count];
+
+    private void LogDropped(string reason, int assembledLength, HciAclPacket packet) =>
+        _logger?.LogL2CapFrameDropped(_connectionHandle, reason, assembledLength, packet);
 
     private void PublishL2CapPdu(L2CapPdu l2Cap)
     {
