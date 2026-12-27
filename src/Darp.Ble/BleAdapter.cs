@@ -119,7 +119,9 @@ public sealed class BleAdapter : IAsyncDisposable
     /// Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer.
     /// It also waits until the handlers of hosted services returned and the states of the centrals were disposed, unless one
     /// of them calls it: such a call waits for everything but them, so a handler can close its own adapter.
-    /// Handlers of two adapters that each close the other's adapter wait for each other
+    /// A handler must not wait for the closing of another adapter that waits for this handler in turn, as neither ends then: two
+    /// handlers that each close the other's adapter, or a handler of a simulated mock peripheral that closes the mock adapter
+    /// while it closes already
     /// </remarks>
     /// <returns> A task that completes once the driver is disposed, and the handlers returned </returns>
     public ValueTask DisposeAsync()

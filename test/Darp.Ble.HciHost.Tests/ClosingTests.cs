@@ -138,19 +138,19 @@ public sealed class ClosingTests
         await Watchdog.UntilAsync(() => controller.IsClosed, step: () => time.Advance(TimeSpan.FromSeconds(1)));
 
         IReadOnlyList<Exception> unobserved = await UnobservedExceptions.FindAsync(
-            () =>
+            async () =>
             {
                 // The ATT timeout of the request
                 time.Advance(TimeSpan.FromSeconds(30));
-                return Task.CompletedTask;
+                closing.IsCompleted.ShouldBeFalse();
+                // The answer that comes after the controller was released
+                release.SetResult([1]);
+                await closing.WithWatchdog();
             },
             exception => exception is ObjectDisposedException
         );
 
         unobserved.ShouldBeEmpty();
-        closing.IsCompleted.ShouldBeFalse();
-        release.SetResult([1]);
-        await closing.WithWatchdog();
     }
 
     /// <summary> Connects to two peripherals and lets two centrals connect, on the handles 1 to 4 </summary>

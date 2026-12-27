@@ -129,7 +129,7 @@ public sealed class ConnectedCentral
     }
 
     /// <summary> Whether the link is down and no notification is with the driver any more; handlers may still run </summary>
-    internal bool IsOffDriver => _disconnected.Task.IsCompleted && _notifications.CloseAndWaitAsync().IsCompleted;
+    internal bool IsOffDriver => _disconnected.Task.IsCompleted && _notifications.IsDrained;
 
     /// <summary> Completes after the link is down, once the handlers returned and the states were disposed </summary>
     internal Task Released => _released.Task;
