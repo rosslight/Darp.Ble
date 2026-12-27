@@ -56,7 +56,10 @@ internal sealed class LinkDisconnector
         DisconnectInfo info = HciDisconnects.ToInfo(reason);
         lock (_lock)
         {
-            // The controller reports this for its disconnect also when the peer never acknowledged it (Core Vol 6 Part B 5.1.6)
+            // An assumption from the sources of some controllers, not checked against Core Vol 6 Part B 5.1.6 and Vol 4 Part E
+            // 7.1.6: they report 0x16 for a disconnect of this host, also when the peer never acknowledged it. Others may
+            // report an LL response timeout (0x22) then, and a peer that is gone ends with a supervision timeout (0x08).
+            // Those two say nothing about the stall, so they stay a lost link
             return
                 _stallDisconnect is { } disconnecting
                 && !IsRefused(disconnecting)
