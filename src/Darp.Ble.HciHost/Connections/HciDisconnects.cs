@@ -11,12 +11,19 @@ internal static class HciDisconnects
     /// <summary> Why the controller reports a link down </summary>
     public static DisconnectInfo ToInfo(HciCommandStatus reason) =>
         new(
-            (byte)reason switch
+            reason switch
             {
-                (byte)HciCommandStatus.ConnectionTerminatedByLocalHost => DisconnectReason.LocalRequest,
-                // Supervision timeout, LL response timeout, failed to be established
-                0x08 or 0x22 or 0x3E => DisconnectReason.ConnectionTimeout,
-                _ => DisconnectReason.RemoteRequest,
+                HciCommandStatus.ConnectionTerminatedByLocalHost => DisconnectReason.LocalRequest,
+                // What the peer's host can give as its reason, which the controllers pass on (Core Vol 4 Part E 7.1.6)
+                HciCommandStatus.AuthenticationFailure
+                or HciCommandStatus.RemoteUserTerminatedConnection
+                or HciCommandStatus.RemoteDeviceTerminatedConnectionDueToLowResources
+                or HciCommandStatus.RemoteDeviceTerminatedConnectionDueToPowerOff
+                or HciCommandStatus.UnsupportedRemoteFeature
+                or HciCommandStatus.PairingWithUnitKeyNotSupported
+                or HciCommandStatus.UnacceptableConnectionParameters => DisconnectReason.RemoteRequest,
+                // A controller gave the link up, e.g. on a timeout, a failed integrity check or a missed instant
+                _ => DisconnectReason.LinkLost,
             },
             (int)reason
         );
@@ -86,7 +93,7 @@ internal static class HciDisconnects
         }
         catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.UnknownConnectionIdentifier)
         {
-            // The link went down meanwhile, and its event is on the way
+            // The link is down already; the HCI layer reports its end, also when the controller does not
         }
     }
 }

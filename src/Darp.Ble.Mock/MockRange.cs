@@ -26,7 +26,7 @@ public sealed class MockRange
 
     /// <summary> The peripheral leaves range, as a device does that walks away or whose battery dies </summary>
     /// <remarks>
-    /// Its links end as on a supervision timeout: both sides learn <see cref="DisconnectReason.ConnectionTimeout"/>.
+    /// Its links end as on a supervision timeout: both sides learn <see cref="DisconnectReason.LinkLost"/>.
     /// Until <see cref="Enter"/>, nobody hears its advertising and it hears nobody's, and connecting to it or from it fails
     /// with <see cref="BleConnectErrorKind.Unreachable"/>. Its advertising keeps running. While the mock adapter is closed,
     /// only the state changes
@@ -41,7 +41,7 @@ public sealed class MockRange
         }
         // Outside the lock: the links call into the core, which may connect again and ask whether the device is in range
         foreach (MockAdapterDriver device in devices)
-            device.LoseLinks(DisconnectReason.ConnectionTimeout);
+            device.LoseLinks(DisconnectReason.LinkLost);
     }
 
     /// <summary> The peripheral is in range again: it is heard from its advertising's next event on and can connect </summary>

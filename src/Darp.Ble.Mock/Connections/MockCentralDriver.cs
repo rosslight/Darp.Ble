@@ -52,7 +52,7 @@ internal sealed class MockCentralDriver(MockAir air, MockAdapterDriver adapter) 
         if (link.IsDown)
             Forget(link);
         else if (!_adapter.IsInRange || !set.Adapter.IsInRange)
-            link.Lose(DisconnectReason.ConnectionTimeout);
+            link.Lose(DisconnectReason.LinkLost);
         return link.Central;
     }
 

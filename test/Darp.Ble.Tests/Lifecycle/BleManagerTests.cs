@@ -281,7 +281,7 @@ public sealed class BleManagerTests
         if (linkLost)
         {
             Should.Throw<InvalidOperationException>(() =>
-                link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.ConnectionTimeout))
+                link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost))
             );
         }
         await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask().WithWatchdog());

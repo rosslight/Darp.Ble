@@ -151,7 +151,7 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
                     $"The peer answered {action} with {protocolError}"
                 );
             case GattCommunicationStatus.Unreachable:
-                LinkDown(DisconnectReason.ConnectionTimeout);
+                LinkDown(DisconnectReason.LinkLost);
                 throw new BleException($"Windows could not reach the device to {action}");
             default:
                 // AccessDenied: Windows does not let this app use the device. No lost link, so the connection stays

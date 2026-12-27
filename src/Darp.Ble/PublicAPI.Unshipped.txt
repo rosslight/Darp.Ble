@@ -107,7 +107,7 @@ Darp.Ble.Connections.DisconnectInfo.Reason.get -> Darp.Ble.Connections.Disconnec
 Darp.Ble.Connections.DisconnectInfo.Reason.init -> void
 Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.AttTimeout = 3 -> Darp.Ble.Connections.DisconnectReason
-Darp.Ble.Connections.DisconnectReason.ConnectionTimeout = 2 -> Darp.Ble.Connections.DisconnectReason
+Darp.Ble.Connections.DisconnectReason.LinkLost = 2 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.LocalRequest = 0 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.RemoteRequest = 1 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.TransportLost = 4 -> Darp.Ble.Connections.DisconnectReason

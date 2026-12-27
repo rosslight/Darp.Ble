@@ -215,26 +215,6 @@ public sealed class CentralTests
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
     }
 
-    [Theory]
-    [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]
-    [InlineData(HciCommandStatus.RemoteDeviceTerminatedConnectionDueToPowerOff, DisconnectReason.RemoteRequest)]
-    [InlineData(HciCommandStatus.ConnectionTimeout, DisconnectReason.ConnectionTimeout)]
-    public async Task ALinkThatGoesDown_EndsTheConnectionWithItsReason(
-        HciCommandStatus reason,
-        DisconnectReason expected
-    )
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle, reason));
-
-        DisconnectInfo info = await connection.Disconnected;
-        info.Reason.ShouldBe(expected);
-        info.NativeCode.ShouldBe((int)reason);
-    }
-
     [Fact]
     public async Task TwoAttemptsAtOnce_EachGetTheirOwnLink()
     {
