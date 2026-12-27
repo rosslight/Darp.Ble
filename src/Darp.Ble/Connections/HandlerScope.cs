@@ -6,10 +6,9 @@ internal sealed class HandlerScope : IDisposable
 {
     private static readonly AsyncLocal<HandlerScope?> Current = new();
 
-    private readonly BlePeripheral _peripheral;
-
-    // Written when the app's code returned, while work it left behind may read it on any thread
-    private volatile bool _isOver;
+    // Null once the app's code returned. Work it left behind may read it on any thread and may keep the scope for as long as
+    // the app runs, e.g. a timer, but not the adapter
+    private volatile BlePeripheral? _peripheral;
 
     private HandlerScope(BlePeripheral peripheral)
     {
@@ -25,8 +24,7 @@ internal sealed class HandlerScope : IDisposable
     }
 
     /// <summary> Whether the caller is app code the peripheral waits for, so it cannot wait for the peripheral's handlers in turn </summary>
-    public static bool IsInside(BlePeripheral peripheral) =>
-        Current.Value is { _isOver: false } scope && ReferenceEquals(scope._peripheral, peripheral);
+    public static bool IsInside(BlePeripheral peripheral) => ReferenceEquals(Current.Value?._peripheral, peripheral);
 
-    public void Dispose() => _isOver = true;
+    public void Dispose() => _peripheral = null;
 }

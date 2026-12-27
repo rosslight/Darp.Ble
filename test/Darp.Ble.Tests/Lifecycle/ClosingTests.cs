@@ -129,6 +129,39 @@ public sealed class ClosingTests
         await closing.WithWatchdog();
     }
 
+    /// <summary> What a handler starts keeps the handler's execution context, e.g. a timer of the app that never ends </summary>
+    [Fact]
+    public async Task AClosedAdapter_IsCollected_AlthoughAHandlerLeftATimerBehind()
+    {
+        (WeakReference adapter, Timer timer) = await CloseWithTimerAsync();
+        using Timer running = timer;
+
+        await Watchdog.UntilAsync(() =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            return !adapter.IsAlive;
+        });
+    }
+
+    private static async Task<(WeakReference Adapter, Timer Timer)> CloseWithTimerAsync()
+    {
+        // Not those of the test class, which would keep the adapter
+        var tests = new ClosingTests();
+        var started = new TaskCompletionSource<Timer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BleAdapter adapter = await tests.HostAsync(
+            (_, _, _) =>
+            {
+                started.SetResult(new Timer(_ => { }, state: null, Timeout.Infinite, Timeout.Infinite));
+                return Task.CompletedTask;
+            }
+        );
+        tests.Write(tests.Connect(1));
+        Timer timer = await started.Task.WithWatchdog();
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        return (new WeakReference(adapter), timer);
+    }
+
     /// <summary> Only the handler itself cannot be waited for; what it started and left behind waits like everyone else </summary>
     [Fact]
     public async Task WorkAHandlerLeftBehind_WaitsForTheHandlersWhenItClosesTheAdapter()
