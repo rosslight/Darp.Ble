@@ -144,7 +144,7 @@ internal sealed class RequestQueue
         {
             result = await finished.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
         {
             if (request.Cancel())
                 _logger.LogRequestAbandoned(_peer);
@@ -155,6 +155,9 @@ internal sealed class RequestQueue
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
+            // The driver may have ended with its hand-off token before the wait saw the caller's
+            if (e.LacksTokenOf(cancellationToken))
+                throw e.WithToken(cancellationToken);
             throw;
         }
         catch (Exception e) when (IsClosed)
@@ -461,9 +464,15 @@ internal sealed class RequestQueue
     }
 
     private Exception Translate(Exception exception, CancellationToken cancellationToken) =>
-        exception is OperationCanceledException && cancellationToken.IsCancellationRequested ? exception
-        : IsClosed ? Disconnected(exception)
-        : exception;
+        exception switch
+        {
+            OperationCanceledException e when cancellationToken.IsCancellationRequested => e.LacksTokenOf(
+                cancellationToken
+            )
+                ? e.WithToken(cancellationToken)
+                : e,
+            _ => IsClosed ? Disconnected(exception) : exception,
+        };
 
     private void FinishCommand(Turn? turn)
     {

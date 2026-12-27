@@ -29,6 +29,9 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     /// <summary> When set, disposal ends the running operations, then waits until the test completes it </summary>
     public TaskCompletionSource? HoldDispose { get; set; }
 
+    /// <summary> Runs when the core hands an operation over, while its call to the driver still runs </summary>
+    public Action<PendingRequest>? OnHandOver { get; set; }
+
     /// <summary> Waits for the next operation the core hands over </summary>
     public ValueTask<PendingRequest> NextRequestAsync(CancellationToken cancellationToken) =>
         _handedOver.Reader.ReadAsync(cancellationToken);
@@ -52,6 +55,7 @@ internal sealed class TestConnectionDriver : IConnectionDriver
             _running.Add(pending);
         }
         _handedOver.Writer.TryWrite(pending);
+        OnHandOver?.Invoke(pending);
         return pending;
     }
 

@@ -68,6 +68,9 @@ internal sealed partial class HciPacketInFlightHandler<
             {
                 enqueueActivity?.AddException(e);
                 enqueueActivity?.SetStatus(ActivityStatusCode.Error, e.Message);
+                // The wait used the linked token, which the caller does not know
+                if (e is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException(e.Message, cancellationToken);
                 throw;
             }
             finally

@@ -86,5 +86,9 @@ public sealed class RemoteEchoService
         {
             throw new TimeoutException($"No reply within {budget}", e);
         }
+        catch (OperationCanceledException e) when (e.LacksTokenOf(cancellationToken))
+        {
+            throw e.WithToken(cancellationToken);
+        }
     }
 }

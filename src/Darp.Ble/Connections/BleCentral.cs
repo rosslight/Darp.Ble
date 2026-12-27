@@ -112,6 +112,10 @@ public sealed class BleCentral
             {
                 throw new ObjectDisposedException("The adapter was disposed while connecting", e);
             }
+            catch (OperationCanceledException e) when (e.LacksTokenOf(cancellationToken))
+            {
+                throw e.WithToken(cancellationToken);
+            }
             Telemetry.Finish(activity, Telemetry.Success);
             return connection;
         }
