@@ -433,7 +433,15 @@ internal sealed class AclPacketQueue : IDisposable
                 WatchLinks();
         }
         foreach (Link link in stalled)
+        {
+            // The handler of another link may have disposed the queue
+            lock (_lock)
+            {
+                if (_isDisposed)
+                    return;
+            }
             link.OnStalled();
+        }
     }
 
     /// <summary> Finds the stalled links whose buffers another link waits for. Each has its whole limit again, as it may stay up </summary>

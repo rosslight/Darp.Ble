@@ -635,6 +635,26 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _reported.ShouldBeEmpty();
     }
 
+    [Fact]
+    public void AQueueDisposedWhileItReports_ReportsNoOtherLink()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 2);
+        queue.AddLink(1, Usual, () =>
+        {
+            _reported.Add(1);
+            queue.Dispose();
+        });
+        queue.AddLink(2, Usual, () => _reported.Add(2));
+        queue.AddLink(3, Usual, () => _reported.Add(3));
+        Post(queue, 1, [0x11]);
+        Post(queue, 2, [0x21]);
+        Post(queue, 3, [0x31]);
+
+        _time.Run(StallTimeout);
+
+        _reported.ShouldBe(new ushort[] { 1 });
+    }
+
     /// <summary> Taking a link down can fail, and the others still need its buffers </summary>
     [Fact]
     public void ALinkThatStaysUpStalled_IsReportedAgain()
