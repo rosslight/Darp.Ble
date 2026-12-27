@@ -266,11 +266,19 @@ public sealed class FakeController : ITransportLayer
         {
             try
             {
-                foreach (HciMessage part in Split(message))
+                if (
+                    message.Type is HciPacketType.HciAclData
+                    && AclToHostLength is { } length
+                    && HciAclPacket.TryReadLittleEndian(message.PduBytes, out HciAclPacket packet)
+                    && packet.DataBytes.Length > length
+                )
                 {
-                    lock (_lock)
-                        _messages.Add(part);
-                    _onReceived?.Invoke(new HciPacket(part.Type, part.PduBytes));
+                    foreach (HciMessage part in Split(packet, length))
+                        Deliver(part);
+                }
+                else
+                {
+                    Deliver(message);
                 }
                 delivered.TrySetResult();
             }
@@ -281,17 +289,15 @@ public sealed class FakeController : ITransportLayer
         }
     }
 
-    private IEnumerable<HciMessage> Split(HciMessage message)
+    private void Deliver(HciMessage message)
     {
-        if (
-            message.Type is not HciPacketType.HciAclData
-            || AclToHostLength is not { } length
-            || !HciAclPacket.TryReadLittleEndian(message.PduBytes, out HciAclPacket packet)
-        )
-        {
-            return [message];
-        }
-        return packet
+        lock (_lock)
+            _messages.Add(message);
+        _onReceived?.Invoke(new HciPacket(message.Type, message.PduBytes));
+    }
+
+    private static IEnumerable<HciMessage> Split(HciAclPacket packet, int length) =>
+        packet
             .DataBytes.ToArray()
             .Chunk(length)
             .Select(
@@ -306,7 +312,6 @@ public sealed class FakeController : ITransportLayer
                         ).ToArrayLittleEndian()
                     )
             );
-    }
 
     /// <summary> Whether the host closed the transport </summary>
     public bool IsClosed { get; private set; }
