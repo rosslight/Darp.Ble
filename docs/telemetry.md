@@ -57,6 +57,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1103 | ScanFailed | Warning | Scan failed |
 | 1104 | ScanQueueOverflow | Warning | A scan ended because its queue of {Capacity} advertisements was full |
 | 1105 | ScanStopFailed | Warning | The radio scan could not be stopped after its last scan ended; the radio may still scan |
+| 1106 | ScanSettingsRefused | Warning | The radio could not scan with {Refused}; the scans go on with {Current} |
 | 1200 | AdvertisingStarted | Debug | Advertising set {Address} started |
 | 1201 | AdvertisingStopped | Debug | Advertising set {Address} stopped |
 | 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again after its central disconnected |

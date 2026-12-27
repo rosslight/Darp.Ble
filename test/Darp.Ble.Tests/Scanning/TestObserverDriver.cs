@@ -16,7 +16,13 @@ internal sealed class TestObserverDriver : IObserverDriver
 
     public Exception? StartFailure { get; set; }
 
+    /// <summary> The only settings the radio does not take </summary>
+    public BleScanParameters? RefusedSettings { get; set; }
+
     public Exception? StopFailure { get; set; }
+
+    /// <summary> Whether only the next stop fails with <see cref="StopFailure"/> </summary>
+    public bool StopsFailOnce { get; set; }
 
     /// <summary> When set, stopping waits until the test completes it </summary>
     public TaskCompletionSource? HoldStop { get; set; }
@@ -28,6 +34,8 @@ internal sealed class TestObserverDriver : IObserverDriver
     {
         if (StartFailure is not null)
             return Task.FromException(StartFailure);
+        if (parameters == RefusedSettings)
+            return Task.FromException(new BleException("Settings rejected"));
         Starts.Add(parameters);
         _sink = sink;
         IsScanning = true;
@@ -39,8 +47,12 @@ internal sealed class TestObserverDriver : IObserverDriver
         StopCount++;
         if (HoldStop is not null)
             await HoldStop.Task.ConfigureAwait(false);
-        if (StopFailure is not null)
-            throw StopFailure;
+        if (StopFailure is { } failure)
+        {
+            if (StopsFailOnce)
+                StopFailure = null;
+            throw failure;
+        }
         IsScanning = false;
     }
 

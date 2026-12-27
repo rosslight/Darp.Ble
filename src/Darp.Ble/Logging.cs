@@ -96,6 +96,19 @@ internal static partial class Logging
     public static partial void LogScanStopFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(
+        EventId = 1106,
+        EventName = "ScanSettingsRefused",
+        Level = LogLevel.Warning,
+        Message = "The radio could not scan with {Refused}; the scans go on with {Current}"
+    )]
+    public static partial void LogScanSettingsRefused(
+        this ILogger logger,
+        BleScanParameters refused,
+        BleScanParameters current,
+        Exception exception
+    );
+
+    [LoggerMessage(
         EventId = 1200,
         EventName = "AdvertisingStarted",
         Level = LogLevel.Debug,

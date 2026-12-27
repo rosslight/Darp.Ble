@@ -83,6 +83,31 @@ public sealed class ScanPauseTests
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
     }
 
+    [Fact]
+    public async Task SettingsChangedDuringAConnect_ThatTheRadioDoesNotTake_LeaveTheScansWithTheEarlierOnes()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        await using ScanSession scan = await ScanSession.StartAsync(
+            adapter.Observer.ScanAsync(Token),
+            _observer,
+            Adv(0)
+        );
+        BleScanParameters earlier = adapter.Observer.Parameters;
+        var refused = new BleScanParameters { ScanType = ScanType.Active };
+        _observer.RefusedSettings = refused;
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter);
+        await _central.Connecting.Task;
+        // Nothing scans now, so the radio learns of the settings only after the connect
+        await adapter.Observer.ConfigureAsync(refused, Token);
+
+        _holdConnect.SetResult();
+        await using ConnectedPeripheral connection = await connecting;
+
+        adapter.Observer.Parameters.ShouldBe(earlier);
+        _observer.Report(Adv(1));
+        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
+    }
+
     [Theory]
     [InlineData(false, 0x03, BleConnectErrorKind.Rejected)]
     [InlineData(true, null, BleConnectErrorKind.TimedOut)]
