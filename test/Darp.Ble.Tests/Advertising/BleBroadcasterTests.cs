@@ -168,6 +168,35 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsWhileTheChangeIsUndone_LeavesTheSetStopped()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        _driver.Failing.Add("start");
+        // The stop after the start that failed
+        driver.OnStarting = () =>
+            driver.OnStopping = () =>
+            {
+                driver.Sink.OnStoppedByConnection(
+                    new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
+                );
+                driver.OnStarting = null;
+                _driver.Failing.Clear();
+            };
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
+        );
+
+        driver.Calls.Count(call => call is "start").ShouldBe(1);
+    }
+
+    [Fact]
     public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
     {
         await using BleAdapter adapter = await OpenAsync();

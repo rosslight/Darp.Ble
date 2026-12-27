@@ -23,13 +23,20 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     /// <summary> Runs while the set starts, also when that fails </summary>
     public Action? OnStarting { get; set; }
 
+    /// <summary> Runs while the set stops </summary>
+    public Action? OnStopping { get; set; }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         OnStarting?.Invoke();
         return Record("start");
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Record("stop");
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        OnStopping?.Invoke();
+        return Record("stop");
+    }
 
     public Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken) =>
         Record("parameters");

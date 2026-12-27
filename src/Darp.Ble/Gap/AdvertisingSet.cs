@@ -37,8 +37,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // that depends on it stops the set first
     private bool _isUncertain;
 
-    // Whether the backend ended the last run on its own, by a connection or an error, instead of a stop
-    private bool _endedByBackend;
+    // Set while the parameters of a set that advertises change. It still counts as advertising while it is stopped for that,
+    // so a central that connected through it or an error ends it then too
+    private bool _isRestarting;
 
     // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
@@ -165,19 +166,27 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 AdvertisingParameters previous = Parameters;
                 bool wasAdvertising;
                 lock (_lock)
+                {
                     wasAdvertising = _isAdvertising;
+                    _isRestarting = wasAdvertising;
+                }
                 try
                 {
-                    bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                     await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
                     Parameters = parameters;
-                    if (stopped)
+                    if (IsRestarting)
                         await StartCoreAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch when (wasAdvertising)
                 {
                     await TryAdvertiseAgainAsync(previous).ConfigureAwait(false);
                     throw;
+                }
+                finally
+                {
+                    lock (_lock)
+                        _isRestarting = false;
                 }
             },
             cancellationToken
@@ -293,13 +302,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
     internal void OnStoppedByConnection(ICentralConnectionDriver central)
     {
         CancellationTokenSource? restart = null;
+        bool wasAdvertising;
         lock (_lock)
         {
-            _isUncertain = false;
-            if (!_isAdvertising)
+            wasAdvertising = _isAdvertising;
+            if (!TryEnd())
                 return;
-            _isAdvertising = false;
-            _endedByBackend = true;
             // A closing adapter wins over the restart
             if (_autoRestart && _restarts.TryEnter())
             {
@@ -309,7 +317,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
         try
         {
-            _logger.LogAdvertisingStopped(RandomAddress);
+            // Else the stop for the change was logged already
+            if (wasAdvertising)
+                _logger.LogAdvertisingStopped(RandomAddress);
         }
         finally
         {
@@ -324,13 +334,21 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         lock (_lock)
         {
-            _isUncertain = false;
-            if (!_isAdvertising)
+            if (!TryEnd())
                 return;
-            _isAdvertising = false;
-            _endedByBackend = true;
         }
         _logger.LogAdvertisingFailed(RandomAddress, error);
+    }
+
+    /// <summary> The backend ended the set on its own; only called under <see cref="_lock"/> </summary>
+    /// <returns> Whether the set advertised, or was to advertise again after a change </returns>
+    private bool TryEnd()
+    {
+        bool ended = _isAdvertising || _isRestarting;
+        _isUncertain = false;
+        _isAdvertising = false;
+        _isRestarting = false;
+        return ended;
     }
 
     /// <summary> Starts the set again once the central disconnected, unless a start, a stop or disposal cancelled the restart </summary>
@@ -386,6 +404,15 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
+    private bool IsRestarting
+    {
+        get
+        {
+            lock (_lock)
+                return _isRestarting;
+        }
+    }
+
     private bool IsDisposed
     {
         get
@@ -411,10 +438,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         await StopCoreAsync(cancellationToken).ConfigureAwait(false);
         // Before the driver call: a central may connect as soon as the set advertises
         lock (_lock)
-        {
             _isAdvertising = true;
-            _endedByBackend = false;
-        }
         try
         {
             await _driver.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -443,13 +467,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 await _driver.SetParametersAsync(previous, CancellationToken.None).ConfigureAwait(false);
                 Parameters = previous;
             }
-            lock (_lock)
-            {
-                // A central connected meanwhile, or the backend failed: the set stays stopped, as without the change
-                if (_endedByBackend)
-                    return;
-            }
-            await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            // Not when a central connected or the backend failed meanwhile, which ends the set as without the change
+            if (IsRestarting)
+                await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception e)
         {

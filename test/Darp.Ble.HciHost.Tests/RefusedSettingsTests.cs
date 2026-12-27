@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
+using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
@@ -73,21 +76,22 @@ public sealed class RefusedSettingsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DataTheControllerDoesNotTake_LeaveTheEarlierOnAir(bool isScanResponse)
+    [InlineData(false, new byte[] { 0x02, 0x01, 0x04 })]
+    [InlineData(true, new byte[] { 0x02, 0x01, 0x04 })]
+    public async Task DataTheControllerDoesNotTake_LeaveTheEarlierOnAir(bool isScanResponse, byte[] bytes)
     {
         await using var controller = new FakeController();
         var sets = new FakeAdvertisingSets(controller) { LongestData = 5 };
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
         // The latest data the controller took, not those the set was created with
-        await ChangeAsync(set, isScanResponse, Later);
+        AdvertisingData latest = AdvertisingData.From(bytes);
+        await ChangeAsync(set, isScanResponse, latest);
         FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
 
         await Should.ThrowAsync<BleException>(() => ChangeAsync(set, isScanResponse, TooLong));
 
-        (isScanResponse ? set.ScanResponseData : set.Data).ShouldBe(Later);
+        (isScanResponse ? set.ScanResponseData : set.Data).ShouldBe(latest);
         sets.Sent(0).ShouldBe(sent);
     }
 
@@ -114,24 +118,82 @@ public sealed class RefusedSettingsTests
         await set.StopAsync(Token);
         sets.LoseNextAnswer(opCode);
 
-        Task changing = opCode switch
-        {
-            FakeAdvertisingSets.SetParameters => set.SetAdvertisingParametersAsync(
-                set.Parameters with
-                {
-                    MaxPrimaryAdvertisingInterval = TimeSpan.FromSeconds(3),
-                    MinPrimaryAdvertisingInterval = TimeSpan.FromSeconds(2),
-                },
-                Token
-            ),
-            FakeAdvertisingSets.SetAddress => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token),
-            _ => ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later),
-        };
+        Task changing = ChangeAsync(set, opCode);
         await HciAdapter.TimeOutAsync(changing, time);
         await Should.ThrowAsync<BleException>(changing);
         await set.StartAsync(Token).WithWatchdog();
 
         sets.Sent(0).ShouldBe(sent);
+    }
+
+    /// <summary> The start of the change gets no answer, and the controller reports a central while the set stops again </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACentralThatConnectsWhileAChangeIsUndone_StopsTheSet(bool autoRestart)
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart);
+        var enables = new RecordedEnables(controller, number =>
+            number switch
+            {
+                2 => [FakeController.CommandStatus(HciOpCode.None)],
+                3 =>
+                [
+                    HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral),
+                    HciAdapter.SetTerminated(0, 1),
+                    RecordedEnables.Accepted,
+                ],
+                _ => [RecordedEnables.Accepted],
+            }
+        );
+
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
+        await HciAdapter.TimeOutAsync(changing, time);
+
+        await Should.ThrowAsync<BleException>(changing);
+        enables.Sent.ShouldBe([false, true, false]);
+        await DisconnectAsync(adapter, controller);
+        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true, false, true] : [false, true, false]);
+    }
+
+    /// <summary> The link comes up while the set stops, and the controller reports the end of the set only afterwards </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACentralThatConnectsBetweenTheStopAndTheStartOfAChange_StopsTheSet(
+        bool isRefused,
+        bool autoRestart
+    )
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart);
+        var enables = new RecordedEnables(controller, number =>
+            number is 1
+                ? [HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral), RecordedEnables.Accepted]
+                : [RecordedEnables.Accepted]
+        );
+        controller.Answer(FakeAdvertisingSets.SetParameters, _ =>
+            [
+                HciAdapter.SetTerminated(0, 1),
+                HciMessage.CommandCompleteEventToHost(isRefused ? "0136201100" : "0136200000"),
+            ]
+        );
+
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
+
+        if (isRefused)
+            await Should.ThrowAsync<BleException>(changing);
+        else
+            await changing;
+        enables.Sent.ShouldBe([false]);
+        await DisconnectAsync(adapter, controller);
+        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true] : [false]);
     }
 
     [Fact]
@@ -255,6 +317,40 @@ public sealed class RefusedSettingsTests
         return BleAddress.CreateRandomAddress((UInt48)BitConverter.ToUInt64([.. bytes, 0, 0]));
     }
 
+    private static Task ChangeAsync(AdvertisingSet set, HciOpCode opCode) =>
+        opCode switch
+        {
+            FakeAdvertisingSets.SetParameters => set.SetAdvertisingParametersAsync(Slower(set), Token),
+            FakeAdvertisingSets.SetAddress => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token),
+            _ => ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later),
+        };
+
+    private static AdvertisingParameters Slower(AdvertisingSet set) =>
+        set.Parameters with
+        {
+            MinPrimaryAdvertisingInterval = TimeSpan.FromSeconds(2),
+            MaxPrimaryAdvertisingInterval = TimeSpan.FromSeconds(3),
+        };
+
+    private static Task<AdvertisingSet> StartConnectableAsync(BleAdapter adapter, bool autoRestart) =>
+        adapter.Broadcaster.StartAdvertisingAsync(
+            Earlier,
+            TimeSpan.FromSeconds(1),
+            BleEventType.AdvInd,
+            autoRestart: autoRestart,
+            cancellationToken: Token
+        );
+
+    /// <summary> The one central leaves </summary>
+    private static async Task DisconnectAsync(BleAdapter adapter, FakeController controller)
+    {
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(1, HciCommandStatus.RemoteUserTerminatedConnection)
+        );
+        await central.Disconnected.WithWatchdog();
+    }
+
     private static Task ChangeAsync(AdvertisingSet set, bool isScanResponse, AdvertisingData data) =>
         isScanResponse ? set.SetScanResponseDataAsync(data, Token) : set.SetAdvertisingDataAsync(data, Token);
 
@@ -266,4 +362,31 @@ public sealed class RefusedSettingsTests
             scanResponseData: type.HasFlag(BleEventType.Scannable) ? Earlier : null,
             cancellationToken: Token
         );
+
+    /// <summary> Whether each enable command since its creation starts or stops the set, with an answer by its number </summary>
+    private sealed class RecordedEnables
+    {
+        public static readonly HciMessage Accepted = HciMessage.CommandCompleteEventToHost("01392000");
+
+        private readonly ConcurrentQueue<bool> _sent = [];
+
+        public RecordedEnables(FakeController controller, Func<int, HciMessage[]> answer)
+        {
+            controller.Answer(FakeAdvertisingSets.Enable, command =>
+            {
+                _sent.Enqueue(command.PduBytes[3] is 0x01);
+                return answer(_sent.Count);
+            });
+        }
+
+        public bool[] Sent => [.. _sent];
+
+        /// <summary> Waits for the last command, or for an operation of the set that runs after a restart would have </summary>
+        public async Task ShouldEndWithAsync(AdvertisingSet set, bool[] expected)
+        {
+            await Watchdog.UntilAsync(() => Sent.Length >= expected.Length);
+            await set.SetAdvertisingDataAsync(Later, Token);
+            Sent.ShouldBe(expected);
+        }
+    }
 }
