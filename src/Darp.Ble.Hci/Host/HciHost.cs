@@ -64,9 +64,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // The command whose sender waits for the answer
     private HciOpCode? _inFlight;
 
-    // The link the last disconnect is for, as its answer names none. Null when the answer to the one before got lost: if
-    // that still comes, it cannot be told from the answer to the last one
-    private AclConnection? _disconnecting;
+    // The links of the disconnects the controller did not answer yet, also of those whose answer counts as lost, in the
+    // order they were sent; null for a link the host does not know. An answer names no link, but the controller answers in
+    // that order, so each one takes the first entry off: the next answer is always for one of those left
+    private readonly List<AclConnection?> _openDisconnects = [];
 
     // Cancelled when the transport failed, and why; set once on the transport's thread, read by every command
     private readonly CancellationTokenSource _transportGone = new();
@@ -395,20 +396,20 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             isInFlight = _inFlight == opCode;
             // Also when nobody waits for the answer any more: the controller still has no such link
-            bool isUnknownLink =
-                opCode is HciOpCode.HCI_Disconnect && _unanswered.ContainsKey(opCode) && IsUnknownConnection(answer);
-            unknownLink = isUnknownLink ? _disconnecting : null;
+            AclConnection? disconnecting = opCode is HciOpCode.HCI_Disconnect ? TakeOpenDisconnect() : null;
+            unknownLink = IsUnknownConnection(answer) ? disconnecting : null;
             // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
             if (isInFlight && IsSuccessfulReset(answer))
+            {
                 _unanswered.Clear();
+                _openDisconnects.Clear();
+            }
             // At once: a command with this opcode sent from here on waits for its own answer
             if (!isInFlight)
                 isLate = TakeAnswer(opCode, numHciCommandPackets);
         }
         // Only now, as logging takes time in which another command may go
         LogEventPacketControllerToHost(answer, packetPayloadBytes);
-        if (isLate && unknownLink is null)
-            _logger?.LogLateCommandAnswer(opCode);
         if (isInFlight)
         {
             PublishMessage(answer);
@@ -416,8 +417,21 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             lock (_roomLock)
                 TakeAnswer(opCode, numHciCommandPackets);
         }
-        if (unknownLink is not null)
-            OnUnknownLink(unknownLink);
+        bool hasEndedLink = unknownLink is not null && TryEndUnknownLink(unknownLink);
+        if (isLate && !hasEndedLink)
+            _logger?.LogLateCommandAnswer(opCode);
+    }
+
+    /// <summary> Notes that a disconnect is answered; the caller holds the lock </summary>
+    /// <returns> The link it is for, or null when the unanswered disconnects are for different links: with an answer that got lost, this one may be for any of them </returns>
+    private AclConnection? TakeOpenDisconnect()
+    {
+        if (_openDisconnects.Count == 0)
+            return null;
+        AclConnection? link = _openDisconnects[0];
+        bool isForOneLink = _openDisconnects.TrueForAll(open => open == link);
+        _openDisconnects.RemoveAt(0);
+        return isForOneLink ? link : null;
     }
 
     /// <summary> Whether the controller refused a command because it has no link with the handle, whichever event told it </summary>
@@ -435,11 +449,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// Disconnection Complete may be lost, so the host reports the end in its place, with the refusal as the reason. One
     /// that still comes finds no link any more. On the read loop, so no later link can take the handle meanwhile
     /// </summary>
-    private void OnUnknownLink(AclConnection link)
+    /// <returns> Whether the host still had the link </returns>
+    private bool TryEndUnknownLink(AclConnection link)
     {
         // Its Disconnection Complete came before the refusal, and the handle may belong to a later link by now
         if (!Device.TryGetConnection(link.ConnectionHandle, out AclConnection? current) || current != link)
-            return;
+            return false;
         _logger?.LogUnknownLink(link.ConnectionHandle);
         OnDisconnectionComplete(
             new HciDisconnectionCompleteEvent
@@ -449,6 +464,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 Reason = HciCommandStatus.UnknownConnectionIdentifier,
             }
         );
+        return true;
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt)
@@ -497,10 +513,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         // Before the transport gets it: the answer may come before the call returns
         lock (_roomLock)
         {
-            if (packet.Data is HciDisconnectCommand disconnect)
+            if (T.OpCode is HciOpCode.HCI_Disconnect)
             {
-                Device.TryGetConnection(disconnect.ConnectionHandle, out AclConnection? link);
-                _disconnecting = _unanswered.ContainsKey(T.OpCode) ? null : link;
+                AclConnection? link = null;
+                if (packet.Data is HciDisconnectCommand disconnect)
+                    Device.TryGetConnection(disconnect.ConnectionHandle, out link);
+                _openDisconnects.Add(link);
             }
             _unanswered[T.OpCode] = TimestampIn(Device.Settings.CommandTimeout * 1.5);
         }
@@ -514,6 +532,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             lock (_roomLock)
             {
                 _unanswered.Remove(T.OpCode);
+                if (T.OpCode is HciOpCode.HCI_Disconnect && _openDisconnects.Count > 0)
+                    _openDisconnects.RemoveAt(_openDisconnects.Count - 1);
                 if (_roomReports == roomReport)
                     _hasRoom = true;
             }
