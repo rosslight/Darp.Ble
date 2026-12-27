@@ -1,3 +1,4 @@
+using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Testing;
@@ -194,6 +195,59 @@ public sealed class BleBroadcasterTests
         );
 
         driver.Calls.Count(call => call is "start").ShouldBe(1);
+    }
+
+    /// <summary> The central connected through the run the change stopped, but the backend reports it only while the next one starts </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEndOfTheEarlierRunIsReportedDuringTheStart_StopsTheSet(
+        bool isError
+    )
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        IAdvertisingSetSink earlierRun = driver.Sink;
+        driver.OnStarting = () => End(earlierRun, isError);
+
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+        await set.StopAsync(Token);
+
+        driver.Calls.ShouldBe(["start", "stop", "parameters", "start", "stop"]);
+        set.Parameters.ShouldBe(Fast);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TheEndOfAnEarlierRun_DoesNotEndTheRunTheAppStartedSince(bool isError, bool isDuringTheStart)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _driver.Sets[0];
+        IAdvertisingSetSink earlierRun = driver.Sink;
+        await set.StopAsync(Token);
+        if (isDuringTheStart)
+            driver.OnStarting = () => End(earlierRun, isError);
+        await set.StartAsync(Token);
+        if (!isDuringTheStart)
+            End(earlierRun, isError);
+
+        await set.StopAsync(Token);
+
+        driver.Calls.ShouldBe(["start", "stop", "start", "stop"]);
     }
 
     [Theory]
@@ -530,6 +584,14 @@ public sealed class BleBroadcasterTests
         observer.HoldStop.SetResult();
         await disposing;
         (await scanning).ShouldBeFalse();
+    }
+
+    private static void End(IAdvertisingSetSink run, bool isError)
+    {
+        if (isError)
+            run.OnFailed(new BleException("The radio turned off"));
+        else
+            run.OnStoppedByConnection(new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress()));
     }
 
     /// <summary> A set that advertised until a stop failed; the next stop works </summary>

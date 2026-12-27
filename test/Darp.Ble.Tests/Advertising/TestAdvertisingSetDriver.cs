@@ -5,13 +5,14 @@ using Darp.Ble.Gap;
 namespace Darp.Ble.Tests.Advertising;
 
 /// <summary> An advertising set that records its calls; its broadcaster decides which ones fail </summary>
-internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster, IAdvertisingSetSink sink)
-    : IAdvertisingSetDriver
+internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster) : IAdvertisingSetDriver
 {
     private readonly TestBroadcasterDriver _broadcaster = broadcaster;
 
-    /// <summary> Where the set reports what the backend did on its own </summary>
-    public IAdvertisingSetSink Sink { get; } = sink;
+    private IAdvertisingSetSink? _sink;
+
+    /// <summary> Where the current or the last run reports what the backend did on its own </summary>
+    public IAdvertisingSetSink Sink => _sink ?? throw new InvalidOperationException("The set never started");
 
     public List<string> Calls { get; } = [];
 
@@ -30,8 +31,9 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     /// <remarks> Cancelling it runs the code that awaits it at once, on the thread that cancels </remarks>
     public bool StartHangs { get; set; }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(IAdvertisingSetSink sink, CancellationToken cancellationToken)
     {
+        _sink = sink;
         OnStarting?.Invoke();
         return StartHangs ? new TaskCompletionSource().Task.WaitAsync(cancellationToken) : Record("start");
     }

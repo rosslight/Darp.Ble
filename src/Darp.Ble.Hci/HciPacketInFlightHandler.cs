@@ -12,13 +12,15 @@ namespace Darp.Ble.Hci;
 internal sealed partial class HciPacketInFlightHandler<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
->(Host.HciHost host) : IDisposable
+>(Host.HciHost host, Action? onAccepted = null) : IDisposable
     where TCommand : IHciCommand
     where TResponse : IHciEvent<TResponse>
 {
 #pragma warning disable CA2213 // False positive, the host is not owned by the PacketInFlightHandler
     private readonly Host.HciHost _host = host;
 #pragma warning restore CA2213 // Disposable fields should be disposed
+    // Called on the transport's thread with the answer, so before the events after it are handled
+    private readonly Action? _onAccepted = onAccepted;
     private readonly TaskCompletionSource<TResponse> _completionSource = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -137,6 +139,8 @@ internal sealed partial class HciPacketInFlightHandler<
             return;
         if (_waitingForCommandComplete)
         {
+            if (message.ReturnParameters.Span is [(byte)HciCommandStatus.Success, ..])
+                _onAccepted?.Invoke();
             HciCommandCompleteEvent complete = message;
             _completionSource.TrySetResult(Unsafe.As<HciCommandCompleteEvent, TResponse>(ref complete));
             return;

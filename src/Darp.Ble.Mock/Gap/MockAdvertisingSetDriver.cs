@@ -12,19 +12,16 @@ namespace Darp.Ble.Mock.Gap;
     "CA2213:Disposable fields should be disposed",
     Justification = "The set only names its adapter as the sender; the adapter is not owned by it"
 )]
-internal sealed class MockAdvertisingSetDriver(
-    MockAir air,
-    MockAdapterDriver adapter,
-    MockAdvertisingState state,
-    IAdvertisingSetSink sink
-) : IAdvertisingSetDriver
+internal sealed class MockAdvertisingSetDriver(MockAir air, MockAdapterDriver adapter, MockAdvertisingState state)
+    : IAdvertisingSetDriver
 {
     private readonly MockAir _air = air;
-    private readonly IAdvertisingSetSink _sink = sink;
     private readonly MockAdapterDriver _adapter = adapter;
     private readonly Lock _lock = new();
     private MockAdvertisingState _state = state;
-    private ITimer? _timer;
+
+    // The timer that sends while the set advertises, and who learns that a connection stopped it
+    private (ITimer Timer, IAdvertisingSetSink Sink)? _run;
 
     public MockAdapterDriver Adapter => _adapter;
 
@@ -46,14 +43,14 @@ internal sealed class MockAdvertisingSetDriver(
         }
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(IAdvertisingSetSink sink, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             TimeSpan interval = _state.Parameters.MinPrimaryAdvertisingInterval;
-            if (_timer is not null)
+            if (_run is not null)
                 return Task.CompletedTask;
-            _timer = _air.TimeProvider.CreateTimer(_ => Transmit(), state: null, interval, interval);
+            _run = (_air.TimeProvider.CreateTimer(_ => Transmit(), state: null, interval, interval), sink);
         }
         _air.StartAdvertising(this);
         return Task.CompletedTask;
@@ -64,8 +61,8 @@ internal sealed class MockAdvertisingSetDriver(
         ITimer? timer;
         lock (_lock)
         {
-            timer = _timer;
-            _timer = null;
+            timer = _run?.Timer;
+            _run = null;
         }
         if (timer is null)
             return;
@@ -83,13 +80,13 @@ internal sealed class MockAdvertisingSetDriver(
         MockLink link;
         lock (_lock)
         {
-            if (_timer is null)
+            if (_run is not { } run)
                 return null;
-            timer = _timer;
+            timer = run.Timer;
             link = _adapter.PeripheralDriver.Accept(central, centralSink);
-            _timer = null;
+            _run = null;
             // Under the lock, so the stop is reported before a later start or stop of the set completes
-            _sink.OnStoppedByConnection(link.Peripheral);
+            run.Sink.OnStoppedByConnection(link.Peripheral);
         }
         _air.StopAdvertising(this);
         // Waits for a transmission that is still running

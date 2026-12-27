@@ -18,13 +18,12 @@ internal sealed class TestBroadcasterDriver : IBroadcasterDriver
         AdvertisingParameters parameters,
         AdvertisingData data,
         AdvertisingData? scanResponseData,
-        IAdvertisingSetSink sink,
         CancellationToken cancellationToken
     )
     {
         if (HoldCreation is not null)
             await HoldCreation.Task.ConfigureAwait(false);
-        var set = new TestAdvertisingSetDriver(this, sink);
+        var set = new TestAdvertisingSetDriver(this);
         Sets.Add(set);
         return set;
     }

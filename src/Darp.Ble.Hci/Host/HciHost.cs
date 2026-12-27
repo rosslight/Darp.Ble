@@ -245,16 +245,35 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <exception cref="HciCommandFailedException"> The controller refused the command, whichever event told it </exception>
     /// <exception cref="TimeoutException"> The controller did not answer in time </exception>
     /// <exception cref="HciException"> The transport failed or refused the command, or the answer could not be read </exception>
-    public async Task<TResponse> QueryCommandCompletionAsync<
+    public Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
     >(TCommand command, TimeSpan? timeout, CancellationToken cancellationToken)
+        where TCommand : IHciCommand
+        where TResponse : ICommandStatusResult, IBinaryReadable<TResponse> =>
+        QueryCommandCompletionAsync<TCommand, TResponse>(command, timeout, onAccepted: null, cancellationToken);
+
+    /// <summary> Query a command expecting a <see cref="HciCommandCompleteEvent{TParameters}"/>, and learn when the controller accepted it relative to its other events </summary>
+    /// <param name="command"> The command to be sent </param>
+    /// <param name="timeout"> The timeout waiting for the response </param>
+    /// <param name="onAccepted"> Called once the controller accepted the command, before any event it sent after the answer is handled. Runs on the transport's thread and must not block or throw </param>
+    /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
+    /// <typeparam name="TCommand"> The type of the command </typeparam>
+    /// <typeparam name="TResponse"> The type of the parameters of the response packet </typeparam>
+    /// <returns> The parameters of the response packet, of a command the controller accepted </returns>
+    /// <exception cref="HciCommandFailedException"> The controller refused the command, whichever event told it </exception>
+    /// <exception cref="TimeoutException"> The controller did not answer in time </exception>
+    /// <exception cref="HciException"> The transport failed or refused the command, or the answer could not be read </exception>
+    public async Task<TResponse> QueryCommandCompletionAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
+    >(TCommand command, TimeSpan? timeout, Action? onAccepted, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TResponse : ICommandStatusResult, IBinaryReadable<TResponse>
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
         timeout ??= Device.Settings.CommandTimeout;
-        using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(this);
+        using var handler = new HciPacketInFlightHandler<TCommand, HciCommandCompleteEvent>(this, onAccepted);
         (HciCommandCompleteEvent response, Activity? activity) = await handler
             .QueryAsync(command, timeout.Value, onSent: null, cancellationToken)
             .ConfigureAwait(false);

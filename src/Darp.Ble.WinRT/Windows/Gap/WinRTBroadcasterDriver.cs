@@ -21,7 +21,6 @@ internal sealed class WinRTBroadcasterDriver(WinRTPeripheralDriver? peripheral, 
         AdvertisingParameters parameters,
         AdvertisingData data,
         AdvertisingData? scanResponseData,
-        IAdvertisingSetSink sink,
         CancellationToken cancellationToken
     )
     {
@@ -29,7 +28,7 @@ internal sealed class WinRTBroadcasterDriver(WinRTPeripheralDriver? peripheral, 
         if (scanResponseData is not null)
             throw new NotSupportedException("Windows sends no scan response data of the app's own");
         return Task.FromResult<IAdvertisingSetDriver>(
-            new WinRTAdvertisingSetDriver(_peripheral, parameters, data, sink, _logger)
+            new WinRTAdvertisingSetDriver(_peripheral, parameters, data, _logger)
         );
     }
 }

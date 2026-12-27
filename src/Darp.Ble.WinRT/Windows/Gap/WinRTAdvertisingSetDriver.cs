@@ -18,14 +18,12 @@ internal sealed class WinRTAdvertisingSetDriver(
     WinRTPeripheralDriver? peripheral,
     AdvertisingParameters parameters,
     AdvertisingData data,
-    IAdvertisingSetSink sink,
     ILogger logger
 ) : IAdvertisingSetDriver
 {
 #pragma warning disable CA2213 // The adapter owns the peripheral
     private readonly WinRTPeripheralDriver? _peripheral = peripheral;
 #pragma warning restore CA2213
-    private readonly IAdvertisingSetSink _sink = sink;
     private readonly ILogger _logger = logger;
 
     // The core serializes the calls, so the fields below need no lock
@@ -34,10 +32,13 @@ internal sealed class WinRTAdvertisingSetDriver(
     private BluetoothLEAdvertisementPublisher? _publisher;
     private bool _servicesAdvertised;
 
+    // Learns that Windows aborted the publisher of the current run
+    private IAdvertisingSetSink? _sink;
+
     /// <summary> Windows chooses the address </summary>
     public BleAddress RandomAddress => BleAddress.NotAvailable;
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(IAdvertisingSetSink sink, CancellationToken cancellationToken)
     {
         if (_parameters.Type.HasFlag(BleEventType.Connectable))
         {
@@ -56,6 +57,7 @@ internal sealed class WinRTAdvertisingSetDriver(
         // The core starts only a stopped set, so a publisher still here was aborted and reported; a late duplicate of
         // that report must not reach the new run
         _publisher = null;
+        _sink = sink;
         Publish(await StartPublisherAsync(cancellationToken).ConfigureAwait(false));
     }
 
@@ -235,7 +237,7 @@ internal sealed class WinRTAdvertisingSetDriver(
         if (!ReferenceEquals(publisher, _publisher))
             return;
         publisher.StatusChanged -= OnRunningStatusChanged;
-        _sink.OnFailed(Stopped(error));
+        _sink?.OnFailed(Stopped(error));
     }
 
     /// <summary> Without an error, Windows aborted the publisher before the set took it; Windows reports no reason then </summary>

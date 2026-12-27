@@ -35,11 +35,11 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
 
     // The controller reports a link and the end of the set it came through as two events, in either order, and the
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
-    // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
+    // The end of a set that was removed meanwhile waits as null, so its link is not taken for the link of another set
     private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
-    private readonly Dictionary<ushort, (HciHostAdvertisingSetDriver? Set, int Run)> _setsWithoutLink = [];
+    private readonly Dictionary<ushort, HciHostAdvertisingSetDriver.Run?> _endsWithoutLink = [];
 
-    // Numbers the runs of all sets in the order they started. A link came through a run that started before it
+    // Numbers the runs of all sets in the order the controller started them. A link came through a run that started before it
     private int _lastRun;
 
     public HciHostBroadcasterDriver(
@@ -63,7 +63,6 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         AdvertisingParameters parameters,
         AdvertisingData data,
         AdvertisingData? scanResponseData,
-        IAdvertisingSetSink sink,
         CancellationToken cancellationToken
     )
     {
@@ -71,7 +70,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         if (scanResponseData is not null)
             HciHostAdvertisingSetDriver.CheckLength(scanResponseData, _maxDataLength, nameof(scanResponseData));
         await RemoveLeftoversAsync(cancellationToken).ConfigureAwait(false);
-        HciHostAdvertisingSetDriver set = AddSet(sink);
+        HciHostAdvertisingSetDriver set = AddSet();
         try
         {
             await set.CreateAsync(parameters, _adapterAddress(), cancellationToken).ConfigureAwait(false);
@@ -97,7 +96,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     }
 
     /// <summary> Adds a set on a free handle; the controller does not know it yet </summary>
-    private HciHostAdvertisingSetDriver AddSet(IAdvertisingSetSink sink)
+    private HciHostAdvertisingSetDriver AddSet()
     {
         lock (_lock)
         {
@@ -106,15 +105,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 handle++;
             if (handle >= _numberOfSets)
                 throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
-            var set = new HciHostAdvertisingSetDriver(
-                _device,
-                handle,
-                _maxDataLength,
-                sink,
-                NextRun,
-                RemoveAsync,
-                _logger
-            );
+            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, NextRun, RemoveAsync, _logger);
             _sets[handle] = set;
             return set;
         }
@@ -176,16 +167,16 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     /// <summary> A central connected; called on the read loop once the core learned of it </summary>
     public void OnCentralConnected(ushort connectionHandle, ICentralConnectionDriver link)
     {
-        (HciHostAdvertisingSetDriver? Set, int Run) ended;
+        HciHostAdvertisingSetDriver.Run? ended;
         lock (_lock)
         {
-            if (!_setsWithoutLink.Remove(connectionHandle, out ended))
+            if (!_endsWithoutLink.Remove(connectionHandle, out ended))
             {
                 _linksWithoutSet[connectionHandle] = (link, _lastRun);
                 return;
             }
         }
-        ended.Set?.OnStoppedByConnection(link, ended.Run);
+        ended?.OnStoppedByConnection(link);
     }
 
     [MessageSink]
@@ -200,16 +191,22 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             return;
         }
         (ICentralConnectionDriver Link, int LastRun) connected;
+        HciHostAdvertisingSetDriver.Run? run;
         lock (_lock)
         {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            if (!_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected))
+            bool hasLink = _linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected);
+            run = set?.EndRun(hasLink ? connected.LastRun : null);
+            // Reported before: it would wait for a link of its own, and take the one of the next central
+            if (set is not null && run is null)
+                return;
+            if (!hasLink)
             {
-                _setsWithoutLink[hciEvent.ConnectionHandle] = (set, set?.Run ?? 0);
+                _endsWithoutLink[hciEvent.ConnectionHandle] = run;
                 return;
             }
         }
-        set?.OnStoppedByConnection(connected.Link, connected.LastRun);
+        run?.OnStoppedByConnection(connected.Link);
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)

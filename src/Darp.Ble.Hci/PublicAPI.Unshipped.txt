@@ -98,6 +98,7 @@ Darp.Ble.Hci.Host.HciHost.Device.get -> Darp.Ble.Hci.HciDevice!
 Darp.Ble.Hci.Host.HciHost.Dispose() -> void
 Darp.Ble.Hci.Host.HciHost.HciHost(Darp.Ble.Hci.HciDevice! hciDevice, Darp.Ble.Hci.Transport.ITransportLayer! transportLayer, Microsoft.Extensions.Logging.ILogger<Darp.Ble.Hci.Host.HciHost!>? logger) -> void
 Darp.Ble.Hci.Host.HciHost.QueryCommandAsync<TCommand, TEvent>(TCommand command, System.TimeSpan? timeout, System.Action? onSent, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<TEvent>!
+Darp.Ble.Hci.Host.HciHost.QueryCommandCompletionAsync<TCommand, TResponse>(TCommand command, System.TimeSpan? timeout, System.Action? onAccepted, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<TResponse>!
 Darp.Ble.Hci.Host.HciHost.QueryCommandCompletionAsync<TCommand, TResponse>(TCommand command, System.TimeSpan? timeout, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<TResponse>!
 Darp.Ble.Hci.Host.HciHost.ResetAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 Darp.Ble.Hci.Host.HciHost.Subscribe(Darp.Utils.Messaging.IMessageSink! sink) -> System.IDisposable!

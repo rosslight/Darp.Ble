@@ -30,16 +30,17 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // Guards the fields below: the driver's thread stops the set when a central connects, without waiting for the operations
     private readonly Lock _lock = new();
 
-    // Set before the driver starts, as a central may connect as soon as the set advertises
+    // The latest run, also once it ended. Set before the driver starts, as a central may connect as soon as the set advertises
+    private AdvertisingRun? _run;
     private bool _isAdvertising;
 
     // Set when a start or stop failed: the backend may advertise or not, whatever the flag above says. The next operation
     // that depends on it stops the set first
     private bool _isUncertain;
 
-    // Set while the parameters of a set that advertises change. It still counts as advertising while it is stopped for that,
-    // so a central that connected through it or an error ends it then too
-    private bool _isRestarting;
+    // The run that was stopped to change the parameters, until the set advertises again. The set still counts as
+    // advertising meanwhile, so a central that connected through this run or a later one, or an error, ends it then too
+    private AdvertisingRun? _replacedRun;
 
     // The restart after the connected central disconnects; starting, stopping or disposing the set cancels it
     private CancellationTokenSource? _pendingRestart;
@@ -171,7 +172,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 lock (_lock)
                 {
                     wasAdvertising = _isAdvertising;
-                    _isRestarting = wasAdvertising;
+                    _replacedRun = wasAdvertising ? _run : null;
                 }
                 try
                 {
@@ -189,7 +190,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 finally
                 {
                     lock (_lock)
-                        _isRestarting = false;
+                        _replacedRun = null;
                 }
             },
             cancellationToken
@@ -318,15 +319,15 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
-    /// <summary> A central connected through the set, which stopped. Called on the driver's thread </summary>
-    internal void OnStoppedByConnection(ICentralConnectionDriver central)
+    /// <summary> A central connected through this run of the set. Called on the driver's thread </summary>
+    private void OnStoppedByConnection(AdvertisingRun run, ICentralConnectionDriver central)
     {
         CancellationTokenSource? restart = null;
         bool wasAdvertising;
         lock (_lock)
         {
-            wasAdvertising = _isAdvertising;
-            if (!TryEnd())
+            wasAdvertising = _isAdvertising && ReferenceEquals(run, _run);
+            if (!TryEnd(run))
                 return;
             // A closing adapter wins over the restart
             if (_autoRestart && _restarts.TryEnter())
@@ -349,25 +350,30 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
-    /// <summary> The backend stopped the set because of an error. Called on the driver's thread </summary>
-    internal void OnFailed(BleException error)
+    /// <summary> The backend stopped this run of the set because of an error. Called on the driver's thread </summary>
+    private void OnFailed(AdvertisingRun run, BleException error)
     {
         lock (_lock)
         {
-            if (!TryEnd())
+            if (!TryEnd(run))
                 return;
         }
         _logger.LogAdvertisingFailed(RandomAddress, error);
     }
 
-    /// <summary> The backend ended the set on its own; only called under <see cref="_lock"/> </summary>
+    /// <summary> The backend ended a run on its own; only called under <see cref="_lock"/> </summary>
+    /// <remarks> The end of an earlier run is no end of the set: the app started it again since. Only a change that replaces that run ends with it </remarks>
     /// <returns> Whether the set advertised, or was to advertise again after a change </returns>
-    private bool TryEnd()
+    private bool TryEnd(AdvertisingRun run)
     {
-        bool ended = _isAdvertising || _isRestarting;
-        _isUncertain = false;
+        bool isLatest = ReferenceEquals(run, _run);
+        if (!isLatest && (_replacedRun is null || run.Number < _replacedRun.Number))
+            return false;
+        bool ended = _isAdvertising || _replacedRun is not null;
+        // The start of the latest run may be under way, and the end of an earlier one does not take it off air
+        _isUncertain = !isLatest && (_isUncertain || _isAdvertising);
         _isAdvertising = false;
-        _isRestarting = false;
+        _replacedRun = null;
         return ended;
     }
 
@@ -429,7 +435,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         get
         {
             lock (_lock)
-                return _isRestarting;
+                return _replacedRun is not null;
         }
     }
 
@@ -457,11 +463,16 @@ public sealed class AdvertisingSet : IAsyncDisposable
             return;
         await StopCoreAsync(cancellationToken).ConfigureAwait(false);
         // Before the driver call: a central may connect as soon as the set advertises
+        AdvertisingRun run;
         lock (_lock)
+        {
+            run = new AdvertisingRun(this, (_run?.Number ?? 0) + 1);
+            _run = run;
             _isAdvertising = true;
+        }
         try
         {
-            await _driver.StartAsync(cancellationToken).ConfigureAwait(false);
+            await _driver.StartAsync(run, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -471,6 +482,19 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 _isUncertain = true;
             }
             throw;
+        }
+        bool hasReplacedRunEnded;
+        lock (_lock)
+        {
+            hasReplacedRunEnded = _isUncertain;
+            // The change is through; the end of the run it replaced comes too late from now on
+            if (!hasReplacedRunEnded)
+                _replacedRun = null;
+        }
+        if (hasReplacedRunEnded)
+        {
+            await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+            return;
         }
         _logger.LogAdvertisingStarted(RandomAddress);
     }
@@ -540,5 +564,19 @@ public sealed class AdvertisingSet : IAsyncDisposable
         {
             _operations.Release();
         }
+    }
+
+    /// <summary> The set from one start to its end. The driver reports to it, so a late report does not end a later run </summary>
+    private sealed class AdvertisingRun(AdvertisingSet set, int number) : IAdvertisingSetSink
+    {
+        private readonly AdvertisingSet _set = set;
+
+        /// <summary> Counts the runs of the set </summary>
+        public int Number { get; } = number;
+
+        public void OnStoppedByConnection(ICentralConnectionDriver central) =>
+            _set.OnStoppedByConnection(this, central);
+
+        public void OnFailed(BleException error) => _set.OnFailed(this, error);
     }
 }

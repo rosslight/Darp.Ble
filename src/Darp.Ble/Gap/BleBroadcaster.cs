@@ -52,12 +52,10 @@ public sealed class BleBroadcaster
         _creations.Enter(typeof(BleBroadcaster));
         try
         {
-            var events = new AdvertisingSetEvents();
             IAdvertisingSetDriver setDriver = await _driver
-                .CreateAdvertisingSetAsync(parameters, data, scanResponseData, events, cancellationToken)
+                .CreateAdvertisingSetAsync(parameters, data, scanResponseData, cancellationToken)
                 .ConfigureAwait(false);
             var set = new AdvertisingSet(this, setDriver, parameters, data, scanResponseData, autoRestart, _logger);
-            events.Attach(set);
             bool closed;
             lock (_lock)
             {

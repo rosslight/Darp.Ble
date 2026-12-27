@@ -14,7 +14,6 @@ internal sealed class HciHostAdvertisingSetDriver(
     HciDevice device,
     byte handle,
     int maxDataLength,
-    IAdvertisingSetSink sink,
     Func<int> nextRun,
     Func<HciHostAdvertisingSetDriver, CancellationToken, Task> remove,
     ILogger logger
@@ -25,23 +24,21 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> The controller's handle of the set </summary>
     public byte Handle { get; } = handle;
 
-    /// <summary> The number of the current run, so the end of an earlier one is not taken for its end </summary>
-    public int Run { get; private set; }
-
 #pragma warning disable CA2213 // The adapter owns the device
     private readonly HciDevice _device = device;
 #pragma warning restore CA2213
     private readonly byte _handle = handle;
-    private readonly IAdvertisingSetSink _sink = sink;
     private readonly Func<int> _nextRun = nextRun;
     private readonly Func<HciHostAdvertisingSetDriver, CancellationToken, Task> _remove = remove;
     private readonly ILogger _logger = logger;
 
-    // Guards the run and the field below: the read loop reports the end of a run while the app starts the next one
+    // Guards the runs below: the read loop reports the end of a run while the app starts the next one
     private readonly Lock _lock = new();
 
-    // Whether the end of the set was reported since the last start began. The core then counts the set as stopped
-    private bool _hasEnded;
+    // The latest run, from the moment its start begins, and the one before it, whose end may be reported late. A start
+    // that is refused leaves both as they were
+    private Run? _run;
+    private Run? _previousRun;
 
     // What the controller took last; the address is below
     private AdvertisingParameters? _parameters;
@@ -74,30 +71,58 @@ internal sealed class HciHostAdvertisingSetDriver(
         await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(IAdvertisingSetSink sink, CancellationToken cancellationToken)
     {
-        lock (_lock)
-            _hasEnded = false;
-        foreach (Setting setting in _putBacks.Keys.ToArray())
-            await PutBackAsync(setting, cancellationToken).ConfigureAwait(false);
+        var run = new Run(this, sink);
+        Run? previous;
+        Run? beforePrevious;
         lock (_lock)
         {
-            // The end of the earlier run was reported late, while a setting was put back: it ends this start too
-            if (_hasEnded)
-                return;
-            Run = _nextRun();
+            previous = _run;
+            beforePrevious = _previousRun;
+            _run = run;
+            _previousRun = previous;
         }
-        _mayAdvertise = true;
         try
         {
-            await RunEnableAsync(enabled: true, cancellationToken).ConfigureAwait(false);
+            foreach (Setting setting in _putBacks.Keys.ToArray())
+                await PutBackAsync(setting, cancellationToken).ConfigureAwait(false);
+            lock (_lock)
+            {
+                // The end of the previous run was reported late, while a setting was put back: it ended this one too
+                if (run.HasEnded)
+                    return;
+                run.IsSent = true;
+            }
+            _mayAdvertise = true;
+            await RunEnableAsync(enabled: true, cancellationToken, onAccepted: () => MarkStarted(run))
+                .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is BleException { NativeCode: not null } or OperationCanceledException)
+        catch (BleException e) when (run.IsSent && e.NativeCode is null)
         {
-            // Refused, or cancelled before it was sent; after any other failure the controller may advertise
-            _mayAdvertise = false;
+            // The controller may advertise
+            MarkStarted(run);
             throw;
         }
+        catch
+        {
+            // Refused, or not sent at all: the controller knows only the runs before
+            _mayAdvertise = false;
+            lock (_lock)
+            {
+                _run = previous;
+                _previousRun = beforePrevious;
+            }
+            throw;
+        }
+    }
+
+    private void MarkStarted(Run run)
+    {
+        // Not under the lock, as the broadcaster ends runs under its own
+        int number = _nextRun();
+        lock (_lock)
+            run.Number ??= number;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -115,34 +140,57 @@ internal sealed class HciHostAdvertisingSetDriver(
         _mayAdvertise = false;
     }
 
-    /// <summary> A central connected through the set, which stopped </summary>
-    /// <param name="link"> The link to the central </param>
-    /// <param name="lastRun"> The last run the link can have come through </param>
-    public void OnStoppedByConnection(ICentralConnectionDriver link, int lastRun)
+    /// <summary> The controller reported the end of the set; finds the run that ended </summary>
+    /// <remarks> The controller answers a start before it reports what came of it, so an end reported before that answer is the one of the previous run </remarks>
+    /// <param name="lastRun"> The last run the central can have connected through, when its link was reported already </param>
+    /// <returns> The run, or null when its end was reported before </returns>
+    public Run? EndRun(int? lastRun)
     {
         lock (_lock)
         {
-            // The app may have stopped and started the set since the link came up; the new run goes on
-            if (Run > lastRun)
-                return;
-            _hasEnded = true;
+            if (_run is not { } run)
+                return null;
+            bool isCurrent = run.Number is { } number && (lastRun is null || number <= lastRun);
+            if (!isCurrent && _previousRun is { HasEnded: false } previous)
+                run = previous;
+            if (run.HasEnded || !run.IsSent)
+                return null;
+            run.HasEnded = true;
+            return run;
         }
-        _sink.OnStoppedByConnection(link);
+    }
+
+    /// <summary> Who learns of the end of a run. While the next one is not sent yet, that one: it does not go on air any more </summary>
+    private IAdvertisingSetSink EndedSink(Run ended)
+    {
+        lock (_lock)
+        {
+            if (_run is not { IsSent: false } next || !ReferenceEquals(ended, _previousRun))
+                return ended.Sink;
+            next.HasEnded = true;
+            return next.Sink;
+        }
     }
 
     /// <summary> The controller stopped the set because of an error </summary>
     public void OnFailed(BleException error)
     {
-        lock (_lock)
-            _hasEnded = true;
-        _sink.OnFailed(error);
+        if (EndRun(lastRun: null) is { } run)
+            EndedSink(run).OnFailed(error);
     }
 
     /// <summary> The controller is lost, and the set with it </summary>
     public void OnTransportFailed(Exception exception)
     {
         _transportFailed = true;
-        OnFailed(new BleException("The HCI transport failed while advertising", exception));
+        Run? run;
+        lock (_lock)
+        {
+            run = _run;
+            if (run is not null)
+                run.HasEnded = true;
+        }
+        run?.Sink.OnFailed(new BleException("The HCI transport failed while advertising", exception));
     }
 
     /// <summary> The data must fit the controller and one command </summary>
@@ -379,7 +427,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             )
             .ConfigureAwait(false);
 
-    private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken) =>
+    private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken, Action? onAccepted = null) =>
         await _device
             .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
                 new HciLeSetExtendedAdvertisingEnableCommand
@@ -391,7 +439,29 @@ internal sealed class HciHostAdvertisingSetDriver(
                     MaxExtendedAdvertisingEvents = new byte[1],
                 },
                 enabled ? "start advertising" : "stop advertising",
-                cancellationToken
+                cancellationToken,
+                onAccepted
             )
             .ConfigureAwait(false);
+
+    /// <summary> The set from one start to its end; the fields are guarded by the lock of the set </summary>
+    internal sealed class Run(HciHostAdvertisingSetDriver set, IAdvertisingSetSink sink)
+    {
+        private readonly HciHostAdvertisingSetDriver _set = set;
+
+        public IAdvertisingSetSink Sink { get; } = sink;
+
+        /// <summary> Whether the start command was sent, or waits to be </summary>
+        public bool IsSent { get; set; }
+
+        /// <summary> The place among the runs of all sets; null until the controller took the start </summary>
+        public int? Number { get; set; }
+
+        /// <summary> Whether its end was reported </summary>
+        public bool HasEnded { get; set; }
+
+        /// <summary> The link of the central that ended this run was reported </summary>
+        public void OnStoppedByConnection(ICentralConnectionDriver link) =>
+            _set.EndedSink(this).OnStoppedByConnection(link);
+    }
 }
