@@ -41,4 +41,50 @@ public sealed class AcceptedCommandTests
         await controller.PushAsync(FakeController.CommandStatus(HciOpCode.None));
         calls.ShouldBe(expected);
     }
+
+    /// <summary> A command with the same opcode waits until the first one is answered, and each gets its own answer </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task TheNextCommandWithTheSameOpcode_GetsOnlyItsOwnAnswer(bool isFirstAccepted, bool isSecondAccepted)
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        await device.InitializeAsync(Token);
+        controller.Hold(FakeAdvertisingSets.Remove);
+        controller.StartRecording();
+        int[] calls = [0, 0];
+
+        Task first = RemoveAsync(0);
+        await controller.WaitForCommandAsync(FakeAdvertisingSets.Remove);
+        Task second = RemoveAsync(1);
+        await controller.PushAsync(isFirstAccepted ? Accepted : Refused);
+        await controller.WaitForCommandAsync(FakeAdvertisingSets.Remove, occurrence: 2);
+        await controller.PushAsync(isSecondAccepted ? Accepted : Refused);
+
+        (await SucceedsAsync(first)).ShouldBe(isFirstAccepted);
+        (await SucceedsAsync(second)).ShouldBe(isSecondAccepted);
+        calls.ShouldBe([isFirstAccepted ? 1 : 0, isSecondAccepted ? 1 : 0]);
+
+        Task RemoveAsync(byte handle) =>
+            device.Host.QueryCommandCompletionAsync<HciLeRemoveAdvertisingSetCommand, HciLeRemoveAdvertisingSetResult>(
+                new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = handle },
+                timeout: null,
+                () => calls[handle]++,
+                Token
+            );
+    }
+
+    private static async Task<bool> SucceedsAsync(Task command)
+    {
+        try
+        {
+            await command;
+            return true;
+        }
+        catch (HciCommandFailedException)
+        {
+            return false;
+        }
+    }
 }
