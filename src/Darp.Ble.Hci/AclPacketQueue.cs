@@ -32,10 +32,10 @@ namespace Darp.Ble.Hci;
 /// after it take longer in proportion to how late they come. A pause delays the report by its length.
 /// <para/>
 /// A link that works is still reported in two cases. The first is that only the thread that reads the events is blocked,
-/// e.g. by a logger, for longer than the limit. In the second, the link was already silent for nearly its whole limit, and
-/// then the process stands still several times, with too little time in between to handle a single event. The queue counts
-/// looks and not the time the process ran, so six long pauses are enough for that, and three if the last one is so short
-/// that its look is on time (up to <see cref="MaxLookInterval"/>).
+/// e.g. by a logger, for longer than the limit. In the second, the process stands still several times in a row, with too
+/// little time in between to handle a single event. The queue counts looks and not the time the process ran. So if the
+/// link was already silent for nearly its whole limit, six long pauses are enough, or three if the last one is so short
+/// that its look is on time (up to <see cref="MaxLookInterval"/>). Each further pause makes up for one second of silence.
 /// <para/>
 /// One thread at a time sends: it takes packets under the lock and hands them off and to the transport outside it, so
 /// the hand-off callbacks never run under the queue's lock and the packets keep their order. The callback of a frame always
