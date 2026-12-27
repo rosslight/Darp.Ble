@@ -186,5 +186,18 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     {
         _device.Host.TransportFailed -= OnTransportFailed;
         _subscription.Dispose();
+        HciHostCentralLink[] links;
+        lock (_lock)
+        {
+            links = [.. _links.Values];
+            _links.Clear();
+        }
+        // The controller did not take these down. The core let go of them, though handlers may still run: their ATT
+        // timeouts must not disconnect them later
+        foreach (HciHostCentralLink link in links)
+        {
+            link.LinkDown(new DisconnectInfo(DisconnectReason.LocalRequest));
+            link.Dispose();
+        }
     }
 }

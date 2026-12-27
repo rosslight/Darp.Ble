@@ -114,12 +114,15 @@ public sealed class ConnectedCentral
             throw BleException.TakeDownFailed(failure);
     }
 
-    /// <summary> Ends the connection and waits until its handlers returned and its states were disposed </summary>
-    internal Task ReleaseAsync()
+    /// <summary> Ends the connection like <see cref="DisconnectAsync"/>, but only logs when the backend could not take the link down </summary>
+    internal Task EndAsync()
     {
         End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
-        return _released.Task;
+        return _disconnected.Task;
     }
+
+    /// <summary> Completes after the link is down, once the handlers returned and the states were disposed </summary>
+    internal Task Released => _released.Task;
 
     /// <summary> The address as logs and spans may show it </summary>
     internal object Peer { get; }
@@ -296,8 +299,7 @@ public sealed class ConnectedCentral
             try
             {
                 // Off the driver's thread: a handler may block before its first await
-                T result = await Task.Run(async () => await handler(lifetime).ConfigureAwait(false), lifetime)
-                    .ConfigureAwait(false);
+                T result = await Task.Run(() => InvokeAsync(handler, lifetime), lifetime).ConfigureAwait(false);
                 Telemetry.Finish(activity, Telemetry.Success);
                 return result;
             }
@@ -327,6 +329,12 @@ public sealed class ConnectedCentral
         {
             _handlers.Exit();
         }
+    }
+
+    private async Task<T> InvokeAsync<T>(Func<CancellationToken, ValueTask<T>> handler, CancellationToken lifetime)
+    {
+        using HandlerScope scope = HandlerScope.Enter(_peripheral);
+        return await handler(lifetime).ConfigureAwait(false);
     }
 
     /// <summary> Ends the connection exactly once; the first reason wins </summary>
@@ -442,6 +450,8 @@ public sealed class ConnectedCentral
             states = [.. _states.Values];
             _states.Clear();
         }
+        // A state may close the adapter too, e.g. a session that shuts the app down
+        using HandlerScope scope = HandlerScope.Enter(_peripheral);
         foreach (object state in states)
         {
             try

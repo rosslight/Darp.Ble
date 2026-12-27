@@ -12,6 +12,9 @@ public sealed class BleAdapter : IAsyncDisposable
 {
     private readonly IBleAdapterDriver _driver;
     private readonly ILogger _logger;
+
+    // Closing completes without the app's handlers, which may still return then; the disposal waits for them too
+    private readonly Lazy<Task> _closing;
     private readonly Lazy<Task> _disposal;
     private readonly BleObserver? _observer;
     private readonly BleBroadcaster? _broadcaster;
@@ -34,6 +37,7 @@ public sealed class BleAdapter : IAsyncDisposable
         Name = name;
         _driver = driver;
         _logger = logger;
+        _closing = new Lazy<Task>(CloseAsync);
         _disposal = new Lazy<Task>(DisposeCoreAsync);
         // Connecting needs scanning, and accepting connections needs advertising
         if (driver.Central is not null && driver.Observer is null)
@@ -111,11 +115,30 @@ public sealed class BleAdapter : IAsyncDisposable
     }
 
     /// <summary> Closes the adapter: ends its scans, advertising and connections, disconnects its centrals, then releases its driver. Calling it again waits for the same disposal </summary>
-    /// <remarks> Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer </remarks>
-    /// <returns> A task that completes once the driver is disposed </returns>
-    public ValueTask DisposeAsync() => new(_disposal.Value);
+    /// <remarks>
+    /// Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer.
+    /// It also waits until the handlers of hosted services returned and the states of the centrals were disposed, unless one
+    /// of them calls it: such a call waits for everything but them, so a handler can close its own adapter.
+    /// Handlers of two adapters that each close the other's adapter wait for each other
+    /// </remarks>
+    /// <returns> A task that completes once the driver is disposed, and the handlers returned </returns>
+    public ValueTask DisposeAsync()
+    {
+        // Handlers never wait for handlers: neither for itself nor for another one that closes the adapter too
+        bool isInHandler = _peripheral is not null && HandlerScope.IsInside(_peripheral);
+        return new ValueTask(isInHandler ? _closing.Value : _disposal.Value);
+    }
 
     private async Task DisposeCoreAsync()
+    {
+        var steps = new DisposalSteps();
+        await steps.RunAsync(() => _closing.Value).ConfigureAwait(false);
+        if (_peripheral is not null)
+            await steps.RunAsync(_peripheral.WhenHandlersReturnedAsync).ConfigureAwait(false);
+        steps.ThrowIfAnyFailed();
+    }
+
+    private async Task CloseAsync()
     {
         var steps = new DisposalSteps();
         // Nothing new may start while the adapter shuts down

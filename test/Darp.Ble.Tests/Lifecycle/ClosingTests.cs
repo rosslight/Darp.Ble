@@ -24,6 +24,110 @@ public sealed class ClosingTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task AHandler_CanCloseItsAdapter_WhileOthersStillWaitForTheHandlerAndItsState()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var state = new DisposableState(() => ValueTask.CompletedTask);
+        BleAdapter adapter = await HostAsync(
+            async (adapter, central, _) =>
+            {
+                central.GetOrAddState(() => state);
+                await adapter.DisposeAsync();
+                closed.SetResult();
+                await release.Task;
+            }
+        );
+        Write(Connect(1));
+
+        await closed.Task.WithWatchdog();
+
+        _driver.DisposeCount.ShouldBe(1);
+        Task closing = adapter.DisposeAsync().AsTask();
+        closing.IsCompleted.ShouldBeFalse();
+        state.IsDisposed.ShouldBeFalse();
+        release.SetResult();
+        await closing.WithWatchdog();
+        state.IsDisposed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task HandlersOfSeveralCentrals_CanCloseTheirAdapterAtTheSameTime()
+    {
+        var running = 0;
+        var allRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        BleAdapter adapter = await HostAsync(
+            async (adapter, _, _) =>
+            {
+                if (Interlocked.Increment(ref running) == 2)
+                    allRunning.SetResult();
+                await allRunning.Task;
+                await adapter.DisposeAsync();
+            }
+        );
+
+        Write(Connect(1));
+        Write(Connect(2));
+        await allRunning.Task.WithWatchdog();
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+    }
+
+    [Fact]
+    public async Task AState_CanCloseItsAdapterWhenItIsDisposed()
+    {
+        BleAdapter adapter = await HostAsync((_, _, _) => Task.CompletedTask);
+        Connect(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        DisposableState state = central.GetOrAddState(() => new DisposableState(adapter.DisposeAsync));
+
+        await central.DisconnectAsync(Token);
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        state.IsDisposed.ShouldBeTrue();
+    }
+
+    /// <summary> Only the handler itself cannot be waited for; what it started and left behind waits like everyone else </summary>
+    [Fact]
+    public async Task WorkAHandlerLeftBehind_WaitsForTheHandlersWhenItClosesTheAdapter()
+    {
+        var firstReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task closing = Task.CompletedTask;
+        TestCentralConnection first = Connecting(1);
+        BleAdapter adapter = await HostAsync(
+            async (adapter, central, _) =>
+            {
+                if (central.Address != first.Address)
+                {
+                    secondStarted.SetResult();
+                    await release.Task;
+                    return;
+                }
+                closing = CloseLaterAsync(adapter);
+            }
+        );
+        async Task CloseLaterAsync(BleAdapter toClose)
+        {
+            await firstReturned.Task;
+            await toClose.DisposeAsync();
+        }
+        _peripheral.Sink.OnCentralConnected(first);
+        await _peripheral.Sink.OnWriteRequest(first, _peripheral.AddedCharacteristic, new byte[] { 1 }).WithWatchdog();
+        Write(Connect(2));
+        await secondStarted.Task.WithWatchdog();
+
+        firstReturned.SetResult();
+        await Watchdog.UntilAsync(() => _driver.DisposeCount == 1);
+
+        closing.IsCompleted.ShouldBeFalse();
+        release.SetResult();
+        await closing.WithWatchdog();
+        await adapter.DisposeAsync();
+    }
+
     /// <summary> E.g. a handler that closes a file with a blocking call once its token is cancelled </summary>
     [Theory]
     [InlineData(true)]

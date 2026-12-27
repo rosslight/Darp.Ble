@@ -33,7 +33,7 @@ public sealed class BlePeripheral
     // One queue per WatchCentralsAsync loop; written under the lock, so a central is queued in the order it connected
     private readonly List<ItemQueue<ConnectedCentral>> _watchers = [];
 
-    // Set once disposal disconnected every central; a central reported later goes with the driver
+    // Set once closing disconnected every central; a central reported later goes with the driver
     private bool _drained;
 
     // The GAP identity; changes are serialized and committed once the driver took them
@@ -395,7 +395,7 @@ public sealed class BlePeripheral
         }
     }
 
-    /// <summary> Waits for publications in flight, then disconnects every central and waits until its handlers returned and its states were disposed </summary>
+    /// <summary> Waits for publications in flight, then disconnects every central; their handlers may still be returning afterwards </summary>
     internal async Task DisposeAsync()
     {
         CloseAdmission();
@@ -405,16 +405,25 @@ public sealed class BlePeripheral
             ConnectedCentral[] centrals;
             lock (_lock)
             {
-                centrals = [.. _centrals.Values];
+                centrals = [.. _centrals.Values.Where(central => !central.Disconnected.IsCompleted)];
                 if (centrals.Length == 0)
                 {
                     _drained = true;
                     return;
                 }
             }
-            // Every central starts ending before any is awaited, so a slow handler delays nobody else's end
-            await Task.WhenAll(centrals.Select(central => central.ReleaseAsync())).ConfigureAwait(false);
+            // Every central starts ending before any is awaited, so one out of range delays nobody else's end
+            await Task.WhenAll(centrals.Select(central => central.EndAsync())).ConfigureAwait(false);
         }
+    }
+
+    /// <summary> Waits until the handlers of every central returned and its states were disposed; call it after <see cref="DisposeAsync"/>, when no central is added any more </summary>
+    internal async Task WhenHandlersReturnedAsync()
+    {
+        ConnectedCentral[] centrals;
+        lock (_lock)
+            centrals = [.. _centrals.Values];
+        await Task.WhenAll(centrals.Select(central => central.Released)).ConfigureAwait(false);
     }
 
     private void EnsureGapIdentity()
