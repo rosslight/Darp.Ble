@@ -137,6 +137,23 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _reported.ShouldBe([Stalled]);
     }
 
+    /// <summary> Two looks found the link over its limit of 10 s, which says nothing about the new one </summary>
+    [Fact]
+    public void AnUpdateThatRaisesTheLimitOfAnOverdueLink_NeedsEveryLookAfterTheNewLimit()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+        _time.Run(TimeSpan.FromSeconds(11.5));
+
+        Update(queue, Usual with { SupervisionTimeout = TimeSpan.FromSeconds(12) });
+        _time.Run(TimeSpan.FromSeconds(0.5) + Confirmation - Rest);
+        _reported.ShouldBeEmpty();
+        _time.Run(Rest);
+
+        _reported.ShouldBe([Stalled]);
+    }
+
     /// <summary> The packet started when the link had 32 s for it, so it gets the new 10 s from the update on, but no more than 32 s </summary>
     [Theory]
     [InlineData(12, 22)]

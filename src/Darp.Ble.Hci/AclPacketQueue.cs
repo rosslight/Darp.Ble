@@ -611,7 +611,11 @@ internal sealed class AclPacketQueue : IDisposable
             if (limit < _limit && fromNow < Deadline)
                 Deadline = fromNow;
             else if (limit > _limit && fromStart > Deadline)
+            {
                 Deadline = fromStart;
+                // The looks so far only found the link past its old deadline
+                OverdueLooks = 0;
+            }
             _limit = limit;
         }
 
