@@ -42,7 +42,7 @@ public sealed class HeldBackCommandTests
     [InlineData(true)] // A central connects before the slow answer, so the set starts again only once it left
     public async Task AChangeOfAnAdvertisingSet_IsUndone_AlsoWhenTheControllerAnswersSlowly(bool isCentralConnecting)
     {
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
@@ -89,7 +89,7 @@ public sealed class HeldBackCommandTests
     [Fact]
     public async Task AScanWhoseSettingsWereChanged_GoesOn_AlsoWhenTheControllerAnswersSlowly()
     {
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
@@ -116,7 +116,7 @@ public sealed class HeldBackCommandTests
     [Fact]
     public async Task AdvertisingDataWithoutAnAnswer_AreTakenBack_AlsoWhenTheyWereSentLate()
     {
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var controller = new FakeController();
         var sets = new FakeAdvertisingSets(controller);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
@@ -145,7 +145,7 @@ public sealed class HeldBackCommandTests
     [Fact]
     public async Task ADisconnect_IsSent_AlsoWhenItStartedSoonAfterOneWithoutAnAnswer()
     {
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         ConnectedPeripheral first = await HciAdapter.ConnectAsync(adapter, controller, handle: 1);
@@ -170,7 +170,7 @@ public sealed class HeldBackCommandTests
     public async Task ACommandThatWasHeldBack_DoesNotKeepADisconnectFromBeingSent_WhenItGetsNoAnswerEither()
     {
         const HciOpCode setAddress = HciOpCode.HCI_LE_Set_Random_Address;
-        var time = new FakeTimeProvider();
+        var time = new LockingFakeTimeProvider();
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
@@ -194,6 +194,48 @@ public sealed class HeldBackCommandTests
 
         await disconnecting.WithWatchdog();
         await Should.ThrowAsync<BleException>(second.WithWatchdog());
+    }
+
+    /// <summary>
+    /// A known limit, not a goal: the command that was held back uses most of its timeout, and its answer leaves no room, as
+    /// after any slow command. The disconnect behind it is never sent
+    /// </summary>
+    [Fact]
+    public async Task KnownLimit_ADisconnectBehindASlowHeldBackCommand_IsNotSent_WhenTheAnswerLeavesNoRoom()
+    {
+        const HciOpCode setAddress = HciOpCode.HCI_LE_Set_Random_Address;
+        var time = new LockingFakeTimeProvider();
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
+        controller.StartRecording();
+        controller.Answer(setAddress, _ => [Room]);
+        Task lost = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.WaitForCommandAsync(setAddress).WithWatchdog();
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<BleException>(lost.WithWatchdog());
+
+        // At 5 s, and sent at 7.5 s
+        Task heldBack = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await Task.Delay(50, Token);
+        time.Advance(TimeSpan.FromSeconds(2.5));
+        await controller.WaitForCommandAsync(setAddress, occurrence: 2).WithWatchdog();
+        time.Advance(TimeSpan.FromSeconds(0.5));
+        // At 8 s
+        Task disconnecting = connection.DisconnectAsync(Token);
+        await Task.Delay(50, Token);
+        time.Advance(TimeSpan.FromSeconds(3.5));
+        // At 11.5 s; without the time it was held back the command would have ended at 10 s
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("00052000"));
+        Exception? heldBackFailure = await Record.ExceptionAsync(() => heldBack.WithWatchdog());
+        time.Advance(TimeSpan.FromSeconds(1.5));
+        Exception? disconnectFailure = await Record.ExceptionAsync(() => disconnecting.WithWatchdog());
+        // The adapter closes before the asserts, as it needs the clock when they fail
+        await HciAdapter.TimeOutAsync(adapter.DisposeAsync().AsTask(), time);
+
+        heldBackFailure.ShouldBeNull();
+        disconnectFailure.ShouldBeAssignableTo<BleException>();
+        controller.Commands.ShouldNotContain(Disconnect);
     }
 
     private static HciMessage Down(ushort handle) =>

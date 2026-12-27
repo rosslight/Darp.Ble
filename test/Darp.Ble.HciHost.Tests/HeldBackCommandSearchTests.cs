@@ -8,7 +8,6 @@ using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -22,6 +21,9 @@ public sealed class HeldBackCommandSearchTests
     private const HciOpCode Lost = HciOpCode.HCI_LE_Set_Random_Address;
     private const HciOpCode Other = HciOpCode.HCI_Set_Event_Mask;
     private const int Never = -1;
+
+    // Every unrelated command ends long before, 5 s after its start; one that does not counts as not answered
+    private const int LastStep = 200;
     private static readonly int[] LostSentAt = [0, 40];
     private static readonly int[] LateAnswer = [Never, 54, 64];
     private static readonly bool[] HasLateAnswerRoom = [true, false];
@@ -78,7 +80,7 @@ public sealed class HeldBackCommandSearchTests
         List<Run> runs = [.. timings.Select(timing => new Run(timing))];
         foreach (Run run in runs)
             await run.OpenAsync();
-        for (var step = 0; !runs.TrueForAll(run => run.IsUnrelatedCompleted); step++)
+        for (var step = 0; step < LastStep && !runs.TrueForAll(run => run.IsUnrelatedCompleted); step++)
         {
             foreach (Run run in runs)
                 run.Start(step);
@@ -119,7 +121,7 @@ public sealed class HeldBackCommandSearchTests
         private static readonly HciMessage Room = FakeController.CommandStatus(HciOpCode.None);
         private static readonly HciMessage NoRoom = HciMessage.CommandCompleteEventToHost("000000");
 
-        private readonly FakeTimeProvider _time = new();
+        private readonly LockingFakeTimeProvider _time = new();
         private readonly FakeController _controller = new();
         private readonly ConcurrentBag<Task> _running = [];
         private HciDevice? _device;
