@@ -11,7 +11,60 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> A change of settings that is refused leaves what ran before as it was, and the app sees what the controller does </summary>
 public sealed class RefusedSettingsTests
 {
+    private static readonly AdvertisingData Earlier = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x06 });
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(10)] // Below the 20 ms of the specification: refused before the controller learns of it
+    [InlineData(50)] // Refused by the controller
+    public async Task ParametersTheControllerDoesNotTake_LeaveTheSetAdvertisingAsBefore(int intervalMs)
+    {
+        await using var controller = new FakeController();
+        // 100 ms
+        var sets = new FakeAdvertisingSets(controller) { ShortestInterval = 160 };
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        AdvertisingParameters parameters = set.Parameters;
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        TimeSpan interval = TimeSpan.FromMilliseconds(intervalMs);
+
+        await Should.ThrowAsync<Exception>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(
+                parameters with
+                {
+                    MinPrimaryAdvertisingInterval = interval,
+                    MaxPrimaryAdvertisingInterval = interval,
+                },
+                Token
+            )
+        );
+
+        set.Parameters.ShouldBe(parameters);
+        sets.Sent(0).ShouldBe(sent);
+    }
+
+    /// <summary> The controller takes the parameters, but refuses to start: scannable extended advertising needs a scan response </summary>
+    [Fact]
+    public async Task ParametersTheControllerDoesNotStartWith_LeaveTheSetAdvertisingAsBefore()
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        AdvertisingParameters parameters = set.Parameters;
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+
+        await Should.ThrowAsync<BleException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(
+                new AdvertisingParameters { Type = BleEventType.Scannable },
+                Token
+            )
+        );
+
+        set.Parameters.ShouldBe(parameters);
+        sets.Sent(0).ShouldBe(sent);
+    }
 
     [Theory]
     [InlineData(41)] // Above the 40.96 s of the specification: refused before the controller learns of it
@@ -72,4 +125,13 @@ public sealed class RefusedSettingsTests
     /// <summary> One legacy report; the number is the last byte of its data </summary>
     private static HciMessage Report(byte number) =>
         HciMessage.LeEventToHost($"0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C00120200{number:X2}");
+
+    private static Task<AdvertisingSet> StartAsync(BleAdapter adapter, BleEventType type) =>
+        adapter.Broadcaster.StartAdvertisingAsync(
+            Earlier,
+            TimeSpan.FromSeconds(1),
+            type,
+            scanResponseData: type.HasFlag(BleEventType.Scannable) ? Earlier : null,
+            cancellationToken: Token
+        );
 }

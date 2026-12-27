@@ -8,7 +8,7 @@ namespace Darp.Ble.Gap;
 
 /// <summary> An advertising set: what an adapter advertises, and how </summary>
 /// <remarks>
-/// Its operations run one at a time. Its state changes only after the backend accepted a change.
+/// Its operations run one at a time. Its state changes only after the backend accepted a change; a change that is refused leaves the set as it was.
 /// After a start or stop that failed, the backend may advertise or not, so the next operation that depends on it stops the set first.
 /// A central that connects through the set stops it; with autoRestart the set starts again once that central disconnected.
 /// A set the backend stopped because of an error, e.g. the radio turned off, stays stopped until it is started again
@@ -148,7 +148,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new parameters </remarks>
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels the change </param>
-    /// <returns> A task that completes once the parameters apply. If starting again fails, the set stays stopped </returns>
+    /// <returns> A task that completes once the parameters apply. When it fails, the set advertises again as before; only when that fails too, which is logged, it stays stopped </returns>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -159,11 +159,20 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return RunAsync(
             async () =>
             {
+                AdvertisingParameters previous = Parameters;
                 bool stopped = await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-                await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
-                Parameters = parameters;
-                if (stopped)
-                    await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
+                    Parameters = parameters;
+                    if (stopped)
+                        await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch when (stopped)
+                {
+                    await TryAdvertiseAgainAsync(previous).ConfigureAwait(false);
+                    throw;
+                }
             },
             cancellationToken
         );
@@ -402,6 +411,23 @@ public sealed class AdvertisingSet : IAsyncDisposable
             throw;
         }
         _logger.LogAdvertisingStarted(RandomAddress);
+    }
+
+    /// <summary> Starts a set again that was stopped for a change of its parameters which failed. A failure is only logged, as the caller throws the one of the change </summary>
+    private async Task TryAdvertiseAgainAsync(AdvertisingParameters previous)
+    {
+        try
+        {
+            // The change may have failed as late as the start, or without an answer
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            Parameters = previous;
+            await _driver.SetParametersAsync(previous, CancellationToken.None).ConfigureAwait(false);
+            await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogAdvertisingNotResumed(RandomAddress, e);
+        }
     }
 
     /// <summary> Stops the set if it advertises, or may do so after a failure; a restart that waits for a central stays pending </summary>

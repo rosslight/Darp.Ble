@@ -133,6 +133,7 @@ A queue holds 10,000 advertisements and drops the oldest when full. `ScanAsync(n
 ### Advertise
 
 `adapter.Broadcaster.StartAdvertisingAsync(data, interval)` starts an advertising set right away; `CreateAdvertisingSetAsync(parameters, data)` creates one to start later. Disposing the set stops advertising and only logs when that fails; `StopAsync` throws.
+The data can change while the set advertises. `SetAdvertisingParametersAndRestartAsync` restarts it with other parameters, and a change that is refused leaves it advertising as before.
 
 ```csharp
 await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertisingAsync(

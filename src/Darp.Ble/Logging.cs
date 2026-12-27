@@ -157,6 +157,14 @@ internal static partial class Logging
     );
 
     [LoggerMessage(
+        EventId = 1205,
+        EventName = "AdvertisingNotResumed",
+        Level = LogLevel.Warning,
+        Message = "The parameters of advertising set {Address} could not change, and it could not start again with the earlier ones"
+    )]
+    public static partial void LogAdvertisingNotResumed(this ILogger logger, BleAddress address, Exception exception);
+
+    [LoggerMessage(
         EventId = 1300,
         EventName = "Connecting",
         Level = LogLevel.Debug,

@@ -63,6 +63,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again after its central disconnected |
 | 1203 | AdvertisingFailed | Warning | Advertising set {Address} stopped because of an error |
 | 1204 | AdvertisingCleanupFailed | Warning | Stopping or removing the disposed advertising set {Address} failed |
+| 1205 | AdvertisingNotResumed | Warning | The parameters of advertising set {Address} could not change, and it could not start again with the earlier ones |
 | 1300 | Connecting | Debug | Connecting to {Address} |
 | 1301 | Connected | Debug | Connected to {Address} |
 | 1302 | ConnectFailed | Warning | Connecting to {Address} failed: {Kind} |

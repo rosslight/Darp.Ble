@@ -1,6 +1,8 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Advertising;
@@ -113,9 +115,10 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenStartingAgainFails_LeavesTheSetStopped()
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenItCannotGoOnAsBeforeEither_LeavesTheSetStopped()
     {
-        await using BleAdapter adapter = await OpenAsync();
+        var loggerFactory = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory: loggerFactory);
         AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
             AdvertisingData.Empty,
             TimeSpan.FromSeconds(1),
@@ -129,7 +132,10 @@ public sealed class BleBroadcasterTests
         _driver.Failing.Clear();
         await set.StartAsync(Token);
 
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "start"]);
+        // Starting with the earlier parameters fails too
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters", "stop", "start"]);
+        set.Parameters.MinPrimaryAdvertisingInterval.ShouldBe(TimeSpan.FromSeconds(1));
+        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1205).ShouldBe(1);
     }
 
     [Fact]
@@ -379,12 +385,14 @@ public sealed class BleBroadcasterTests
 
     private async Task<BleAdapter> OpenAsync(
         Capabilities features = Capabilities.None,
-        Scanning.TestObserverDriver? observer = null
-    ) => (await OpenWithDriverAsync(features, observer)).Adapter;
+        Scanning.TestObserverDriver? observer = null,
+        ILoggerFactory? loggerFactory = null
+    ) => (await OpenWithDriverAsync(features, observer, loggerFactory)).Adapter;
 
     private async Task<(BleAdapter Adapter, TestAdapterDriver Driver)> OpenWithDriverAsync(
         Capabilities features = Capabilities.None,
-        Scanning.TestObserverDriver? observer = null
+        Scanning.TestObserverDriver? observer = null,
+        ILoggerFactory? loggerFactory = null
     )
     {
         var adapterDriver = new TestAdapterDriver
@@ -393,7 +401,7 @@ public sealed class BleBroadcasterTests
             Broadcaster = _driver,
             Observer = observer,
         };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)));
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)), loggerFactory);
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return (await adapters[0].OpenAsync(Token), adapterDriver);
     }
