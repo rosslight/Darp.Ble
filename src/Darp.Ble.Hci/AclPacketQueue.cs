@@ -8,10 +8,9 @@ namespace Darp.Ble.Hci;
 
 /// <summary>
 /// Sends L2CAP frames in ACL packets as far as the controller's buffers allow.
-/// Links take turns at packets. Each link splits one frame at a time, so the packets of two frames of the same link never
-/// interleave; the peer reassembles per link, so those of different links may. Answers to the peer's ATT and signalling
-/// requests go before the other frames of their link, and links with an answer go before the others.
-/// A frame is handed off once its first packet got a buffer; from then on it is sent completely while its link is up.
+/// One frame at a time is split into packets, so the packets of two frames never interleave. Links take turns at frame
+/// boundaries, and answers to the peer's ATT and signalling requests go before other frames. A frame is handed off once
+/// its first packet got a buffer; from then on it is sent completely while its link is up.
 /// </summary>
 /// <remarks>
 /// A link may fill every buffer, because each one kept back would slow it down. The packets of a peer that accepts no data
@@ -68,7 +67,7 @@ internal sealed class AclPacketQueue : IDisposable
     private readonly Lock _lock = new();
     private readonly List<Link> _links = [];
 
-    // The link whose packet goes next, so the links take turns
+    // The link whose frame goes next, so the links take turns
     private int _nextLink;
 
     // The controller's ACL buffers this host may still fill
@@ -186,8 +185,9 @@ internal sealed class AclPacketQueue : IDisposable
                 ArrayPool<byte>.Shared.Return(frame);
                 return ValueTask.FromCanceled(cancellationToken.IsCancellationRequested ? cancellationToken : released);
             }
-            // Nothing of the link waits and the frame fits into one buffer: this thread sends it, with no object for the wait
-            bool sendsAtOnce = !_pumping && !link.HasFrame && _freeBuffers > 0 && length <= MaxPacketSize;
+            // Nothing waits and the frame fits into one free buffer: this thread sends it, with no object for the wait
+            bool sendsAtOnce =
+                !_pumping && _freeBuffers > 0 && length <= MaxPacketSize && !_links.Exists(other => other.HasFrame);
             if (sendsAtOnce)
             {
                 _pumping = true;
@@ -480,18 +480,20 @@ internal sealed class AclPacketQueue : IDisposable
         }
     }
 
-    /// <summary> The link whose packet goes next: links with an answer first, and the links take turns </summary>
+    /// <summary> The link whose packet goes next: the rest of a frame, then answers, and the links take turns </summary>
     private Link? NextLink()
     {
         if (_freeBuffers == 0)
             return null;
+        if (_links.Find(link => link.Sending is not null) is { } unfinished)
+            return unfinished;
         foreach (bool answers in (ReadOnlySpan<bool>)[true, false])
         {
             for (var i = 0; i < _links.Count; i++)
             {
                 int index = (_nextLink + i) % _links.Count;
                 Link link = _links[index];
-                if (!(answers ? link.HasAnswer : link.HasFrame))
+                if ((answers ? link.Answers : link.Frames).Count == 0)
                     continue;
                 _nextLink = (index + 1) % _links.Count;
                 return link;
@@ -580,13 +582,10 @@ internal sealed class AclPacketQueue : IDisposable
         /// <summary> How many looks in a row found the link past its deadline </summary>
         public int OverdueLooks { get; set; }
 
-        /// <summary> The frame being split into packets; the link's next frame starts once it is sent completely </summary>
+        /// <summary> The frame being split into packets; only one link has one, and the next frame starts once it is sent completely </summary>
         public Frame? Sending { get; set; }
 
-        /// <summary> Whether an answer waits, also behind the rest of the current frame </summary>
-        public bool HasAnswer => Answers.Count > 0 || Sending is { IsAnswer: true };
-
-        public bool HasFrame => HasAnswer || Sending is not null || Frames.Count > 0;
+        public bool HasFrame => Sending is not null || Answers.Count > 0 || Frames.Count > 0;
 
         /// <summary> The link has its whole limit from now on </summary>
         public void StartWaiting(TimeSpan now)

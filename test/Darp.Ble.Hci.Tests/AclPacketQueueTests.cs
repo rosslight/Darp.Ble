@@ -531,9 +531,9 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets.Count.ShouldBe(buffers);
     }
 
-    /// <summary> The peer reassembles per link, so only the packets of one link have to stay together </summary>
+    /// <summary> A frame that is spread over more connection events than needed slows its link down </summary>
     [Fact]
-    public void LinksTakeTurnsAtPackets_WhileTheFramesOfALinkStayWhole()
+    public void LinksTakeTurnsAtFrames()
     {
         AclPacketQueue queue = CreateQueue(buffers: 2, 1, 2);
         Post(queue, 1, [0x11]);
@@ -545,15 +545,43 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         for (var i = 0; i < 5; i++)
             Complete(queue, _transport.Packets[i].Handle);
 
-        _transport
-            .Packets.Where(packet => packet.Handle is 1)
-            .Select(packet => packet.Text)
-            .ShouldBe(["First:11", "First:A1A2A3A4", "Continuing:A5A6", "First:12"]);
-        _transport
-            .Packets.Where(packet => packet.Handle is 2)
-            .Select(packet => packet.Text)
-            .ShouldBe(["First:21", "First:B1B2B3B4", "Continuing:B5B6"]);
-        _transport.Packets.Take(6).Select(packet => packet.Handle).ShouldBe(new ushort[] { 1, 2, 1, 2, 1, 2 });
+        _transport.Packets.ShouldBe([
+            (1, "First:11"),
+            (2, "First:21"),
+            (1, "First:A1A2A3A4"),
+            (1, "Continuing:A5A6"),
+            (2, "First:B1B2B3B4"),
+            (2, "Continuing:B5B6"),
+            (1, "First:12"),
+        ]);
+    }
+
+    [Fact]
+    public void AnAnswer_WaitsForTheEndOfTheFrameOfAnotherLink_ButGoesBeforeItsNextOne()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, 1, 2);
+        Post(queue, 1, [0xA1, 0xA2, 0xA3, 0xA4, 0xA5]);
+        Post(queue, 1, [0x11]);
+        Post(queue, 2, [0xEE], isAnswer: true);
+
+        Complete(queue, 1);
+        Complete(queue, 1);
+        Complete(queue, 2);
+
+        _transport.Packets.ShouldBe([(1, "First:A1A2A3A4"), (1, "Continuing:A5"), (2, "First:EE"), (1, "First:11")]);
+    }
+
+    /// <summary> The rest of the frame would never be sent if it stayed in the way </summary>
+    [Fact]
+    public void ALinkThatGoesDownWithinItsFrame_LetsTheOthersGoOn()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, 1, 2);
+        Post(queue, 1, [0xA1, 0xA2, 0xA3, 0xA4, 0xA5]);
+        Post(queue, 2, [0x21]);
+
+        queue.Flush(1, new IOException("The link is down"));
+
+        _transport.Packets.ShouldBe([(1, "First:A1A2A3A4"), (2, "First:21")]);
     }
 
     [Fact]
