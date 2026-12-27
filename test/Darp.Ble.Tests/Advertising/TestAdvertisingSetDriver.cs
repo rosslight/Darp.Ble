@@ -26,10 +26,13 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
     /// <summary> Runs while the set stops </summary>
     public Action? OnStopping { get; set; }
 
+    /// <summary> Whether starting never completes, unless it is cancelled </summary>
+    public bool StartHangs { get; set; }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         OnStarting?.Invoke();
-        return Record("start");
+        return StartHangs ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Record("start");
     }
 
     public Task StopAsync(CancellationToken cancellationToken)

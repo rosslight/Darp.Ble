@@ -196,6 +196,31 @@ public sealed class BleBroadcasterTests
         driver.Calls.Count(call => call is "start").ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetThatNeverStartsAgain_StillCloses(bool closesAdapter)
+    {
+        // Not disposed at the end, which would hang where this test fails
+        BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _driver.Sets[0].StartHangs = true;
+        using var cancellation = new CancellationTokenSource();
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token);
+        await cancellation.CancelAsync();
+        // Advertising as before, which does not end either
+        changing.IsCompleted.ShouldBeFalse();
+
+        await (closesAdapter ? adapter.DisposeAsync() : set.DisposeAsync()).AsTask().WithWatchdog();
+
+        await Should.ThrowAsync<OperationCanceledException>(changing.WithWatchdog());
+        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
+    }
+
     [Fact]
     public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
     {

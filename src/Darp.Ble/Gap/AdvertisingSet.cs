@@ -47,6 +47,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // Set by disposal under the operations, so later calls fail
     private bool _isDisposed;
 
+    // Cancelled once the set or its adapter closes: nothing puts the set back on air any more
+    private readonly CancellationTokenSource _closing = new();
+
     // Restarts after a disconnect; disposal waits for them
     private readonly OperationTracker _restarts = new();
 
@@ -151,7 +154,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <summary> Changes how the set advertises; a set that advertises is stopped first and started again afterwards </summary>
     /// <remarks> A set that waits for its central to disconnect before it starts again keeps waiting, and then starts with the new parameters </remarks>
     /// <param name="parameters"> The new parameters </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
+    /// <param name="cancellationToken"> Cancels the change; a set that advertised then still goes on as before, which the call waits for </param>
     /// <returns> A task that completes once the parameters apply. When it fails, a set that advertised goes on as before; only when that fails too, which is logged, it may stay stopped </returns>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
@@ -262,13 +265,14 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
+        var steps = new DisposalSteps();
+        // Closed first: it ends an operation that puts the set back on air, and a central connecting now admits no
+        // restart that disposal would wait for
+        steps.Run(CloseAdmission);
         await _operations.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         lock (_lock)
             _isDisposed = true;
-        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
-        var steps = new DisposalSteps();
-        // Closed first: a central connecting now admits no restart that disposal would wait for
-        steps.Run(CloseAdmission);
         await steps.RunAsync(() => RunCleanupAsync(() => StopCoreAsync(CancellationToken.None))).ConfigureAwait(false);
         _operations.Release();
         await steps.RunAsync(_restarts.CloseAndWaitAsync).ConfigureAwait(false);
@@ -291,11 +295,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
-    /// <summary> The adapter closes: no restart starts any more </summary>
+    /// <summary> The set or its adapter closes: no restart starts any more </summary>
     internal void CloseAdmission()
     {
         _restarts.Close();
         CancelPendingRestart();
+        _closing.Cancel();
     }
 
     /// <summary> A central connected through the set, which stopped. Called on the driver's thread </summary>
@@ -456,21 +461,23 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Undoes a failed change of the parameters of a set that advertised. A failure is only logged, as the caller throws the one of the change </summary>
+    /// <remarks> The caller cannot cancel it, as the set would stay off air; it ends when the set or its adapter closes </remarks>
     private async Task TryAdvertiseAgainAsync(AdvertisingParameters previous)
     {
         try
         {
             // The change may have failed at the stop or at the start, so the set may be on air
-            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            await StopCoreAsync(_closing.Token).ConfigureAwait(false);
             if (Parameters != previous)
             {
-                await _driver.SetParametersAsync(previous, CancellationToken.None).ConfigureAwait(false);
+                await _driver.SetParametersAsync(previous, _closing.Token).ConfigureAwait(false);
                 Parameters = previous;
             }
             // Not when a central connected or the backend failed meanwhile, which ends the set as without the change
             if (IsRestarting)
-                await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
+                await StartCoreAsync(_closing.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
         catch (Exception e)
         {
             _logger.LogAdvertisingNotResumed(RandomAddress, e);
