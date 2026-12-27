@@ -142,8 +142,10 @@ public sealed class BleBroadcaster
         lock (_lock)
             sets = [.. _sets];
         var steps = new DisposalSteps();
-        foreach (AdvertisingSet set in sets)
-            await steps.RunAsync(() => set.DisposeAsync().AsTask()).ConfigureAwait(false);
+        // At once: each set would wait its own timeout for a controller that does not answer
+        await steps
+            .RunAllAsync(sets.Select<AdvertisingSet, Func<Task>>(set => () => set.DisposeAsync().AsTask()))
+            .ConfigureAwait(false);
         steps.ThrowIfAnyFailed();
     }
 }

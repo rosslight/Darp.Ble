@@ -1,5 +1,7 @@
 using Darp.Ble.Data;
+using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
@@ -34,6 +36,38 @@ public sealed class ClosingTests
             );
         }
         await closing.WithWatchdog();
+    }
+
+    [Fact]
+    public async Task ClosingAnAdapterWhoseControllerFellSilent_TakesNoLongerForMoreSetsAndConnections()
+    {
+        var time = new FakeTimeProvider();
+        // Long compared with the steps of the time, so a busy machine does not count as another timeout
+        TimeSpan timeout = TimeSpan.FromSeconds(20);
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, options =>
+            options.Settings = new HciSettings { CommandTimeout = timeout }
+        );
+        await ConnectBothRolesAsync(adapter, controller);
+        for (var i = 0; i < 3; i++)
+        {
+            await adapter.Broadcaster.StartAdvertisingAsync(
+                AdvertisingData.Empty,
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: Token
+            );
+        }
+        controller.Hold(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+
+        DateTimeOffset started = time.GetUtcNow();
+        Task closing = adapter.DisposeAsync().AsTask();
+        await HciAdapter.TimeOutAsync(closing, time);
+        await closing.WithWatchdog();
+
+        // Three for all sets and connections together: stopping the sets, removing them, and the driver's last attempt
+        ((time.GetUtcNow() - started) / timeout).ShouldBeLessThan(4);
+        controller.IsClosed.ShouldBeTrue();
     }
 
     /// <summary> Closing releases the controller while the handler still runs, so the request must not end its link later </summary>
