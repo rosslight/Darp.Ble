@@ -9,6 +9,7 @@ using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using SetEventMask = Darp.Ble.Hci.Payload.Command.HciSetEventMaskCommand;
+using SetLeEventMask = Darp.Ble.Hci.Payload.Command.HciLeSetEventMaskCommand;
 using SetRandomAddress = Darp.Ble.Hci.Payload.Command.HciLeSetRandomAddressCommand;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -155,12 +156,49 @@ public sealed class CommandFlowTests
         time.Advance(TimeSpan.FromSeconds(2));
         await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
         await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
-        time.Advance(TimeSpan.FromSeconds(0.5));
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WaitAsync(Watchdog, Token);
-        time.Advance(TimeSpan.FromSeconds(4.9));
+        Task sent = controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        // In small steps, so little of its timeout is over once it is sent
+        await Testing.Watchdog.UntilAsync(
+            () => sent.IsCompleted,
+            step: () => time.Advance(TimeSpan.FromMilliseconds(10))
+        );
+        time.Advance(TimeSpan.FromSeconds(4.5));
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
 
         (await second.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
+    }
+
+    /// <summary> The missing answer comes, but the command held back for it has to wait on, and others queue behind it </summary>
+    [Theory]
+    [InlineData(false)] // For room
+    [InlineData(true)] // For another command in flight
+    public async Task ACommandBehindOneThatWasHeldBack_IsSent(bool isAnotherInFlight)
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+        // Room for the next command, but no answer
+        controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ => [FakeController.CommandStatus(HciOpCode.None)]);
+        controller.Hold(HciOpCode.HCI_Set_Event_Mask);
+        controller.StartRecording();
+
+        Task heldBack = SetRandomAddressAsync(device, 2);
+        Task inFlight = isAnotherInFlight ? SetEventMaskAsync(device) : Task.CompletedTask;
+        // The missing answer
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost(isAnotherInFlight ? "01052000" : "00052000"));
+        // Long enough for the command to queue again
+        await Task.Delay(50, Token);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Task behind = SetLeEventMaskAsync(device);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost(isAnotherInFlight ? "01010C00" : "010000"));
+        await HciAdapter.TimeOutAsync(Task.WhenAll(heldBack, behind), time);
+
+        await behind.WaitAsync(Watchdog, Token);
+        await inFlight.WaitAsync(Watchdog, Token);
+        await Should.ThrowAsync<TimeoutException>(heldBack.WaitAsync(Watchdog, Token));
     }
 
     [Fact]
@@ -516,6 +554,9 @@ public sealed class CommandFlowTests
 
     private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
         device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, timeout: null, Token);
+
+    private static Task<HciLeSetEventMaskResult> SetLeEventMaskAsync(HciDevice device) =>
+        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciLeSetEventMaskResult>(default, timeout: null, Token);
 
     private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
         HciDevice device,
