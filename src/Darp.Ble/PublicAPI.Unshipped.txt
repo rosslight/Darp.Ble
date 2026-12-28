@@ -110,6 +110,7 @@ Darp.Ble.Connections.DisconnectReason.AttTimeout = 3 -> Darp.Ble.Connections.Dis
 Darp.Ble.Connections.DisconnectReason.LinkLost = 2 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.LocalRequest = 0 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.RemoteRequest = 1 -> Darp.Ble.Connections.DisconnectReason
+Darp.Ble.Connections.DisconnectReason.Stalled = 5 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Connections.DisconnectReason.TransportLost = 4 -> Darp.Ble.Connections.DisconnectReason
 Darp.Ble.Data.AssignedNumbers.AdTypes
 Darp.Ble.Data.AssignedNumbers.AdTypes.AdvertisingInterval = 26 -> Darp.Ble.Data.AssignedNumbers.AdTypes

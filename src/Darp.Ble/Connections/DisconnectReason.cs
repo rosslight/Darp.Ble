@@ -17,4 +17,7 @@ public enum DisconnectReason
 
     /// <summary> The adapter was lost: the transport to it failed, e.g. the dongle was unplugged, or its controller reported a hardware error. Closing the adapter and opening it again sets it up anew </summary>
     TransportLost,
+
+    /// <summary> The other device accepted no data for 10 s, or longer on a connection with long intervals or a long supervision timeout, while another connection needed the adapter's send buffers, which all connections share, so the adapter ended this one </summary>
+    Stalled,
 }

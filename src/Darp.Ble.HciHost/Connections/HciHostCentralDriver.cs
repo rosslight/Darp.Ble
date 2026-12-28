@@ -202,12 +202,12 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
             if (attempt is not null && attempt.WaitsFor(hciEvent))
             {
 #pragma warning disable CA2000 // Whoever takes the link from the attempt owns it
-                attempt.Succeed(new HciHostConnectionDriver(_device, connection, attempt.Sink));
+                attempt.Succeed(new HciHostConnectionDriver(_device, connection, attempt.Sink, _logger));
 #pragma warning restore CA2000
                 return;
             }
 #pragma warning disable CA2000 // Taking the link down disposes it
-            start = AddTakeDown(new HciHostConnectionDriver(_device, connection, sink: null));
+            start = AddTakeDown(new HciHostConnectionDriver(_device, connection, sink: null, _logger));
 #pragma warning restore CA2000
             // The controller's one attempt ended with this link, so the link waited for does not come up any more. Last, as
             // the app may close the adapter once it knows

@@ -82,17 +82,32 @@ public sealed class AclConnection : IDisposable
     /// <summary>Gets the last disconnection reason reported by the controller, if available.</summary>
     public HciCommandStatus? LastDisconnectionReason { get; private set; }
 
+    /// <summary>
+    /// Raised when the controller completed no packet of this connection for 10 s, or longer if the interval, latency or
+    /// supervision timeout of the connection is long, while another connection waits for one of its buffers. They only
+    /// become free when this connection ends, so its owner should disconnect it. Raised again after the same time if
+    /// nothing changed. A pause of the process does not count, unless several follow each other with no time to handle the
+    /// controller's events in between. A busy process raises it later. A handler must not block or throw.
+    /// </summary>
+    public event EventHandler? Stalled;
+
+    internal void OnStalled() => Stalled?.Invoke(this, EventArgs.Empty);
+
     /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
     public TimeSpan SupervisionTimeout { get; internal set; }
 
     internal void OnConnectionUpdateCompleteEvent(HciLeConnectionUpdateCompleteEvent hciEvent)
     {
-        if (hciEvent.Status is HciCommandStatus.Success)
-            SupervisionTimeout = ToSupervisionTimeout(hciEvent.SupervisionTimeout);
+        if (hciEvent.Status is not HciCommandStatus.Success)
+            return;
+        LinkParameters parameters = LinkParameters.FromUnits(
+            hciEvent.ConnectionInterval,
+            hciEvent.PeripheralLatency,
+            hciEvent.SupervisionTimeout
+        );
+        SupervisionTimeout = parameters.SupervisionTimeout;
+        AclPacketQueue.UpdateLink(ConnectionHandle, parameters);
     }
-
-    /// <summary>Converts the controller's 10 ms units.</summary>
-    internal static TimeSpan ToSupervisionTimeout(ushort units) => TimeSpan.FromMilliseconds(units * 10);
 
     internal void OnDisconnectEvent(HciDisconnectionCompleteEvent hciEvent)
     {

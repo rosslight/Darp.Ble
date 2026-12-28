@@ -84,6 +84,9 @@ public sealed class FakeController : ITransportLayer
     /// <summary> Whether every ACL packet from the host is reported back as completed at once; turn off to hold the controller's buffers </summary>
     public bool CompletePacketsAutomatically { get; set; } = true;
 
+    /// <summary> The link of a peer that accepts no data: its packets stay in the controller's buffers </summary>
+    public ushort? StalledLink { get; set; }
+
     /// <summary> What the transport throws for every ACL packet; it takes them when null </summary>
     public Exception? AclFailure { get; set; }
 
@@ -273,9 +276,9 @@ public sealed class FakeController : ITransportLayer
         if (message.Type is not HciPacketType.HciAclData)
             return;
         // Completed before the test can read the packet, so an answer the test pushes comes after it
-        if (CompletePacketsAutomatically)
+        ushort handle = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(message.PduBytes) & 0x0FFF);
+        if (CompletePacketsAutomatically && handle != StalledLink)
         {
-            ushort handle = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(message.PduBytes) & 0x0FFF);
             _ = PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(handle));
         }
         _aclToController.Writer.TryWrite(message);

@@ -61,16 +61,19 @@ internal static class HciAdapter
         ushort handle,
         HciCommandStatus status = HciCommandStatus.Success,
         HciLeConnectionRole role = HciLeConnectionRole.Central,
-        BleAddress? peer = null
+        BleAddress? peer = null,
+        ushort interval = 0x0050,
+        ushort latency = 0x0000,
+        ushort supervisionTimeout = 0x0048
     ) =>
         HciMessages.HciLeEnhancedConnectionCompleteEvent(
             handle,
             role,
             (byte)(peer ?? Peer).Type,
             (peer ?? Peer).Value,
-            connectionInterval: 0x0050,
-            peripheralLatency: 0x0000,
-            supervisionTimeout: 0x0048,
+            connectionInterval: interval,
+            peripheralLatency: latency,
+            supervisionTimeout: supervisionTimeout,
             status: status
         );
 

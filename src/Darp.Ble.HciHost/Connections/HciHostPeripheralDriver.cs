@@ -8,6 +8,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Gatt;
 using Darp.Utils.Messaging;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Connections;
 
@@ -16,6 +17,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
 {
     private readonly HciDevice _device;
     private readonly AttributeDatabase _database;
+    private readonly ILogger _logger;
 
     // Called on the read loop with each link and its connection handle, once the core learned of it
     private readonly Action<ushort, ICentralConnectionDriver> _onLinkAnnounced;
@@ -28,9 +30,11 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     public HciHostPeripheralDriver(
         HciDevice device,
         bool includeGattService,
-        Action<ushort, ICentralConnectionDriver> onLinkAnnounced
+        Action<ushort, ICentralConnectionDriver> onLinkAnnounced,
+        ILogger logger
     )
     {
+        _logger = logger;
         _device = device;
         _onLinkAnnounced = onLinkAnnounced;
         _database = new AttributeDatabase(includeGattService);
@@ -91,7 +95,8 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             _database,
             sink,
             _device.TimeProvider,
-            OnTransactionTimeout
+            OnTransactionTimeout,
+            _logger
         );
 #pragma warning restore CA2000
         lock (_lock)
@@ -132,11 +137,11 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
 #pragma warning restore CA2000
             if (!link.IsAnnounced)
             {
-                link.PendingEnd = HciDisconnects.ToInfo(hciEvent.Reason);
+                link.PendingEnd = link.ToInfo(hciEvent.Reason);
                 return;
             }
         }
-        End(link, HciDisconnects.ToInfo(hciEvent.Reason));
+        End(link, link.ToInfo(hciEvent.Reason));
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)

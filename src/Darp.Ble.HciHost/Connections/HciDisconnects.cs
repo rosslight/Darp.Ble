@@ -29,21 +29,22 @@ internal static class HciDisconnects
         );
 
     /// <summary> How long the Disconnection Complete may take: a peer that does not acknowledge the request lets the link end only after its supervision timeout </summary>
-    private static TimeSpan CompletionTimeout(AclConnection connection) =>
+    public static TimeSpan CompletionTimeout(AclConnection connection) =>
         connection.SupervisionTimeout + connection.Device.Settings.CommandTimeout;
 
     /// <summary> Takes a link down unless it is down already, and waits until it is </summary>
     /// <param name="connection"> The link </param>
     /// <param name="down"> Completes once the owner of the link knows that it is down </param>
+    /// <param name="onSent"> Called once the transport took the disconnect. Must not block </param>
     /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
-    public static async Task DisconnectAsync(AclConnection connection, Task<DisconnectInfo> down)
+    public static async Task DisconnectAsync(AclConnection connection, Task<DisconnectInfo> down, Action? onSent = null)
     {
         if (down.IsCompleted)
             return;
         using var attempt = new DisconnectAttempt(connection);
         try
         {
-            await RequestAsync(connection).ConfigureAwait(false);
+            await RequestAsync(connection, onSent).ConfigureAwait(false);
         }
         catch (Exception) when (down.IsCompleted)
         {
@@ -68,7 +69,7 @@ internal static class HciDisconnects
     /// Asks the controller to take a link down; its Disconnection Complete follows within <see cref="CompletionTimeout"/>.
     /// Does nothing once the link is down: the controller may have given its handle to another link
     /// </summary>
-    private static async Task RequestAsync(AclConnection connection)
+    private static async Task RequestAsync(AclConnection connection, Action? onSent)
     {
         try
         {
@@ -80,7 +81,7 @@ internal static class HciDisconnects
                         Reason = HciCommandStatus.RemoteUserTerminatedConnection,
                     },
                     "disconnect",
-                    onSent: null,
+                    onSent,
                     // Withdraws the command while it waits behind others
                     connection.DisconnectToken
                 )
