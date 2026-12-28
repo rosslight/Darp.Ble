@@ -45,6 +45,8 @@ internal sealed class LinkDisconnector
     /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
     public Task DisconnectAsync()
     {
+        // Before the controller can report the peer again. The app does not come back to the connection if this fails
+        _connection.GiveUp();
         var start = new TaskCompletionSource();
         Task disconnecting;
         lock (_lock)

@@ -6,6 +6,7 @@ Darp.Ble.Hci.AclConnection.Assembler.get -> Darp.Ble.Hci.L2CapAssembler!
 Darp.Ble.Hci.AclConnection.AttMtu.get -> ushort
 Darp.Ble.Hci.AclConnection.AttMtu.set -> void
 Darp.Ble.Hci.AclConnection.ConnectionHandle.get -> ushort
+Darp.Ble.Hci.AclConnection.GiveUp() -> void
 Darp.Ble.Hci.AclConnection.ReportedAgain -> System.EventHandler?
 Darp.Ble.Hci.AclConnection.Stalled -> System.EventHandler?
 Darp.Ble.Hci.AclConnection.SupervisionTimeout.get -> System.TimeSpan

@@ -105,6 +105,18 @@ public sealed class AclConnection : IDisposable
     /// <summary>Gets or sets whether the link is down, which the host knows before the owners of the connection do; guarded by the host.</summary>
     internal bool IsDown { get; set; }
 
+    // Set by the owner on any thread, read on the thread that handles the events
+    private volatile bool _isGivenUp;
+
+    /// <summary>Gets whether the owner of the connection is done with it, see <see cref="GiveUp"/>.</summary>
+    internal bool IsGivenUp => _isGivenUp;
+
+    /// <summary>
+    /// Tells that the owner of the connection is done with it; called before it asks for the disconnect. The link may still
+    /// be up, but when the controller reports its peer on the same handle again, that counts as a new link.
+    /// </summary>
+    public void GiveUp() => _isGivenUp = true;
+
     internal void OnStalled() => Stalled?.Invoke(this, EventArgs.Empty);
 
     /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>

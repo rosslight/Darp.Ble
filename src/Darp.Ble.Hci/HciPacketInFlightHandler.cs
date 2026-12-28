@@ -33,6 +33,8 @@ internal sealed partial class HciPacketInFlightHandler<
         CancellationToken cancellationToken
     )
     {
+        // First of all: the handle may go to another link from here on
+        AclConnection? link = _host.GetLinkToDisconnect(command);
         Activity? activity = Logging.StartCommandResponseActivity(command, _host.Device.Address);
         // One deadline on the device's clock for waiting for the command slot and for the answer; the host moves it when it
         // holds the command back for its opcode
@@ -83,7 +85,7 @@ internal sealed partial class HciPacketInFlightHandler<
             try
             {
                 _subscription = _host.Subscribe(this);
-                _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport, cancellationToken);
+                _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), link, roomReport, cancellationToken);
                 onSent?.Invoke();
                 // Once sent, the controller acts on the command; the answer is awaited whatever the caller does,
                 // so the caller learns what the controller did, e.g. that it started to connect
