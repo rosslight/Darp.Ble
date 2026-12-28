@@ -53,14 +53,14 @@ public sealed class ReportOrderTests
     {
         await using BleAdapter adapter = await OpenAsync("ScanFailed");
         ScanSession scan = await StartScanAsync(adapter);
-        Task<bool> next = scan.MoveNextAsync();
         _observer.StartFailure = new BleException("The radio does not start");
 
         await Should.ThrowAsync<InvalidOperationException>(() =>
             adapter.Central.ConnectAsync(Address, cancellationToken: Token).WithWatchdog()
         );
 
-        await Should.ThrowAsync<BleException>(() => next.WithWatchdog());
+        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
         // The link had come up already, and the caller never got it
         (await _central.Connection).DisposeCount.ShouldBe(1);
         _logFailures.ShouldBe(1);
@@ -103,14 +103,14 @@ public sealed class ReportOrderTests
     {
         await using BleAdapter adapter = await OpenAsync("ScanFailed");
         ScanSession scan = await StartScanAsync(adapter);
-        Task<bool> next = scan.MoveNextAsync();
         _observer.StartFailure = new BleException("The radio does not start");
 
         await Should.ThrowAsync<InvalidOperationException>(() =>
             adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active }, Token).WithWatchdog()
         );
 
-        await Should.ThrowAsync<BleException>(() => next.WithWatchdog());
+        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
         _logFailures.ShouldBe(1);
     }
 
