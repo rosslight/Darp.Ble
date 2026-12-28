@@ -849,6 +849,25 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
             .ShouldBe([Stalled, Stalled, Stalled, Stalled, .. Enumerable.Repeat(Healthy, 4)]);
     }
 
+    /// <summary> Who cancelled a frame may send an answer next, which the frame must not follow </summary>
+    [Fact]
+    public async Task AFrameWhoseTokenIsCancelled_IsNotSent_AlsoWhenABufferIsFreeBeforeTheQueueWasToldOfIt()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Healthy);
+        using var cancel = new CancellationTokenSource();
+        Post(queue, Healthy, [0x01]);
+        Task cancelled = Send(queue, Healthy, [0x02], cancel.Token);
+        Task next = Send(queue, Healthy, [0x03]);
+        // Callbacks run last to first, so this one runs before the queue's
+        await using CancellationTokenRegistration early = cancel.Token.Register(() => Complete(queue, Healthy));
+
+        await cancel.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(cancelled.WaitAsync(TimeSpan.FromSeconds(10), Token));
+        await next.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        _transport.Packets.Select(packet => packet.Text).ShouldBe(["First:01", "First:03"]);
+    }
+
     private AclPacketQueue CreateQueue(int buffers, params ushort[] links) =>
         CreateQueue(buffers, MaxPacketSize, links);
 
