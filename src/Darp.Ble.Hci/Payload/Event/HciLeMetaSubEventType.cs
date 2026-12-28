@@ -10,6 +10,9 @@ public enum HciLeMetaSubEventType : byte
     /// <summary> Invalid sub event type </summary>
     None,
 
+    /// <summary> The HCI_LE_Connection_Complete, the first event for a new connection. The host publishes it as a <see cref="HciLeEnhancedConnectionCompleteV1Event"/> </summary>
+    HCI_LE_Connection_Complete = 0x01,
+
     /// <summary> <see cref="HciLeConnectionUpdateCompleteEvent"/> </summary>
     HCI_LE_Connection_Update_Complete = 0x03,
 

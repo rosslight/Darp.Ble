@@ -1226,6 +1226,7 @@ Darp.Ble.Hci.Payload.Event.HciLeMetaEvent.TryWriteLittleEndian(System.Span<byte>
 Darp.Ble.Hci.Payload.Event.HciLeMetaEvent.TryWriteLittleEndian(System.Span<byte> destination, out int bytesWritten) -> bool
 Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
 Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType.HCI_LE_Advertising_Set_Terminated = 18 -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
+Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType.HCI_LE_Connection_Complete = 1 -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
 Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType.HCI_LE_Connection_Update_Complete = 3 -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
 Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType.HCI_LE_Data_Length_Change = 7 -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
 Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_V1 = 10 -> Darp.Ble.Hci.Payload.Event.HciLeMetaSubEventType
