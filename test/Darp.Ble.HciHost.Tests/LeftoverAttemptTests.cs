@@ -104,8 +104,9 @@ public sealed class LeftoverAttemptTests
     [Fact]
     public async Task ALinkThatComesUpRightBeforeItsAttemptFails_IsTakenDown()
     {
+        using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
         controller.Answer(Connect, _ =>
             [LateLink, FakeController.CommandStatus(Connect, HciCommandStatus.ConnectionAlreadyExists)]
         );
@@ -115,6 +116,7 @@ public sealed class LeftoverAttemptTests
         );
 
         (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+        logs.Entries.ShouldContain(entry => entry.EventId.Name == "UnownedLink");
     }
 
     [Fact]

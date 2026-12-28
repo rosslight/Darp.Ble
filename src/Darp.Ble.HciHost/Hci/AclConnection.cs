@@ -175,29 +175,38 @@ internal sealed class AclConnection : IDisposable
     {
         lock (_endLock)
         {
-            // Off the lock: sending runs the app's logger
             if (_disconnect is null or { IsCompleted: true })
+            {
+                // Before the try: the owner learns from the outcome that the link stays up, and may let go of it then
+                bool hasOwner = HasOwner;
+                // Off the lock: sending runs the app's logger
                 _disconnect = Task.Run(() => DisconnectCoreAsync(isStalled));
+                // Only once the try is over, as closing the adapter in answer to the log has to start another one
+                if (!hasOwner)
+                {
+                    _ = _disconnect.ContinueWith(
+                        LogIfStaysUp,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion,
+                        TaskScheduler.Default
+                    );
+                }
+            }
             return _disconnect;
         }
     }
 
-    private async Task<DisconnectOutcome> DisconnectCoreAsync(bool isStalled)
+    private void LogIfStaysUp(Task<DisconnectOutcome> disconnecting)
     {
-        DisconnectOutcome outcome = await TakeDownAsync(isStalled).ConfigureAwait(false);
-        // The owner of a link learns it from the outcome
-        if (outcome.Result is not DisconnectResult.Down && !HasOwner)
-        {
-            string reason =
-                outcome.Result is DisconnectResult.Refused
-                    ? $"{outcome.Status}"
-                    : "the controller did not report its end";
-            Logger?.LogUnownedLinkStaysUp(ConnectionHandle, reason);
-        }
-        return outcome;
+        DisconnectOutcome outcome = disconnecting.Result;
+        if (outcome.Result is DisconnectResult.Down)
+            return;
+        string reason =
+            outcome.Result is DisconnectResult.Refused ? $"{outcome.Status}" : "the controller did not report its end";
+        Logger?.LogUnownedLinkStaysUp(ConnectionHandle, reason);
     }
 
-    private async Task<DisconnectOutcome> TakeDownAsync(bool isStalled)
+    private async Task<DisconnectOutcome> DisconnectCoreAsync(bool isStalled)
     {
         var command = new HciDisconnectCommand
         {

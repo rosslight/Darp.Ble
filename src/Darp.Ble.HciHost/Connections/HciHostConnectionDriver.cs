@@ -300,7 +300,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         _assemblerSubscription.Dispose();
         _connection.OnEnded = null;
-        return _connection.DisconnectAsync();
+        Task<DisconnectOutcome> disconnecting = _connection.DisconnectAsync();
+        _connection.Logger?.LogUnownedLink(_connection.ConnectionHandle);
+        return disconnecting;
     }
 
     /// <summary> The link is down or given up: nothing it receives is handled any more </summary>
