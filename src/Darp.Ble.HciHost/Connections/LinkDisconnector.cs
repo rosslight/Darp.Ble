@@ -45,14 +45,26 @@ internal sealed class LinkDisconnector
     /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
     public Task DisconnectAsync()
     {
+        // Before the controller can report the peer again. The app does not come back to the connection if this fails
+        _connection.GiveUp();
+        var start = new TaskCompletionSource();
+        Task disconnecting;
         lock (_lock)
         {
             if (_disconnecting is { IsCompleted: false } running)
                 return running;
-            Task disconnecting = HciDisconnects.DisconnectAsync(_connection, _down);
+            disconnecting = DisconnectAsync(start.Task);
             _disconnecting = disconnecting;
-            return disconnecting;
         }
+        // Not under the lock: the read loop needs it to report the end, which must not wait for the app's logger
+        start.SetResult();
+        return disconnecting;
+    }
+
+    private async Task DisconnectAsync(Task start)
+    {
+        await start.ConfigureAwait(false);
+        await HciDisconnects.DisconnectAsync(_connection, _down).ConfigureAwait(false);
     }
 
     /// <summary> Why the link went down, from what the controller reports. A stalled link that ended another way, e.g. because the peer is gone, keeps that reason </summary>

@@ -78,6 +78,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     private int _openDisconnects;
     private AclConnection? _disconnecting;
 
+    // The peer the controller was asked to connect to and did not report the end of the attempt for
+    private (byte Type, UInt48 Address)? _connectingTo;
+
+    // The report of a link to that peer on the handle of the known one, which came before the answer to the attempt. Only the
+    // answer tells whether it is a repeat
+    private (HciLeEnhancedConnectionCompleteV1Event Up, AclConnection Known)? _undecidedLink;
+
     // Cancelled when the transport failed, and why; set once on the transport's thread, read by every command
     private readonly CancellationTokenSource _transportGone = new();
     private Exception? _transportFailure;
@@ -447,12 +454,16 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         bool isInFlight;
         bool isLate = false;
         AclConnection? unknownLink;
+        (HciLeEnhancedConnectionCompleteV1Event Up, AclConnection Known)? undecided = null;
         lock (_roomLock)
         {
             isInFlight = _inFlight == opCode;
             // Also when nobody waits for the answer any more: the controller still has no such link
             AclConnection? disconnecting = opCode is HciOpCode.HCI_Disconnect ? TakeOpenDisconnect() : null;
             unknownLink = IsUnknownConnection(answer) ? disconnecting : null;
+            // Before the room and any log: a disconnect that goes then may hit whoever gets the handle next
+            if (unknownLink is not null)
+                unknownLink.IsDown = true;
             // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
             if (isInFlight && IsSuccessfulReset(answer))
             {
@@ -460,7 +471,11 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 _unanswered.Clear();
                 _openDisconnects = 0;
                 _disconnecting = null;
+                _connectingTo = null;
+                _undecidedLink = null;
             }
+            if (opCode is HciOpCode.HCI_LE_Extended_Create_Connection_V1)
+                undecided = TakeUndecidedLink(isRefused: IsRefusal(answer));
             // An answer counts as a report at once, so there is no room from before it any more, also not to give back. The
             // room it gives itself is only there once its command got it, or the next one could take the answer
             _roomReports++;
@@ -484,6 +499,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 lock (_roomLock)
                     TakeAnswer(opCode, numHciCommandPackets);
             }
+            if (undecided is { } decided)
+                OnDecided(decided.Up, decided.Known, isRefused: IsRefusal(answer));
             bool hasEndedLink = unknownLink is not null && TryEndUnknownLink(unknownLink);
             if (isLate && !hasEndedLink)
                 _logger?.LogLateCommandAnswer(opCode);
@@ -514,10 +531,16 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     ReturnParameters.Span: [(byte)HciCommandStatus.UnknownConnectionIdentifier, ..]
                 };
 
+    /// <summary> Whether the controller refused a command, whichever event told it </summary>
+    private static bool IsRefusal<T>(in T answer)
+        where T : IHciEvent<T> =>
+        answer
+            is HciCommandStatusEvent { Status: not HciCommandStatus.Success }
+                or HciCommandCompleteEvent { ReturnParameters.Span: [not (byte)HciCommandStatus.Success, ..] };
+
     /// <summary>
-    /// The controller refused to take a link down because it has none with the handle, so the link is down. Its
-    /// Disconnection Complete may be lost, so the host reports the end in its place, with the refusal as the reason. One
-    /// that still comes finds no link any more. On the read loop, so no later link can take the handle meanwhile
+    /// The controller refused to take a link down because it has none with the handle, so the link is down. A Disconnection
+    /// Complete that still comes finds no link any more. On the read loop, so no later link can take the handle meanwhile
     /// </summary>
     /// <returns> Whether the host still had the link </returns>
     private bool TryEndUnknownLink(AclConnection link)
@@ -526,6 +549,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         if (!Device.TryGetConnection(link.ConnectionHandle, out AclConnection? current) || current != link)
             return false;
         _logger?.LogUnknownLink(link.ConnectionHandle);
+        EndLostLink(link);
+        return true;
+    }
+
+    /// <summary> The controller has no such link any more but did not report its end, so the host does in its place </summary>
+    private void EndLostLink(AclConnection link) =>
         OnDisconnectionComplete(
             new HciDisconnectionCompleteEvent
             {
@@ -534,7 +563,146 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 Reason = HciCommandStatus.UnknownConnectionIdentifier,
             }
         );
-        return true;
+
+    /// <summary>
+    /// A link came up, or an attempt to connect failed. A handle the host still has a link for means that the controller
+    /// repeats itself, which changes nothing, or that the end of that link got lost, which is made up for first
+    /// </summary>
+    private void OnConnectionComplete(
+        HciLeEnhancedConnectionCompleteV1Event evt,
+        ReadOnlyMemory<byte> packetPayloadBytes
+    )
+    {
+        if (FindKnownLink(evt) is { } known && !IsRepeat(evt, known, out _))
+            MarkDown(known);
+        LogEventPacketControllerToHost(evt, packetPayloadBytes);
+        OnConnectionComplete(evt);
+    }
+
+    /// <summary> An attempt to connect was answered; the caller holds the lock </summary>
+    /// <returns> The report of a link from before the answer, see <see cref="OnDecided"/> </returns>
+    private (HciLeEnhancedConnectionCompleteV1Event Up, AclConnection Known)? TakeUndecidedLink(bool isRefused)
+    {
+        (HciLeEnhancedConnectionCompleteV1Event Up, AclConnection Known)? undecided = _undecidedLink;
+        _undecidedLink = null;
+        if (isRefused)
+            _connectingTo = null;
+        // The link is a new one, so the known one is down. Before the room and any log, as for a disconnect refused
+        else if (_connectingTo is not null && undecided is { } link)
+            link.Known.IsDown = true;
+        return undecided;
+    }
+
+    /// <summary> The answer to an attempt told what a report of a link from before it was </summary>
+    private void OnDecided(HciLeEnhancedConnectionCompleteV1Event up, AclConnection known, bool isRefused)
+    {
+        if (FindKnownLink(up) == known)
+            OnConnectionComplete(up);
+        // The new link is down again already, and the handle may belong to another one
+        else if (!isRefused)
+            OnConnectionComplete(
+                up with
+                {
+                    Status = HciCommandStatus.ConnectionFailedToBeEstablishedOrSynchronizationTimeout,
+                }
+            );
+    }
+
+    private AclConnection? FindKnownLink(HciLeEnhancedConnectionCompleteV1Event evt) =>
+        evt.Status is HciCommandStatus.Success
+        && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? known)
+            ? known
+            : null;
+
+    private void OnConnectionComplete(HciLeEnhancedConnectionCompleteV1Event evt)
+    {
+        bool isUp = evt.Status is HciCommandStatus.Success;
+        if (FindKnownLink(evt) is { } known)
+        {
+            bool isRepeat = IsRepeat(evt, known, out bool isUndecided);
+            if (isUndecided)
+            {
+                lock (_roomLock)
+                    _undecidedLink = (evt, known);
+                return;
+            }
+            if (isRepeat)
+            {
+                _logger?.LogLinkReportedAgain(evt.ConnectionHandle);
+                known.OnReportedAgain();
+                return;
+            }
+            MarkDown(known);
+            _logger?.LogLinkEndMissed(evt.ConnectionHandle);
+            EndLostLink(known);
+        }
+        // Of a failed event only the status is valid; it ends the attempt too
+        if (!isUp || evt.Role is HciLeConnectionRole.Central)
+        {
+            lock (_roomLock)
+            {
+                // Until the controller answers, this may still be the end of an earlier attempt, unless the peer came up
+                bool isPeerUp = isUp && _connectingTo == (evt.PeerAddressType, evt.PeerAddress);
+                if (isPeerUp || !_unanswered.ContainsKey(HciOpCode.HCI_LE_Extended_Create_Connection_V1))
+                    _connectingTo = null;
+                // The attempt it may have come from is over
+                if (!isUp)
+                    _undecidedLink = null;
+            }
+        }
+        Device.OnHciLeEnhancedConnectionCompleteV1EventPacket(evt);
+        PublishMessage(evt);
+    }
+
+    /// <summary>
+    /// Whether the controller reports a link again that the host has already: the same peer in the same role. Unless the
+    /// controller accepted to connect to that peer since, which it only does without a link to it. A central that comes
+    /// back on the handle of its lost link looks like a repeat
+    /// </summary>
+    private bool IsRepeat(HciLeEnhancedConnectionCompleteV1Event evt, AclConnection known, out bool isUndecided)
+    {
+        isUndecided = false;
+        if (
+            evt.PeerAddress != known.PeerAddress
+            || evt.PeerAddressType != known.PeerAddressType
+            || evt.Role != known.Role
+        )
+        {
+            return false;
+        }
+        lock (_roomLock)
+        {
+            // Its owner would not learn of a peer that came back
+            if (known.IsDown || known.IsGivenUp)
+                return false;
+            if (evt.Role is not HciLeConnectionRole.Central || _connectingTo != (evt.PeerAddressType, evt.PeerAddress))
+                return true;
+            isUndecided = _unanswered.ContainsKey(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+            return isUndecided;
+        }
+    }
+
+    /// <summary>
+    /// No disconnect is sent for the link from now on. Comes before any log: the app's logger takes time, in which a
+    /// disconnect may be about to go to whoever gets the handle next
+    /// </summary>
+    private void MarkDown(AclConnection link)
+    {
+        lock (_roomLock)
+            link.IsDown = true;
+    }
+
+    private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)
+    {
+        if (
+            evt.Status is HciCommandStatus.Success
+            && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? ended)
+        )
+        {
+            MarkDown(ended);
+        }
+        LogEventPacketControllerToHost(evt, packetPayloadBytes);
+        OnDisconnectionComplete(evt);
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt)
@@ -578,12 +746,27 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         return _unanswered.Remove(opCode);
     }
 
+    /// <summary> The link a disconnect is for, or null when it has none or the command is another one </summary>
+    internal AclConnection? GetLinkToDisconnect<T>(in T command)
+        where T : IHciCommand =>
+        command is HciDisconnectCommand disconnect
+        && Device.TryGetConnection(disconnect.ConnectionHandle, out AclConnection? link)
+            ? link
+            : null;
+
     /// <summary> Sends a command; the caller holds the slot and the room <see cref="WaitForCommandSlotAsync"/> took </summary>
     /// <param name="packet"> The packet to be enqueued </param>
+    /// <param name="link"> The link to disconnect, from <see cref="GetLinkToDisconnect"/> </param>
     /// <param name="roomReport"> The report the room came from </param>
-    /// <exception cref="HciException"> The transport did not take the command </exception>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
+    /// <exception cref="HciException"> The transport did not take the command, or the link to disconnect is down </exception>
     /// <remarks> What the app's logger throws goes to the caller as it is; the command is not sent then </remarks>
-    internal void EnqueuePacket<T>(HciCommandPacket<T> packet, int roomReport)
+    internal void EnqueuePacket<T>(
+        HciCommandPacket<T> packet,
+        AclConnection? link,
+        int roomReport,
+        CancellationToken cancellationToken
+    )
         where T : IHciCommand
     {
         try
@@ -600,14 +783,17 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         // Before the transport gets it: the answer may come before the call returns
         lock (_roomLock)
         {
+            ThrowIfWithdrawn(packet, link, roomReport, cancellationToken);
             disconnectingBefore = _disconnecting;
             if (T.OpCode is HciOpCode.HCI_Disconnect)
             {
-                AclConnection? link = null;
-                if (packet.Data is HciDisconnectCommand disconnect)
-                    Device.TryGetConnection(disconnect.ConnectionHandle, out link);
                 _disconnecting = _openDisconnects == 0 || _disconnecting == link ? link : null;
                 _openDisconnects++;
+            }
+            if (packet.Data is HciLeExtendedCreateConnectionV1Command connect)
+            {
+                _connectingTo = (connect.PeerAddressType, connect.PeerAddress);
+                _undecidedLink = null;
             }
             _unanswered[T.OpCode] = TimestampIn(Device.Settings.CommandTimeout * 1.5);
         }
@@ -620,6 +806,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             lock (_roomLock)
             {
                 _unanswered.Remove(T.OpCode);
+                if (T.OpCode is HciOpCode.HCI_LE_Extended_Create_Connection_V1)
+                    _connectingTo = null;
                 if (T.OpCode is HciOpCode.HCI_Disconnect)
                 {
                     TakeOpenDisconnect();
@@ -638,6 +826,28 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             }
             throw new HciException($"The HCI transport did not take {T.OpCode}", e);
         }
+    }
+
+    /// <summary>
+    /// Gives up a command right before it is sent: logging it takes time, in which its caller may have cancelled it, or the
+    /// link of a disconnect may have gone down and its handle to another one; the caller holds the lock
+    /// </summary>
+    private void ThrowIfWithdrawn<T>(
+        HciCommandPacket<T> packet,
+        AclConnection? link,
+        int roomReport,
+        CancellationToken cancellationToken
+    )
+        where T : IHciCommand
+    {
+        bool isLinkGone =
+            link is { IsDown: true } || (GetLinkToDisconnect(packet.Data) is { } current && current != link);
+        if (!cancellationToken.IsCancellationRequested && !isLinkGone)
+            return;
+        GiveRoomBack(roomReport);
+        cancellationToken.ThrowIfCancellationRequested();
+        // As the controller would answer
+        throw new HciCommandFailedException(T.OpCode, HciCommandStatus.UnknownConnectionIdentifier);
     }
 
     /// <summary>
@@ -769,8 +979,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 break;
             case HciEventCode.HCI_Disconnection_Complete
                 when HciDisconnectionCompleteEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
-                LogEventPacketControllerToHost(evt, packet.DataBytes);
-                OnDisconnectionComplete(evt);
+                OnDisconnectionComplete(evt, packet.DataBytes);
                 break;
             case HciEventCode.HCI_Command_Status
                 when HciCommandStatusEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
@@ -828,9 +1037,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             case HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_V1
             or HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_v2
                 when HciLeEnhancedConnectionCompleteV1Event.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):
-                LogEventPacketControllerToHost(evt, packetPayloadBytes);
-                Device.OnHciLeEnhancedConnectionCompleteV1EventPacket(evt);
-                PublishMessage(evt);
+                OnConnectionComplete(evt, packetPayloadBytes);
                 break;
             case HciLeMetaSubEventType.HCI_LE_PHY_Update_Complete
                 when HciLePhyUpdateCompleteEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):

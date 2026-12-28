@@ -5,6 +5,7 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
+using Darp.Ble.HciHost.Connections;
 using Darp.Utils.Messaging;
 using Microsoft.Extensions.Logging;
 
@@ -174,7 +175,14 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     }
 
     /// <summary> A central connected; called on the read loop once the core learned of it </summary>
-    public void OnCentralConnected(ushort connectionHandle, ICentralConnectionDriver link)
+    public void OnCentralConnected(ushort connectionHandle, HciHostCentralLink link)
+    {
+        // The central may also have come back through a set after the end of its link got lost, which looks the same
+        link.Connection.ReportedAgain += (_, _) => OnLinkReported(connectionHandle, link);
+        OnLinkReported(connectionHandle, link);
+    }
+
+    private void OnLinkReported(ushort connectionHandle, HciHostCentralLink link)
     {
         (HciHostAdvertisingSetDriver? Set, int Run) ended;
         lock (_lock)

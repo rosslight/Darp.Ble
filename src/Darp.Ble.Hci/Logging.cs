@@ -280,6 +280,22 @@ internal static partial class Logging
     )]
     public static partial void LogUnknownLink(this ILogger logger, ushort connectionHandle);
 
+    [LoggerMessage(
+        EventId = 2106,
+        EventName = "LinkEndMissed",
+        Level = LogLevel.Warning,
+        Message = "The controller gave the handle 0x{ConnectionHandle:X3} to a new link, but has not reported the end of the one before; that link counts as down"
+    )]
+    public static partial void LogLinkEndMissed(this ILogger logger, ushort connectionHandle);
+
+    [LoggerMessage(
+        EventId = 2107,
+        EventName = "LinkReportedAgain",
+        Level = LogLevel.Warning,
+        Message = "The controller reported the link 0x{ConnectionHandle:X3} to the same peer again without its end; the report is ignored"
+    )]
+    public static partial void LogLinkReportedAgain(this ILogger logger, ushort connectionHandle);
+
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {
         return logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { [name] = value });
