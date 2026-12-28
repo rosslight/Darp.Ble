@@ -12,10 +12,14 @@ public interface ITransportLayer : IAsyncDisposable
     /// because the host reuses its buffers, e.g. the pooled frames of ACL packets.
     /// </summary>
     /// <remarks>
-    /// May throw when it cannot take the packet. A command then fails alone; an ACL packet cannot be left out of its
-    /// link, so the host treats the transport as failed.
+    /// Returning means the transport took the packet: it sends it, or reports that it failed. Only disposing the transport
+    /// drops the packets it has not sent yet, and reports nothing. It throws when it does not take the packet, e.g. because
+    /// the packet cannot be encoded or the transport failed before; the host would otherwise wait for an answer that cannot
+    /// come. A command then fails alone; an ACL packet cannot be left out of its link, so the host treats the transport as
+    /// failed.
     /// </remarks>
     /// <param name="packet">The packet to transmit.</param>
+    /// <exception cref="Exception">The transport did not take the packet. Any type; the host keeps it as the cause.</exception>
     void Enqueue(IHciPacket packet);
 
     /// <summary>
