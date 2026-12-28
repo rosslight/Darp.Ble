@@ -6,11 +6,6 @@ internal sealed record HciSettings
     /// <summary> The default settings to be used </summary>
     public static HciSettings Default { get; } = new();
 
-    /// <summary> How long to wait for the controller to answer a command, including the wait for the command slot. Default: 5 s </summary>
-    /// <remarks>
-    /// A command may take longer when an earlier one of the same kind got no answer although the controller takes commands
-    /// again. It is held back until that answer comes or counts as lost, and the time it is held back does not count: usually
-    /// up to half a command timeout, at most one and a half
-    /// </remarks>
+    /// <summary> How long the controller may take to answer a command it got; afterwards the session is over. Default: 5 s </summary>
     public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromSeconds(5);
 }

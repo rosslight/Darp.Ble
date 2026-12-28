@@ -38,54 +38,6 @@ public sealed class KnownHandleTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    internal async Task ALinkReportedTwice_StaysOneConnection(HciLeConnectionRole role)
-    {
-        await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
-        using var unplug = new Unplug(controller);
-        Link link = await ConnectAsync(adapter, controller, role);
-        controller.StartRecording();
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: role));
-
-        // Commands go in order, so one that takes the link down would be sent by now
-        await adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token).WaitAsync(Watchdog, Token);
-        controller.Commands.ShouldBe([HciOpCode.HCI_LE_Set_Random_Address]);
-        link.Disconnected.IsCompleted.ShouldBeFalse();
-        OpenConnections(adapter).ShouldBe(1);
-        logger.Entries.ShouldContain(entry => entry.EventId.Id == 2107);
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.RemoteRequest);
-        OpenConnections(adapter).ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task ALinkReportedTwice_DoesNotEndTheAttemptToConnectToAnotherPeer()
-    {
-        const ushort otherHandle = 0x0002;
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        ConnectedPeripheral first = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-        controller.StartRecording();
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(OtherPeer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.PushAsync(HciAdapter.ConnectionComplete(otherHandle, peer: OtherPeer));
-        // The answer has to come after the request
-        await controller.ReadAclAsync(Token).AsTask().WaitAsync(Watchdog, Token);
-        await controller.PushAsync(HciMessages.AttExchangeMtuResponse(otherHandle, serverRxMtu: 65));
-
-        ConnectedPeripheral second = await connecting.WaitAsync(Watchdog, Token);
-        second.Address.ShouldBe(OtherPeer);
-        first.Disconnected.IsCompleted.ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(HciLeConnectionRole.Central)]
-    [InlineData(HciLeConnectionRole.Peripheral)]
     internal async Task ANewPeerOnTheHandle_EndsTheOldLinkAsLost_AndStartsFresh(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
@@ -281,98 +233,6 @@ public sealed class KnownHandleTests
         ConnectedPeripheral next = await connecting.WaitAsync(Watchdog, Token);
         (await old.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.LinkLost);
         adapter.Central.Connections.ShouldBe([next]);
-    }
-
-    /// <summary> The link of an attempt may come up before the controller's answer to it </summary>
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_WhenItCameUpBeforeTheAnswerToItsAttempt()
-    {
-        const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
-        await using var controller = new FakeController();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
-        await device.InitializeAsync(Token);
-        controller.Answer(connect, _ => [HciAdapter.ConnectionComplete(Handle), FakeController.CommandStatus(connect)]);
-        await SendConnectAsync(device);
-        device.TryGetConnection(Handle, out AclConnection? link).ShouldBeTrue();
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-
-        link.DisconnectToken.IsCancellationRequested.ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_WhileConnectingToTheSameAddressOfTheOtherType()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-        controller.StartRecording();
-        BleAddress other = HciAdapter.Peer with { Type = BleAddressType.Public };
-        Task connecting = adapter.Central.ConnectAsync(other, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-
-        connection.Disconnected.IsCompleted.ShouldBeFalse();
-        controller.Fail(new IOException("The dongle was unplugged"));
-        await Should.ThrowAsync<BleConnectException>(() => connecting.WaitAsync(Watchdog, Token));
-    }
-
-    /// <summary> The controller refused to connect because it has a link to the peer, so a report of that link is a repeat </summary>
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_AfterConnectingToItsPeerAgainWasRefused()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
-            [
-                FakeController.CommandStatus(
-                    HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-                    HciCommandStatus.ConnectionAlreadyExists
-                ),
-            ]
-        );
-        await Should.ThrowAsync<BleConnectException>(() =>
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
-        );
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-
-        // Commands go in order, so one that takes the link down would be sent by now
-        await adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token).WaitAsync(Watchdog, Token);
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        connection.Disconnected.IsCompleted.ShouldBeFalse();
-    }
-
-    /// <summary> Until the controller accepts to connect, nothing tells that its link to the peer is gone </summary>
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_WhileConnectingToItsPeerAgainIsUnanswered()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-        controller.StartRecording();
-        controller.Hold(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.PushAsync(
-            FakeController.CommandStatus(
-                HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-                HciCommandStatus.ConnectionAlreadyExists
-            )
-        );
-
-        await Should.ThrowAsync<BleConnectException>(() => connecting.WaitAsync(Watchdog, Token));
-        // Commands go in order, so one that takes the link down would be sent by now
-        await adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token).WaitAsync(Watchdog, Token);
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        connection.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
     [Theory]
@@ -583,11 +443,11 @@ public sealed class KnownHandleTests
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
-        await Should.ThrowAsync<HciCommandFailedException>(() => SendDisconnectAsync(old, old.DisconnectToken));
+        (await SendDisconnectAsync(old, Token)).Result.ShouldBe(CommandResult.Refused);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: OtherPeer));
         controller.StartRecording();
 
-        await Should.ThrowAsync<OperationCanceledException>(() => SendDisconnectAsync(old, old.DisconnectToken));
+        (await SendDisconnectAsync(old, Token)).Result.ShouldBe(CommandResult.LinkDown);
 
         controller.Commands.ShouldBeEmpty();
         device.TryGetConnection(Handle, out AclConnection? current).ShouldBeTrue();
@@ -605,13 +465,13 @@ public sealed class KnownHandleTests
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
         controller.StartRecording();
-        Task disconnecting = SendDisconnectAsync(old, Token);
+        Task<CommandOutcome> disconnecting = SendDisconnectAsync(old, Token);
 
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: OtherPeer));
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
 
-        await Should.ThrowAsync<HciCommandFailedException>(() => disconnecting.WaitAsync(Watchdog, Token));
+        (await disconnecting.WaitAsync(Watchdog, Token)).Result.ShouldBe(CommandResult.LinkDown);
         controller.Commands.ShouldBeEmpty();
     }
 
@@ -637,62 +497,13 @@ public sealed class KnownHandleTests
 
         Task ending = controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
         isEnding.Wait(Watchdog, Token).ShouldBeTrue();
-        Exception? failure = await Record.ExceptionAsync(() =>
-            SendDisconnectAsync(old, old.DisconnectToken).WaitAsync(Watchdog, Token)
-        );
+        Task<CommandOutcome> disconnecting = SendDisconnectAsync(old, Token);
+        CommandOutcome outcome = await disconnecting.WaitAsync(Watchdog, Token);
         hasTried.Set();
         await ending.WaitAsync(Watchdog, Token);
 
-        failure.ShouldBeOfType<HciCommandFailedException>();
+        outcome.Result.ShouldBe(CommandResult.LinkDown);
         controller.Commands.ShouldBeEmpty();
-    }
-
-    /// <summary> The controller has no such link any more, which the host logs before it ends the connection </summary>
-    [Theory]
-    [InlineData("HCI_COMMAND_STATUS_EVENT")]
-    [InlineData("The controller does not know the link")]
-    public async Task ADisconnect_IsNotSent_WhileALateRefusalOfTheOneBeforeIsHandled(string logged)
-    {
-        await using var controller = new FakeController();
-        using var isRefused = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isTimedOut = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isTimedOut || !entry.Message.Contains(logged, StringComparison.Ordinal))
-                return;
-            isRefused.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
-        var time = new FakeTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
-        controller.Hold(HciOpCode.HCI_Disconnect);
-        Task disconnecting = SendDisconnectAsync(old, old.DisconnectToken);
-        await HciAdapter.TimeOutAsync(disconnecting, time);
-        await Should.ThrowAsync<TimeoutException>(disconnecting);
-        isTimedOut = true;
-        controller.StartRecording();
-
-        _ = controller.PushAsync(
-            FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)
-        );
-        Task connectingNext = controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: OtherPeer));
-        isRefused.Wait(Watchdog, Token).ShouldBeTrue();
-        Exception? failure = await Record.ExceptionAsync(() =>
-            SendDisconnectAsync(old, old.DisconnectToken).WaitAsync(Watchdog, Token)
-        );
-        hasTried.Set();
-        await connectingNext.WaitAsync(Watchdog, Token);
-
-        controller.Commands.ShouldBeEmpty();
-        failure
-            .ShouldBeOfType<HciCommandFailedException>()
-            .Status.ShouldBe(HciCommandStatus.UnknownConnectionIdentifier);
-        device.TryGetConnection(Handle, out AclConnection? current).ShouldBeTrue();
-        current.PeerAddress.ToUInt64().ShouldBe(OtherPeer.Value.ToUInt64());
     }
 
     /// <summary> The new link may also be down again before the answer </summary>
@@ -719,91 +530,6 @@ public sealed class KnownHandleTests
         adapter.Central.Connections.ShouldBeEmpty();
     }
 
-    /// <summary> A report from before the answer belongs to its attempt, not to a later one </summary>
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_WhenTheAttemptOfThatTimeFailedAndTheNextIsAccepted()
-    {
-        const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, null);
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        device.TryGetConnection(Handle, out AclConnection? link).ShouldBeTrue();
-        controller.Hold(connect);
-        Task connecting = SendConnectAsync(device);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await HciAdapter.TimeOutAsync(connecting, time);
-        await Should.ThrowAsync<TimeoutException>(connecting);
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-        await controller.PushAsync(HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier));
-        time.Advance(HciSettings.Default.CommandTimeout * 2);
-        controller.Answer(connect, _ => [FakeController.CommandStatus(connect)]);
-
-        await SendConnectAsync(device).WaitAsync(Watchdog, Token);
-
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-        link.DisconnectToken.IsCancellationRequested.ShouldBeFalse();
-    }
-
-    /// <summary> The late answer to an attempt tells that the link reported before it is a new one </summary>
-    [Fact]
-    public async Task ADisconnect_IsNotSent_OnceTheAnswerToAnAttemptTellsThatItsLinkIsGone()
-    {
-        const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
-        await using var controller = new FakeController();
-        using var isAnswered = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isTimedOut = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isTimedOut || !entry.Message.Contains("HCI_COMMAND_STATUS_EVENT", StringComparison.Ordinal))
-                return;
-            isAnswered.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
-        var time = new FakeTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
-        controller.Hold(connect);
-        Task connecting = SendConnectAsync(device);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await HciAdapter.TimeOutAsync(connecting, time);
-        await Should.ThrowAsync<TimeoutException>(connecting);
-        controller.StartRecording();
-        // Waits for room, which the late answer gives
-        Task disconnecting = SendDisconnectAsync(old, Token);
-        isTimedOut = true;
-
-        Task answering = controller.PushAsync(FakeController.CommandStatus(connect));
-        isAnswered.Wait(Watchdog, Token).ShouldBeTrue();
-        Exception? failure = await Record.ExceptionAsync(() => disconnecting.WaitAsync(Watchdog, Token));
-        hasTried.Set();
-        await answering.WaitAsync(Watchdog, Token);
-
-        failure.ShouldBeOfType<HciCommandFailedException>();
-        controller.Commands.ShouldBeEmpty();
-    }
-
-    /// <summary> The host also disconnects a stalled link, which its owner goes on with when that fails </summary>
-    [Fact]
-    public async Task ALinkReportedTwice_StaysUp_AfterADisconnectItsOwnerDidNotAskFor()
-    {
-        await using var controller = new FakeController();
-        controller.Answer(HciOpCode.HCI_Disconnect, _ => [RefusedDisconnect()]);
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        device.TryGetConnection(Handle, out AclConnection? link).ShouldBeTrue();
-        await Should.ThrowAsync<HciCommandFailedException>(() => SendDisconnectAsync(link, Token));
-
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-
-        link.DisconnectToken.IsCancellationRequested.ShouldBeFalse();
-    }
-
     /// <summary> The link was gone already when the disconnect was called, so it is for no later one </summary>
     [Fact]
     public async Task ADisconnectOfALinkThatIsGone_IsNotSentToANewPeerOnTheHandle()
@@ -816,12 +542,12 @@ public sealed class KnownHandleTests
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
         controller.StartRecording();
-        Task disconnecting = SendDisconnectAsync(old, Token);
+        Task<CommandOutcome> disconnecting = SendDisconnectAsync(old, Token);
 
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: OtherPeer));
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
 
-        await Should.ThrowAsync<HciCommandFailedException>(() => disconnecting.WaitAsync(Watchdog, Token));
+        (await disconnecting.WaitAsync(Watchdog, Token)).Result.ShouldBe(CommandResult.LinkDown);
         controller.Commands.ShouldBeEmpty();
     }
 
@@ -873,14 +599,25 @@ public sealed class KnownHandleTests
             cancellationToken: Token
         );
 
-    private static Task SendDisconnectAsync(AclConnection link, CancellationToken cancellationToken) =>
-        link.Device.Host.QueryCommandStatusAsync(
+    private static Task<AdvertisingSet> StartSetAsync(BleAdapter adapter, bool autoRestart) =>
+        adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            autoRestart: autoRestart,
+            cancellationToken: Token
+        );
+
+    private static Task<CommandOutcome> SendDisconnectAsync(AclConnection link, CancellationToken cancellationToken) =>
+        link.Device.Host.SendCommandAsync(
             new HciDisconnectCommand
             {
                 ConnectionHandle = link.ConnectionHandle,
                 Reason = HciCommandStatus.RemoteUserTerminatedConnection,
             },
-            cancellationToken: cancellationToken
+            link,
+            read: null,
+            onAnswered: null,
+            cancellationToken
         );
 
     private static HciMessage RefusedDisconnect() =>
@@ -903,9 +640,6 @@ public sealed class KnownHandleTests
         connected.Disconnected.IsCompleted.ShouldBeFalse();
         adapter.Central.Connections.ShouldBeEmpty();
     }
-
-    private static int OpenConnections(BleAdapter adapter) =>
-        adapter.Central.Connections.Count + adapter.Peripheral.ConnectedCentrals.Count;
 
     /// <summary> Connects the adapter in the given role to <see cref="HciAdapter.Peer"/> on <see cref="Handle"/> </summary>
     private static async Task<Link> ConnectAsync(

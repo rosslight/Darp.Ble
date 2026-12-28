@@ -16,8 +16,14 @@ namespace Darp.Ble.Gap;
     "CA1001:Types that own disposable fields should be disposable",
     Justification = "The semaphore outlives disposal: scans that end afterwards still wait on it. It holds no wait handle"
 )]
-internal sealed class ScanCoordinator(IObserverDriver driver, string backend, ILogger logger)
+internal sealed class ScanCoordinator(
+    IObserverDriver driver,
+    string backend,
+    ILogger logger,
+    Func<Exception> notAdmitted
+)
 {
+    private readonly Func<Exception> _notAdmitted = notAdmitted;
     private readonly IObserverDriver _driver = driver;
     private readonly string _backend = backend;
     private readonly ILogger _logger = logger;
@@ -64,7 +70,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             RadioRun? runToStart = null;
             lock (_lock)
             {
-                ObjectDisposedException.ThrowIf(_closed, typeof(BleObserver));
+                if (_closed)
+                    throw _notAdmitted();
                 _listeners = [.. _listeners, listener];
                 if (_run is null && _pauses == 0)
                 {
@@ -127,7 +134,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             bool isScanning;
             lock (_lock)
             {
-                ObjectDisposedException.ThrowIf(_closed, typeof(BleObserver));
+                if (_closed)
+                    throw _notAdmitted();
                 isScanning = _run is not null;
             }
             if (!isScanning)

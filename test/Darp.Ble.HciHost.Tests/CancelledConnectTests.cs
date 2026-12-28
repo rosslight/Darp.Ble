@@ -97,11 +97,11 @@ public sealed class CancelledConnectTests
     }
 
     [Theory]
-    // Without an answer the controller has no room for the cancellation either
+    // Without an answer the adapter is lost, so nothing can be cancelled and nobody knows what became of the attempt
     [InlineData(LateAnswer.None, false, true)]
-    [InlineData(LateAnswer.Malformed, true, false)]
+    [InlineData(LateAnswer.Malformed, false, true)]
     [InlineData(LateAnswer.Refused, false, false)]
-    [InlineData(LateAnswer.TransportLost, false, false)]
+    [InlineData(LateAnswer.TransportLost, false, true)]
     public async Task CancellingBeforeTheControllerAnswered_IsACancellation(
         LateAnswer answer,
         bool isTakenBack,

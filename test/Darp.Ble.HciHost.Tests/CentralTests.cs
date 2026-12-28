@@ -10,6 +10,7 @@ using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Microsoft.Extensions.Time.Testing;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -295,7 +296,7 @@ public sealed class CentralTests
         Task disposing = connection.DisposeAsync().AsTask();
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         // The command timeout after the link's supervision timeout of 720 ms
-        time.Advance(TimeSpan.FromSeconds(5.72));
+        time.Run(TimeSpan.FromSeconds(5.8));
 
         // The disconnect ends the requests itself; one that goes on would only keep the connection from closing
         await Should.ThrowAsync<BleDisconnectedException>(read.WaitAsync(TimeSpan.FromSeconds(5), Token));

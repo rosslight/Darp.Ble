@@ -28,6 +28,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     )
     {
         _device = device;
+        Failed = FailedAsync(device);
         _observer = new HciHostObserverDriver(device);
         _central = new HciHostCentralDriver(device, _observer, loggerFactory.CreateLogger<HciHostCentralDriver>());
         _broadcaster = new HciHostBroadcasterDriver(
@@ -43,6 +44,12 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
             loggerFactory.CreateLogger<HciHostPeripheralDriver>()
         );
     }
+
+    private static async Task<BleException> FailedAsync(HciDevice device) =>
+        LossBy(await device.Host.Over.ConfigureAwait(false));
+
+    private static BleException LossBy(Exception failure) =>
+        new($"The connection to the HCI controller is lost: {failure.Message}", failure);
 
     /// <summary> Resets the controller, reads what it can do and sets the random address </summary>
     public static async Task<HciHostAdapterDriver> OpenAsync(
@@ -77,6 +84,10 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
             loggerFactory
         );
     }
+
+    public Task<BleException>? Failed { get; }
+
+    public BleException? Loss => _device.Host.Session.Failure is { } failure ? LossBy(failure) : null;
 
     public Capabilities Features => Capabilities.SetRandomAddress | Capabilities.SetGapIdentity;
 

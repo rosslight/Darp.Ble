@@ -430,7 +430,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         {
             return true;
         }
-        catch (ObjectDisposedException) when (IsDisposed)
+        catch (Exception e) when (e is ObjectDisposedException or BleException && IsDisposed)
         {
             return true;
         }
@@ -558,7 +558,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
         await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (IsDisposed)
+                throw _broadcaster.Adapter.NotAdmitted(typeof(AdvertisingSet));
             await operation().ConfigureAwait(false);
         }
         finally

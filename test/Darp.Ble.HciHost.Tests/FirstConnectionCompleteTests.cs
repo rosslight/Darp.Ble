@@ -17,7 +17,6 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class FirstConnectionCompleteTests
 {
     private const ushort Handle = 0x0001;
-    private const int LinkReportedAgain = 2107;
 
     private static readonly BleAddress OtherPeer = BleAddress.CreateRandomAddress((UInt48)0xC0C1C2C3C4C5);
 
@@ -81,28 +80,6 @@ public sealed class FirstConnectionCompleteTests
             .RequestAsync((byte)AttOpCode.ATT_EXCHANGE_MTU_REQ, 0x64, 0x00)
             .WaitAsync(Watchdog, Token);
         answer[0].ShouldBe((byte)AttOpCode.ATT_EXCHANGE_MTU_RSP);
-    }
-
-    /// <summary> A controller should only send one of the events for a link, but one that sends both has no second link </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ALinkReportedWithBothEvents_StaysOneConnection(bool isFirstEventFirst)
-    {
-        await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
-        using var unplug = new Unplug(controller);
-        HciMessage first = HciAdapter.FirstConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral);
-        HciMessage enhanced = HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral);
-
-        await controller.PushAsync(isFirstEventFirst ? first : enhanced);
-        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        await controller.PushAsync(isFirstEventFirst ? enhanced : first);
-
-        adapter.Peripheral.ConnectedCentrals.ShouldBe([central]);
-        central.Disconnected.IsCompleted.ShouldBeFalse();
-        logger.Entries.ShouldContain(entry => entry.EventId.Id == LinkReportedAgain);
     }
 
     [Fact]

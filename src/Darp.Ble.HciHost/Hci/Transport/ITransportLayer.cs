@@ -15,8 +15,7 @@ internal interface ITransportLayer : IAsyncDisposable
     /// Returning means the transport took the packet: it sends it, or reports that it failed. Only disposing the transport
     /// drops the packets it has not sent yet, and reports nothing. It throws when it does not take the packet, e.g. because
     /// the packet cannot be encoded or the transport failed before; the host would otherwise wait for an answer that cannot
-    /// come. A command then fails alone; an ACL packet cannot be left out of its link, so the host treats the transport as
-    /// failed.
+    /// come. The host then treats the transport as failed.
     /// </remarks>
     /// <param name="packet">The packet to transmit.</param>
     /// <exception cref="Exception">The transport did not take the packet. Any type; the host keeps it as the cause.</exception>

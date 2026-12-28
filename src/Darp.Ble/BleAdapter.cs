@@ -13,6 +13,15 @@ public sealed class BleAdapter : IAsyncDisposable
     private readonly IBleAdapterDriver _driver;
     private readonly ILogger _logger;
 
+    // Why the adapter is over: null when it was disposed. The first reason wins
+    private readonly TaskCompletionSource<BleException?> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<BleException?> _closed = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
+    // Ends everything started on the adapter, once: when it is lost or, if that comes first, when it is disposed
+    private readonly Lazy<Task> _ending;
+
     // Closing completes without the app's handlers, which may still return then; the disposal waits for them too
     private readonly Lazy<Task> _closing;
     private readonly Lazy<Task> _disposal;
@@ -40,6 +49,7 @@ public sealed class BleAdapter : IAsyncDisposable
         Name = name;
         _driver = driver;
         _logger = logger;
+        _ending = new Lazy<Task>(EndRolesAsync);
         _closing = new Lazy<Task>(CloseAsync);
         _disposal = new Lazy<Task>(DisposeCoreAsync);
         // Connecting needs scanning, and accepting connections needs advertising
@@ -63,7 +73,31 @@ public sealed class BleAdapter : IAsyncDisposable
             _central = new BleCentral(this, driver.Central, _observer, timeProvider, options, logger);
         if (driver.Peripheral is not null)
             _peripheral = new BlePeripheral(this, driver.Peripheral, timeProvider, options.Diagnostics, logger);
+        if (driver.Failed is { } failed)
+            _ = EndOnceLostAsync(failed);
     }
+
+    /// <summary>
+    /// Completes once, when the adapter is over: with null when it was disposed, otherwise with why it was lost, e.g.
+    /// unplugged. Dispose a lost adapter; <see cref="BleAdapterInfo.OpenAsync"/> can open it again
+    /// </summary>
+    /// <remarks>
+    /// By then the adapter takes no calls any more, its scans and sets ended, and every connection completed its
+    /// Disconnected. A <see cref="BlePeripheral.WatchCentralsAsync"/> loop still yields the centrals that were queued, then it ends.
+    /// It does not wait for handlers of hosted services that still run, so they can await it. A lost adapter has to be disposed
+    /// too: only <see cref="DisposeAsync"/> releases everything it holds, although a serial port may be closed already.
+    /// A backend that cannot tell when its adapter is lost completes it only on disposal
+    /// </remarks>
+    public Task<BleException?> Closed => _closed.Task;
+
+    /// <summary> Why the adapter was lost; null while it works and when it was disposed first </summary>
+    internal BleException? Loss => _over.Task.IsCompleted ? _over.Task.Result : null;
+
+    /// <summary> What a call gets that comes after the adapter was over </summary>
+    internal Exception NotAdmitted(Type owner) =>
+        Loss is { } loss
+            ? new BleException($"The adapter is lost: {loss.Message}", loss)
+            : new ObjectDisposedException(owner.FullName);
 
     /// <summary> The backend of the adapter, e.g. <see cref="BleBackends.Mock"/> </summary>
     public string Backend { get; }
@@ -109,7 +143,7 @@ public sealed class BleAdapter : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(address);
         EnsureCanSetRandomAddress();
-        _operations.Enter(typeof(BleAdapter));
+        _operations.Enter(typeof(BleAdapter), this);
         try
         {
             await _driver.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
@@ -148,7 +182,33 @@ public sealed class BleAdapter : IAsyncDisposable
         steps.ThrowIfAnyFailed();
     }
 
+    private async Task EndOnceLostAsync(Task<BleException> failed)
+    {
+        BleException loss = await failed.ConfigureAwait(false);
+        if (!_over.TrySetResult(loss))
+            return;
+        // What fails here fails again for whoever disposes the adapter
+        await _ending.Value.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _closed.TrySetResult(loss);
+    }
+
     private async Task CloseAsync()
+    {
+        // A loss the backend knows of already came first, although it may not have told it yet
+        _over.TrySetResult(_driver.Loss);
+        _operations.Close();
+        // Those of a lost adapter fail by themselves, with the reason; now nobody wants them any more
+        _central?.CancelAttempts();
+        var steps = new DisposalSteps();
+        await steps.RunAsync(() => _ending.Value).ConfigureAwait(false);
+        _closed.TrySetResult(await _over.Task.ConfigureAwait(false));
+        await steps.RunAsync(() => ReleaseAsync(_driver, Backend, Name, _logger)).ConfigureAwait(false);
+        steps.Run(() => _logger.LogAdapterDisposed(Backend, Name));
+        steps.ThrowIfAnyFailed();
+    }
+
+    /// <summary> Admits nothing new and ends every scan, set, connection and loop. Handlers may still be returning afterwards </summary>
+    private async Task EndRolesAsync()
     {
         var steps = new DisposalSteps();
         // Nothing new may start while the adapter shuts down
@@ -177,8 +237,6 @@ public sealed class BleAdapter : IAsyncDisposable
         if (_peripheral is not null)
             await steps.RunAsync(_peripheral.DisposeAsync).ConfigureAwait(false);
         await steps.RunAsync(_operations.CloseAndWaitAsync).ConfigureAwait(false);
-        await steps.RunAsync(() => ReleaseAsync(_driver, Backend, Name, _logger)).ConfigureAwait(false);
-        steps.Run(() => _logger.LogAdapterDisposed(Backend, Name));
         steps.ThrowIfAnyFailed();
     }
 

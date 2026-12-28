@@ -220,22 +220,26 @@ public sealed class OldLinkDataTests
         wasWaiting.ShouldBeTrue();
     }
 
-    /// <summary> The app's clock and whoever gets the host's events run other code too. The next link needs the buffers </summary>
+    /// <summary> The next link needs the buffers of the ended one, whatever its owner makes of the end </summary>
     [Theory]
-    [InlineData(LinkEnd.Reported, true)]
-    [InlineData(LinkEnd.Reported, false)]
-    [InlineData(LinkEnd.Refused, true)]
-    [InlineData(LinkEnd.Refused, false)]
-    public async Task ALinkIsRemoved_WhenTheClockOrASubscriberThrowsAtItsEnd(LinkEnd end, bool isClock)
+    [InlineData(LinkEnd.Reported)]
+    [InlineData(LinkEnd.Refused)]
+    public async Task ALinkIsRemoved_WhenItsOwnerThrowsAtItsEnd(LinkEnd end)
     {
         await using var controller = new FakeController();
-        var time = new HookedTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await using var device = new HciDevice(
+            controller,
+            0,
+            HciSettings.Default,
+            TimeProvider.System,
+            loggerFactory: null
+        );
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         await controller.PushAsync(HciAdapter.ConnectionComplete(OtherHandle));
         device.TryGetConnection(Handle, out AclConnection? ended).ShouldBeTrue();
         device.TryGetConnection(OtherHandle, out AclConnection? other).ShouldBeTrue();
+        ended.OnEnded = _ => throw new InvalidOperationException("The owner has a bug");
         Task waiting = await FillBuffersAsync(controller, ended);
         Task waitingOnOther = NotifyAsync(other);
         HciMessage told = HciMessages.HciDisconnectionCompleteEvent(Handle);
@@ -243,39 +247,15 @@ public sealed class OldLinkDataTests
         {
             told = FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier);
             controller.Hold(HciOpCode.HCI_Disconnect);
-            // Nobody waits for it: a subscriber that throws may keep the answer from the command
-            _ = DisconnectAsync(device);
+            _ = ended.DisconnectAsync(isStalled: false);
             await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
         }
-        using IDisposable? subscription = isClock ? null : device.Host.Subscribe(new ThrowingSink(end));
-        if (isClock)
-            time.OnNextTimestamp(() => throw new InvalidOperationException("The app's clock failed"));
 
         await Should.ThrowAsync<InvalidOperationException>(() => controller.PushAsync(told).WithWatchdog());
 
         await Should.ThrowAsync<HciException>(() => waiting.WithWatchdog());
         await waitingOnOther.WithWatchdog();
         device.TryGetConnection(Handle, out _).ShouldBeFalse();
-    }
-
-    /// <summary> The host asks the app's clock when a link ends, which may take its time like the app's logger </summary>
-    [Fact]
-    public async Task NothingIsSent_WhileTheHostNotesWhenTheLinkEnded()
-    {
-        await using var controller = new FakeController();
-        var time = new HookedTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
-        controller.StartRecording();
-        Task? notifying = null;
-        time.OnNextTimestamp(() => notifying = NotifyAsync(old));
-
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-
-        await Should.ThrowAsync<HciException>(() => notifying.ShouldNotBeNull().WithWatchdog());
-        controller.AclPackets.ShouldBeEmpty();
     }
 
     /// <summary> Takes the controller's three buffers for the link </summary>
@@ -404,24 +384,6 @@ public sealed class OldLinkDataTests
 
         /// <summary> By a disconnect the controller refused, as it has no such link </summary>
         Refused,
-    }
-
-    /// <summary> Throws when it gets the event that tells the host of the end </summary>
-    private sealed class ThrowingSink(LinkEnd end)
-        : IMessageSink<HciDisconnectionCompleteEvent>,
-            IMessageSink<HciCommandStatusEvent>
-    {
-        private readonly LinkEnd _end = end;
-
-        public void Publish(in HciDisconnectionCompleteEvent message) => ThrowAt(LinkEnd.Reported);
-
-        public void Publish(in HciCommandStatusEvent message) => ThrowAt(LinkEnd.Refused);
-
-        private void ThrowAt(LinkEnd end)
-        {
-            if (end == _end)
-                throw new InvalidOperationException("The subscriber failed");
-        }
     }
 
     /// <summary> Runs an action, once, when the host asks for the time </summary>

@@ -23,10 +23,6 @@ public sealed class LeftoverAttemptTests
 
     private static readonly HciMessage Accepted = FakeController.CommandStatus(Connect);
     private static readonly HciMessage Cancelled = HciMessage.CommandCompleteEventToHost("010E2000");
-    private static readonly HciMessage Ended = HciAdapter.ConnectionComplete(
-        0,
-        HciCommandStatus.UnknownConnectionIdentifier
-    );
     private static readonly HciMessage LateLink = HciAdapter.ConnectionComplete(Late);
     private static readonly BleAddress Other = BleAddress.CreateRandomAddress((UInt48)0x223344556677);
 
@@ -37,8 +33,6 @@ public sealed class LeftoverAttemptTests
         new TheoryData<HciMessage[], HciMessage[], HciMessage[]>()
         {
             { [Accepted], [Cancelled], [LateLink] },
-            { [Accepted], [], [Cancelled, LateLink] },
-            { [], [], [Accepted, LateLink] },
         };
 
     [Theory]
@@ -54,26 +48,6 @@ public sealed class LeftoverAttemptTests
 
         foreach (HciMessage message in late)
             await controller.PushAsync(message);
-
-        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // Before the attempt fails
-    public async Task ALinkOfAnAttemptWhoseAnswerIsUnreadable_IsTakenDown(bool isEarly)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        // Without even a status, so the controller may have started to connect
-        HciMessage unreadable = HciMessage.CommandCompleteEventToHost("014320");
-        controller.Answer(Connect, _ => isEarly ? [LateLink, unreadable] : [unreadable]);
-        await Should.ThrowAsync<BleConnectException>(
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
-        );
-
-        if (!isEarly)
-            await controller.PushAsync(LateLink);
 
         (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
     }
@@ -145,60 +119,6 @@ public sealed class LeftoverAttemptTests
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
     }
 
-    /// <summary> The controller may connect all the same: only its answer is late, or has no status </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnAttemptWithoutAUsableAnswer_IsTakenBack(bool isAnswered)
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        controller.Hold(Connect);
-        controller.Hold(Cancel);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(Connect);
-
-        if (isAnswered)
-            await controller.PushAsync(HciMessage.CommandCompleteEventToHost("014320"));
-        else
-            await TimeOutConnectAsync(controller, time);
-
-        await controller.WaitForCommandAsync(Cancel).WaitAsync(Watchdog, Token);
-        if (!isAnswered)
-            await controller.PushAsync(Accepted);
-        await controller.PushAsync(Cancelled);
-        await controller.PushAsync(Ended);
-        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(
-            connecting.WaitAsync(Watchdog, Token)
-        );
-        exception.Kind.ShouldBe(isAnswered ? BleConnectErrorKind.Unreachable : BleConnectErrorKind.TimedOut);
-    }
-
-    [Fact]
-    public async Task CancellingWhileATimedOutAttemptIsTakenBack_IsACancellation()
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        controller.Hold(Connect);
-        controller.Answer(Cancel, _ => [Cancelled]);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            HciAdapter.Peer,
-            cancellationToken: cancel.Token
-        );
-        await controller.WaitForCommandAsync(Connect);
-        await TimeOutConnectAsync(controller, time);
-        await controller.WaitForCommandAsync(Cancel).WaitAsync(Watchdog, Token);
-
-        await cancel.CancelAsync();
-        await controller.PushAsync(Ended);
-
-        Exception? exception = await Record.ExceptionAsync(() => connecting.WaitAsync(Watchdog, Token));
-        exception.ShouldBeAssignableTo<OperationCanceledException>()?.InnerException.ShouldBeNull();
-    }
-
     [Fact]
     public async Task AnAttemptThatWasNeverSent_FailsWithoutWaitingForItsEnd()
     {
@@ -209,45 +129,12 @@ public sealed class LeftoverAttemptTests
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
 
-        time.Advance(TimeSpan.FromSeconds(5));
+        time.Run(TimeSpan.FromSeconds(5));
 
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(
             connecting.WaitAsync(Watchdog, Token)
         );
         exception.Kind.ShouldBe(BleConnectErrorKind.TimedOut);
-    }
-
-    /// <summary> How an attempt ends whose command the controller accepted only while the next attempt waits </summary>
-    public static IEnumerable<ITheoryDataRow> LateAcceptedEnds =>
-        new TheoryData<HciMessage>(Ended, HciAdapter.ConnectionComplete(Late, peer: Other));
-
-    /// <summary> The cancellation could not reach the controller before; the next attempt starts with it </summary>
-    [Theory]
-    [MemberData(nameof(LateAcceptedEnds))]
-    internal async Task AnAttemptAcceptedWhileTheNextWaits_IsTakenBack_AndDoesNotEndTheNext(HciMessage lateEnd)
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        controller.Hold(Connect);
-        Task<ConnectedPeripheral> first = adapter.Central.ConnectAsync(Other, cancellationToken: Token);
-        await controller.WaitForCommandAsync(Connect);
-        await HciAdapter.TimeOutAsync(first, time);
-        await Should.ThrowAsync<BleConnectException>(first.WaitAsync(Watchdog, Token));
-        controller.StartRecording();
-        controller.Answer(Cancel, _ => [Cancelled]);
-        controller.Answer(Connect, _ => [lateEnd, Accepted]);
-
-        Task<ConnectedPeripheral> connecting = HciAdapter.ConnectAsync(
-            adapter,
-            controller,
-            new FakePeripheral(controller, Next)
-        );
-        await controller.PushAsync(Accepted);
-        await using ConnectedPeripheral connection = await connecting.WaitAsync(Watchdog, Token);
-
-        connection.Address.ShouldBe(HciAdapter.Peer);
-        controller.Commands.Take(2).ShouldBe([Cancel, Connect]);
     }
 
     /// <summary> The controller runs one attempt at a time and is no longer connecting, so waiting on would never end </summary>
@@ -428,13 +315,6 @@ public sealed class LeftoverAttemptTests
         controller.Fail(new IOException(marker));
 
         await Should.ThrowAsync<BleConnectException>(connecting.WaitAsync(Watchdog, Token));
-    }
-
-    /// <summary> Lets the command to connect time out; the controller has room, so the cancellation that follows shows that it did </summary>
-    private static async Task TimeOutConnectAsync(FakeController controller, FakeTimeProvider time)
-    {
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-        time.Advance(TimeSpan.FromSeconds(5));
     }
 
     /// <summary> Cancels an attempt whose end the controller does not report in time </summary>

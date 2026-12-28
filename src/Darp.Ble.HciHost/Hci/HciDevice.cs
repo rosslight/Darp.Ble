@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
@@ -131,7 +132,10 @@ internal sealed class HciDevice : IAsyncDisposable
         return _connections.TryGetValue(connectionHandle, out connection);
     }
 
-    internal void RemoveConnection(ushort connectionHandle, HciCommandStatus reason)
+    /// <summary> The links that are up </summary>
+    internal IReadOnlyCollection<AclConnection> Connections => [.. _connections.Values];
+
+    internal void RemoveConnection(ushort connectionHandle, HciCommandStatus? reason)
     {
         if (!_connections.TryRemove(connectionHandle, out AclConnection? removedConnection))
             return;
@@ -176,18 +180,28 @@ internal sealed class HciDevice : IAsyncDisposable
     /// <exception cref="HciCommandFailedException">The controller rejected the address, e.g. while it scans or connects; <see cref="Address"/> is unchanged.</exception>
     public async Task SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
+        CommandOutcome outcome = await TrySetRandomAddressAsync(randomAddress, cancellationToken).ConfigureAwait(false);
+        if (!outcome.IsAccepted)
+            throw outcome.ToException(cancellationToken);
+    }
+
+    /// <summary> Sets the random address; <see cref="Address"/> stays as it is when that fails </summary>
+    internal async Task<CommandOutcome> TrySetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
+    {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (!_isInitializing)
         {
             Address = randomAddress;
-            return;
+            return new CommandOutcome(HciOpCode.HCI_LE_Set_Random_Address, CommandResult.Accepted);
         }
-        await Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
-                new HciLeSetRandomAddressCommand(randomAddress),
-                cancellationToken: cancellationToken
-            )
+        (CommandOutcome outcome, _) = await Host.RunCommandAsync<
+            HciLeSetRandomAddressCommand,
+            HciLeSetRandomAddressResult
+        >(new HciLeSetRandomAddressCommand(randomAddress), onAnswered: null, cancellationToken)
             .ConfigureAwait(false);
-        Address = randomAddress;
+        if (outcome.IsAccepted)
+            Address = randomAddress;
+        return outcome;
     }
 
     /// <inheritdoc />
@@ -197,6 +211,7 @@ internal sealed class HciDevice : IAsyncDisposable
         try
         {
             Host.StopWatchingLinks();
+            Host.Close();
         }
         finally
         {

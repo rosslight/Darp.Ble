@@ -11,6 +11,17 @@ namespace Darp.Ble.Backends;
 [Experimental(Experiments.Backends)]
 public interface IBleAdapterDriver : IAsyncDisposable
 {
+    /// <summary> Completes with the reason when the adapter is lost, e.g. unplugged; null when the backend cannot tell </summary>
+    /// <remarks>
+    /// By then every connection was reported as ended and every scan and set as failed. A call that still runs or comes
+    /// later fails. The core disposes the driver all the same, and does not look at this any more once it does
+    /// </remarks>
+    Task<BleException>? Failed => null;
+
+    /// <summary> Why the adapter is lost, from the moment the backend knows it; <see cref="Failed"/> may complete later </summary>
+    /// <remarks> The core reads it when the app disposes the adapter, to tell a loss that came right before </remarks>
+    BleException? Loss => Failed is { IsCompletedSuccessfully: true } failed ? failed.Result : null;
+
     /// <summary> The features beyond the roles, e.g. <see cref="Capabilities.SetRandomAddress"/>; the core adds the roles of the role drivers </summary>
     Capabilities Features { get; }
 

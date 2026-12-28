@@ -1,7 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Payload;
-using Darp.Ble.Hci.Payload.Command;
+using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost.Connections;
 
@@ -28,73 +28,56 @@ internal static class HciDisconnects
             (int)reason
         );
 
-    /// <summary> How long the Disconnection Complete may take: a peer that does not acknowledge the request lets the link end only after its supervision timeout </summary>
-    public static TimeSpan CompletionTimeout(AclConnection connection) =>
-        connection.SupervisionTimeout + connection.Device.Settings.CommandTimeout;
-
-    /// <summary> Takes a link down unless it is down already, and waits until it is </summary>
-    /// <param name="connection"> The link </param>
-    /// <param name="down"> Completes once the owner of the link knows that it is down </param>
-    /// <param name="onSent"> Called once the transport took the disconnect. Must not block </param>
-    /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
-    public static async Task DisconnectAsync(AclConnection connection, Task<DisconnectInfo> down, Action? onSent = null)
+    /// <summary> Why a link ended, in the terms of the core </summary>
+    public static DisconnectInfo ToInfo(LinkEnd end)
     {
-        if (down.IsCompleted)
-            return;
-        using var attempt = new DisconnectAttempt(connection);
-        try
-        {
-            await RequestAsync(connection, onSent).ConfigureAwait(false);
-        }
-        catch (Exception) when (down.IsCompleted)
-        {
-            // The link ended another way, e.g. with the transport
-            return;
-        }
-        try
-        {
-            await Task.WhenAny(down, attempt.Failed)
-                .WaitAsync(CompletionTimeout(connection), connection.Device.TimeProvider, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (TimeoutException e)
-        {
-            throw new BleException("The controller did not report the end of the link", isTransient: true, null, e);
-        }
-        if (!down.IsCompleted)
-            throw HciCommands.Failed(await attempt.Failed.ConfigureAwait(false), "disconnect");
+        if (end.Reason is not { } reason)
+            return new DisconnectInfo(DisconnectReason.TransportLost);
+        DisconnectInfo info = ToInfo(reason);
+        return end.IsStalled ? info with { Reason = DisconnectReason.Stalled } : info;
     }
 
-    /// <summary>
-    /// Asks the controller to take a link down; its Disconnection Complete follows within <see cref="CompletionTimeout"/>.
-    /// Does nothing once the link is down: the controller may have given its handle to another link
-    /// </summary>
-    private static async Task RequestAsync(AclConnection connection, Action? onSent)
+    /// <summary> Throws when a link could not be taken down </summary>
+    /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
+    public static void ThrowIfUp(this DisconnectOutcome outcome)
     {
+        switch (outcome.Result)
+        {
+            case DisconnectResult.Down:
+                return;
+            case DisconnectResult.Refused:
+                throw HciCommands.Failed(outcome.Status, "disconnect");
+            default:
+                throw new BleException(
+                    "The controller did not report the end of the link",
+                    isTransient: true,
+                    nativeCode: null,
+                    innerException: null
+                );
+        }
+    }
+
+    /// <summary> Takes the link down when it stalled and another one needs its buffers in the controller </summary>
+    public static void EndWhenStalled(this AclConnection connection, ILogger logger) =>
+        // Off the timer that looks at the links, as the app's logger may block
+        connection.Stalled += (_, _) => _ = Task.Run(() => EndStalledAsync(connection, logger));
+
+    private static async Task EndStalledAsync(AclConnection connection, ILogger logger)
+    {
+        if (connection.Ended.IsCompleted)
+            return;
+        // Before the log, which may block until the link works again
+        Task<DisconnectOutcome> disconnecting = connection.DisconnectAsync(isStalled: true);
+        logger.LogStalledLink(connection.ConnectionHandle);
+        DisconnectOutcome outcome = await disconnecting.ConfigureAwait(false);
         try
         {
-            await connection
-                .Device.StartAsync(
-                    new HciDisconnectCommand
-                    {
-                        ConnectionHandle = connection.ConnectionHandle,
-                        Reason = HciCommandStatus.RemoteUserTerminatedConnection,
-                    },
-                    "disconnect",
-                    onSent,
-                    // Withdraws the command while it waits behind others
-                    connection.DisconnectToken
-                )
-                .ConfigureAwait(false);
+            outcome.ThrowIfUp();
         }
-        catch (OperationCanceledException) when (connection.DisconnectToken.IsCancellationRequested)
+        catch (BleException e)
         {
-            // The read loop may have cancelled the wait right here; what follows, up to the app's code, must not block it
-            await Task.Yield();
-        }
-        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.UnknownConnectionIdentifier)
-        {
-            // The link is down already; the HCI layer reports its end, also when the controller does not
+            // The queue reports the link again if it still blocks another one
+            logger.LogStalledLinkStaysUp(connection.ConnectionHandle, e);
         }
     }
 }

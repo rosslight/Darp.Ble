@@ -81,11 +81,23 @@ internal static class HciHostExtensions
         where TCommand : unmanaged, IHciCommand
     {
         ArgumentNullException.ThrowIfNull(hciHost);
-        return hciHost.QueryCommandAsync<TCommand, HciCommandStatusEvent>(
-            command,
-            timeout: null,
-            onSent,
-            cancellationToken
-        );
+        return StartOrThrowAsync(hciHost, command, onSent, cancellationToken);
+    }
+
+    // Only for tests that speak to the host itself; goes with them
+    private static async Task StartOrThrowAsync<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
+    >(HciHost hciHost, TCommand command, Action? onSent, CancellationToken cancellationToken)
+        where TCommand : unmanaged, IHciCommand
+    {
+        AclConnection? link = null;
+        if (command is Payload.Command.HciDisconnectCommand disconnect)
+            hciHost.Device.TryGetConnection(disconnect.ConnectionHandle, out link);
+        CommandOutcome outcome = await hciHost
+            .SendCommandAsync(command, link, read: null, onAnswered: outcome => link?.OnDisconnectAnswered(outcome, isStalled: false), cancellationToken)
+            .ConfigureAwait(false);
+        onSent?.Invoke();
+        if (!outcome.IsAccepted)
+            throw outcome.ToException(cancellationToken);
     }
 }

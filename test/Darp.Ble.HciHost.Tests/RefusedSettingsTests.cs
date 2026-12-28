@@ -21,8 +21,6 @@ public sealed class RefusedSettingsTests
     private static readonly AdvertisingData Later = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x04 });
     private static readonly AdvertisingData TooLong = AdvertisingData.Empty.WithCompleteLocalName("Too long");
 
-    private static readonly HciMessage ParametersAccepted = HciMessage.CommandCompleteEventToHost("0136200000");
-
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -99,68 +97,6 @@ public sealed class RefusedSettingsTests
         sets.Sent(0).ShouldBe(sent);
     }
 
-    /// <summary> The controller ran the command, but the app has to take the change as failed </summary>
-    [Theory]
-    [InlineData(FakeAdvertisingSets.SetParameters)]
-    [InlineData(FakeAdvertisingSets.SetAddress)]
-    [InlineData(FakeAdvertisingSets.SetData)]
-    [InlineData(FakeAdvertisingSets.SetScanResponse)]
-    internal async Task AChangeWithoutAnAnswer_IsUndone(HciOpCode opCode)
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        // Without data, which the change would add
-        await using AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            BleEventType.AdvScanInd,
-            cancellationToken: Token
-        );
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-        await set.StopAsync(Token);
-        sets.LoseNextAnswer(opCode);
-
-        Task changing = ChangeAsync(set, opCode);
-        await HciAdapter.TimeOutAsync(changing, time);
-        await Should.ThrowAsync<BleException>(changing);
-        await StartAsync(set, time);
-
-        sets.Sent(0).ShouldBe(sent);
-    }
-
-    /// <summary> The controller took the change, its answer is lost, and it then refuses the earlier setting </summary>
-    [Theory]
-    [InlineData(FakeAdvertisingSets.SetParameters)]
-    [InlineData(FakeAdvertisingSets.SetAddress)]
-    [InlineData(FakeAdvertisingSets.SetData)]
-    [InlineData(FakeAdvertisingSets.SetScanResponse)]
-    internal async Task ASetWithAnUnknownSetting_DoesNotStart_UntilTheControllerTakesTheEarlierOne(HciOpCode opCode)
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-        await set.StopAsync(Token);
-        controller.StartRecording();
-        sets.LoseNextAnswer(opCode);
-        Task changing = ChangeAsync(set, opCode);
-        await controller.WaitForCommandAsync(opCode);
-        sets.Refuse(opCode, HciCommandStatus.UnspecifiedError);
-        await HciAdapter.TimeOutAsync(changing, time);
-        await Should.ThrowAsync<BleException>(changing);
-
-        await Should.ThrowAsync<BleException>(() => StartAsync(set, time));
-        sets.OnAir.ShouldBeEmpty();
-
-        sets.Accept();
-        await StartAsync(set, time);
-        sets.Sent(0).ShouldBe(sent);
-    }
-
     [Fact]
     public async Task ParametersWithoutAnAnswer_ThatCannotBePutBack_LeaveTheSetOffAir()
     {
@@ -179,43 +115,6 @@ public sealed class RefusedSettingsTests
         await Should.ThrowAsync<BleException>(changing);
 
         sets.OnAir.ShouldBeEmpty();
-    }
-
-    /// <summary> The start of the change gets no answer, and the controller reports a central while the set stops again </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ACentralThatConnectsWhileAChangeIsUndone_StopsTheSet(bool autoRestart)
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart);
-        var enables = new RecordedEnables(controller, number =>
-            number switch
-            {
-                2 => [FakeController.CommandStatus(HciOpCode.None)],
-                3 =>
-                [
-                    HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral),
-                    HciAdapter.SetTerminated(0, 1),
-                    RecordedEnables.Accepted,
-                ],
-                _ => [RecordedEnables.Accepted],
-            }
-        );
-
-        Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
-        // Not longer, so the stop that undoes the change does not time out while the host handles the connection
-        await Watchdog.UntilAsync(
-            () => enables.Sent.Length == 3,
-            step: () => time.Advance(TimeSpan.FromMilliseconds(20))
-        );
-
-        await Should.ThrowAsync<BleException>(changing.WithWatchdog());
-        enables.Sent.ShouldBe([false, true, false]);
-        await DisconnectAsync(adapter, controller);
-        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true, false, true] : [false, true, false]);
     }
 
     /// <summary> The link comes up while the set stops, and the controller reports the end of the set only afterwards </summary>
@@ -257,14 +156,9 @@ public sealed class RefusedSettingsTests
 
     /// <summary> The link comes up while the set stops, and the controller reports the end of the set only while the next start puts a setting back </summary>
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task ACentralThatIsReportedWhileASettingIsPutBack_LeavesTheSetStoppable(
-        bool isChange,
-        bool autoRestart
-    )
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACentralThatIsReportedWhileASettingIsPutBack_StopsTheSet(bool autoRestart)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
@@ -275,28 +169,18 @@ public sealed class RefusedSettingsTests
                 ? [HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral), RecordedEnables.Accepted]
                 : [RecordedEnables.Accepted]
         );
-        // The parameters get no answer, or the data are refused; then the earlier ones are put back
+        // The data are refused; then the earlier ones are put back
         AnswerInTurn(
             controller,
-            isChange ? FakeAdvertisingSets.SetParameters : FakeAdvertisingSets.SetData,
-            [isChange ? FakeController.CommandStatus(HciOpCode.None) : DataAnswer("45")],
-            [HciAdapter.SetTerminated(0, 1), isChange ? ParametersAccepted : DataAnswer("00")],
-            [isChange ? ParametersAccepted : DataAnswer("00")]
+            FakeAdvertisingSets.SetData,
+            [DataAnswer("45")],
+            [HciAdapter.SetTerminated(0, 1), DataAnswer("00")],
+            [DataAnswer("00")]
         );
 
-        if (isChange)
-        {
-            // Puts the parameters back as part of the change
-            Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
-            await HciAdapter.TimeOutAsync(changing, time);
-            await Should.ThrowAsync<BleException>(changing);
-        }
-        else
-        {
-            await set.StopAsync(Token);
-            await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
-            await StartAsync(set, time);
-        }
+        await set.StopAsync(Token);
+        await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
+        await StartAsync(set, time);
 
         enables.Sent.ShouldBe([false, true]);
         await DisconnectAsync(adapter, controller);
@@ -304,24 +188,6 @@ public sealed class RefusedSettingsTests
         // Whatever is on air, stopping the set ends it
         await set.StopAsync(Token);
         enables.Sent[^1].ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task AStopWithoutAnAnswer_StillLeavesTheSetAdvertisingAsBefore()
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-        sets.LoseNextAnswer(FakeAdvertisingSets.Enable);
-
-        Task changing = set.SetAdvertisingParametersAndRestartAsync(new AdvertisingParameters(), Token);
-        await HciAdapter.TimeOutAsync(changing, time);
-
-        await Should.ThrowAsync<BleException>(changing);
-        sets.Sent(0).ShouldBe(sent);
     }
 
     [Fact]

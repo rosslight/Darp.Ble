@@ -51,7 +51,7 @@ public sealed class BleBroadcaster
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate(nameof(parameters));
         data ??= AdvertisingData.Empty;
-        _creations.Enter(typeof(BleBroadcaster));
+        _creations.Enter(typeof(BleBroadcaster), Adapter);
         try
         {
             var events = new AdvertisingSetEvents();
@@ -80,7 +80,7 @@ public sealed class BleBroadcaster
             {
                 // The adapter closed while the set was being created; release it before disposal continues
                 await set.DisposeAsync().ConfigureAwait(false);
-                throw new ObjectDisposedException(nameof(BleBroadcaster));
+                throw Adapter.NotAdmitted(typeof(BleBroadcaster));
             }
             return set;
         }

@@ -267,14 +267,6 @@ internal static partial class Logging
     public static partial void LogUnknownPacketType(this ILogger logger, HciPacketType packetType);
 
     [LoggerMessage(
-        EventId = 2094,
-        EventName = "AclPacketBeforeConnection",
-        Level = LogLevel.Debug,
-        Message = "Received acl packet for {ConnectionHandle} before its connection; keeping it for a moment"
-    )]
-    public static partial void LogAclPacketBeforeConnection(this ILogger logger, ushort connectionHandle);
-
-    [LoggerMessage(
         EventId = 2100,
         EventName = "HardwareError",
         Level = LogLevel.Critical,
@@ -307,12 +299,12 @@ internal static partial class Logging
     public static partial void LogLinkEndMissed(this ILogger logger, ushort connectionHandle);
 
     [LoggerMessage(
-        EventId = 2107,
-        EventName = "LinkReportedAgain",
-        Level = LogLevel.Warning,
-        Message = "The controller reported the link 0x{ConnectionHandle:X3} to the same peer again without its end; the report is ignored"
+        EventId = 2122,
+        EventName = "TransportFailureNotHandled",
+        Level = LogLevel.Error,
+        Message = "A part of the host threw when it learned that the transport failed"
     )]
-    public static partial void LogLinkReportedAgain(this ILogger logger, ushort connectionHandle);
+    public static partial void LogTransportFailureNotHandled(this ILogger logger, Exception exception);
 
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {

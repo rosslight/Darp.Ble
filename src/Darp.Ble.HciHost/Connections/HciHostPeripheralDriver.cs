@@ -20,10 +20,9 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     private readonly ILogger _logger;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<ushort, HciHostCentralLink> _links = [];
+    private readonly List<HciHostCentralLink> _links = [];
     private readonly IDisposable _subscription;
     private IGattServerSink? _sink;
-    private bool _transportFailed;
 
     public HciHostPeripheralDriver(HciDevice device, bool includeGattService, ILogger logger)
     {
@@ -31,7 +30,6 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         _device = device;
         _database = new AttributeDatabase(includeGattService);
         _subscription = device.Host.Subscribe(this);
-        device.Host.TransportFailed += OnTransportFailed;
     }
 
     public void Attach(IGattServerSink sink) => _sink = sink;
@@ -42,7 +40,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         int lastHandle = _database.Add(service);
         HciHostCentralLink[] links;
         lock (_lock)
-            links = [.. _links.Values.Where(link => link.IsAnnounced)];
+            links = [.. _links];
         // Centrals that asked for it learn that the database changed
         foreach (HciHostCentralLink link in links)
             link.IndicateServiceChanged(lastHandle);
@@ -80,65 +78,21 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             _logger
         );
 #pragma warning restore CA2000
-        lock (_lock)
-        {
-            // A link that comes up after the transport failed has nobody to serve it
-            if (_transportFailed)
-            {
-                link.Dispose();
-                return;
-            }
-            _links[hciEvent.ConnectionHandle] = link;
-        }
+        connection.OnEnded = end => OnEnded(link, end);
+        // The end of the link cannot come meanwhile: it is handled after this event
         sink.OnCentralConnected(link);
-        // The link may have gone down while the core learned of it; that end is reported now, after its start
-        DisconnectInfo? ended;
         lock (_lock)
-        {
-            link.IsAnnounced = true;
-            ended = link.PendingEnd;
-        }
-        if (ended is not null)
-            End(link, ended);
+            _links.Add(link);
     }
 
-    [MessageSink]
-    private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
+    /// <summary> Also for a disconnect this adapter asked for: the core ends the central's connection here </summary>
+    private void OnEnded(HciHostCentralLink link, LinkEnd end)
     {
-        // With another status the link is still up
-        if (hciEvent.Status is not HciCommandStatus.Success)
-            return;
-        HciHostCentralLink? link;
         lock (_lock)
-        {
-#pragma warning disable CA2000 // End disposes the link
-            if (!_links.Remove(hciEvent.ConnectionHandle, out link))
-                return;
-#pragma warning restore CA2000
-            if (!link.IsAnnounced)
-            {
-                link.PendingEnd = link.ToInfo(hciEvent.Reason);
-                return;
-            }
-        }
-        End(link, link.ToInfo(hciEvent.Reason));
-    }
-
-    private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
-    {
-        var info = new DisconnectInfo(DisconnectReason.TransportLost);
-        HciHostCentralLink[] links;
-        lock (_lock)
-        {
-            _transportFailed = true;
-            // Links the core does not know yet end once it learned of them
-            foreach (HciHostCentralLink pending in _links.Values.Where(link => !link.IsAnnounced))
-                pending.PendingEnd = info;
-            links = [.. _links.Values.Where(link => link.IsAnnounced)];
-            _links.Clear();
-        }
-        foreach (HciHostCentralLink link in links)
-            End(link, info);
+            _links.Remove(link);
+        DisconnectInfo info = link.ToInfo(end);
+        link.Dispose();
+        _sink?.OnCentralDisconnected(link, info);
     }
 
     // A request or an indication took longer than the ATT timeout, so ATT failed on the link, which goes down
@@ -156,32 +110,20 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         }
     }
 
-    /// <summary> Also for a disconnect this adapter asked for: the core ends the central's connection here </summary>
-    private void End(HciHostCentralLink link, DisconnectInfo info)
-    {
-        if (link.TimedOut)
-            info = new DisconnectInfo(DisconnectReason.AttTimeout, info.NativeCode);
-        if (!link.LinkDown(info))
-            return;
-        link.Dispose();
-        _sink?.OnCentralDisconnected(link, info);
-    }
-
     public void Dispose()
     {
-        _device.Host.TransportFailed -= OnTransportFailed;
         _subscription.Dispose();
         HciHostCentralLink[] links;
         lock (_lock)
         {
-            links = [.. _links.Values];
+            links = [.. _links];
             _links.Clear();
         }
         // The controller did not take these down. The core let go of them, though handlers may still run: their ATT
         // timeouts must not disconnect them later
         foreach (HciHostCentralLink link in links)
         {
-            link.LinkDown(new DisconnectInfo(DisconnectReason.LocalRequest));
+            link.Connection.OnEnded = null;
             link.Dispose();
         }
     }

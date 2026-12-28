@@ -22,12 +22,15 @@ internal sealed class OperationTracker
 
     /// <summary> Admits an operation; every successful call needs exactly one <see cref="Exit"/> </summary>
     /// <param name="owner"> The type named in the exception when the tracker is closed </param>
+    /// <param name="adapter"> The adapter that closed it then </param>
     /// <exception cref="ObjectDisposedException"> The tracker is closed </exception>
-    public void Enter(Type owner)
+    /// <exception cref="BleException"> The tracker is closed because the adapter was lost </exception>
+    public void Enter(Type owner, BleAdapter adapter)
     {
         lock (_lock)
         {
-            ObjectDisposedException.ThrowIf(_closed, owner);
+            if (_closed)
+                throw adapter.NotAdmitted(owner);
             _running++;
         }
     }

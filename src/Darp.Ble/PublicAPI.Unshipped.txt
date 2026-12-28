@@ -4,6 +4,7 @@ Darp.Ble.BleAdapter.Backend.get -> string!
 Darp.Ble.BleAdapter.Broadcaster.get -> Darp.Ble.Gap.BleBroadcaster!
 Darp.Ble.BleAdapter.Capabilities.get -> Darp.Ble.Capabilities
 Darp.Ble.BleAdapter.Central.get -> Darp.Ble.Connections.BleCentral!
+Darp.Ble.BleAdapter.Closed.get -> System.Threading.Tasks.Task<Darp.Ble.BleException?>!
 Darp.Ble.BleAdapter.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Darp.Ble.BleAdapter.Name.get -> string?
 Darp.Ble.BleAdapter.Observer.get -> Darp.Ble.Gap.BleObserver!
@@ -4411,7 +4412,9 @@ Darp.Ble.QueueOptions.QueueOptions(int capacity, Darp.Ble.QueueFullMode fullMode
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Broadcaster.get -> Darp.Ble.Backends.IBroadcasterDriver?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Central.get -> Darp.Ble.Backends.ICentralDriver?
+[DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Failed.get -> System.Threading.Tasks.Task<Darp.Ble.BleException!>?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Features.get -> Darp.Ble.Capabilities
+[DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Loss.get -> Darp.Ble.BleException?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Observer.get -> Darp.Ble.Backends.IObserverDriver?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Peripheral.get -> Darp.Ble.Backends.IPeripheralDriver?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.RandomAddress.get -> Darp.Ble.Data.BleAddress!
