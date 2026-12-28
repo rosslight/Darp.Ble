@@ -434,10 +434,10 @@ internal sealed class AclPacketQueue : IDisposable
         }
         foreach (Link link in stalled)
         {
-            // The handler of another link may have disposed the queue
+            // The handler of another link may have disposed the queue, or the transport failed meanwhile
             lock (_lock)
             {
-                if (_isDisposed)
+                if (_isDisposed || _closed is not null)
                     return;
             }
             link.OnStalled();

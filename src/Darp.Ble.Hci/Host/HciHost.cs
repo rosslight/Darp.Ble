@@ -163,6 +163,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     token
                 )
                 .ConfigureAwait(false);
+            // A repeated reset replaces the queue; the links of the old one are gone
+            _leAclPacketQueue?.Dispose();
             _leAclPacketQueue = new AclPacketQueue(
                 _transportLayer,
                 aclPacketLength,

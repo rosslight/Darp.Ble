@@ -346,7 +346,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);
         Post(queue, Healthy, [0x02]);
-        _time.Run(TimeSpan.FromSeconds(8));
+        _time.Run(TimeSpan.FromSeconds(9));
 
         for (var i = 0; i < 5; i++)
         {

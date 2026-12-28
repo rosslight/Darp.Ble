@@ -23,8 +23,11 @@ internal sealed class LinkDisconnector
     // The last disconnect of the link
     private Task? _disconnecting;
 
-    // The last disconnect that was sent because the link stalled
+    // The last disconnect because the link stalled; it may still wait to be sent
     private Task? _stallDisconnect;
+
+    // When the controller got the last one it did not refuse
+    private long? _stallDisconnectSentAt;
 
     /// <summary> Takes the link down from now on when it stalled </summary>
     /// <param name="connection"> The link </param>
@@ -59,16 +62,19 @@ internal sealed class LinkDisconnector
         lock (_lock)
         {
             // Controllers differ in what they report when the peer never acknowledges the disconnect: 0x16 or 0x22. Both end
-            // a link this host took down for its stall
-            return
-                _stallDisconnect is { } disconnecting
-                && !IsRefused(disconnecting)
-                && reason is HciCommandStatus.ConnectionTerminatedByLocalHost or LlResponseTimeout
-                ? info with
-                {
-                    Reason = DisconnectReason.Stalled,
-                }
-                : info;
+            // a link this host took down for its stall. 0x22 also ends links nobody takes down, so it only counts as long as
+            // the disconnect can be its cause
+            bool isStalled = reason switch
+            {
+                // Right after the sending, the end can come before this link learns that it was sent
+                HciCommandStatus.ConnectionTerminatedByLocalHost => _stallDisconnectSentAt is not null
+                    || _stallDisconnect is { IsCompleted: false },
+                LlResponseTimeout => _stallDisconnectSentAt is { } sentAt
+                    && _connection.Device.TimeProvider.GetElapsedTime(sentAt)
+                        <= HciDisconnects.CompletionTimeout(_connection),
+                _ => false,
+            };
+            return isStalled ? info with { Reason = DisconnectReason.Stalled } : info;
         }
     }
 
@@ -84,7 +90,8 @@ internal sealed class LinkDisconnector
             if (_down.IsCompleted || _disconnecting is { IsCompleted: false })
                 return;
             // Before the log, which may block until the link works again
-            disconnecting = DisconnectAsync();
+            disconnecting = DisconnectStalledAsync();
+            _disconnecting = disconnecting;
             _stallDisconnect = disconnecting;
         }
         TryLog(() => _logger.LogStalledLink(_connection.ConnectionHandle));
@@ -103,9 +110,27 @@ internal sealed class LinkDisconnector
         }
     }
 
-    // The controller refused, so a later end has another reason. Without an answer it may still end the link
-    private static bool IsRefused(Task disconnecting) =>
-        disconnecting.Exception?.InnerException is BleException { NativeCode: not null };
+    /// <summary> Notes when the disconnect was sent. A refused one leaves an earlier one alone, which may still end the link </summary>
+    private async Task DisconnectStalledAsync()
+    {
+        long? sentBefore = _stallDisconnectSentAt;
+        try
+        {
+            await HciDisconnects.DisconnectAsync(_connection, _down, OnSent).ConfigureAwait(false);
+        }
+        catch (BleException e) when (e.NativeCode is not null)
+        {
+            lock (_lock)
+                _stallDisconnectSentAt = sentBefore;
+            throw;
+        }
+
+        void OnSent()
+        {
+            lock (_lock)
+                _stallDisconnectSentAt = _connection.Device.TimeProvider.GetTimestamp();
+        }
+    }
 
     // The link has to go down also when the app's logger throws, and nobody waits here who could be told
     private static void TryLog(Action log)

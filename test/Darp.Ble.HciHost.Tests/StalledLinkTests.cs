@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
@@ -255,9 +256,11 @@ public sealed class StalledLinkTests
         other.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
-    /// <summary> The host can be disposed without its device </summary>
-    [Fact]
-    public async Task ADisposedHost_ReportsNoStalledLink()
+    /// <summary> The host can be disposed without its device, and a reset replaces its queue </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADisposedHost_ReportsNoStalledLink(bool isResetBefore)
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
@@ -274,10 +277,40 @@ public sealed class StalledLinkTests
             await stalled.SendGattPacketAsync(write, onHandOff: null, Token);
         Task waiting = other.SendGattPacketAsync(write, onHandOff: null, Token).AsTask();
 
+        if (isResetBefore)
+            await device.Host.ResetAsync(Token);
         device.Host.Dispose();
         _time.Run(StallTimeout);
 
         waiting.IsCompleted.ShouldBeFalse();
+        reports.ShouldBe(0);
+    }
+
+    /// <summary> Two links stalled, and the transport fails while the first one is reported </summary>
+    [Fact]
+    public async Task ATransportThatFailsDuringAReport_LeavesNoOtherLinkToReport()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+        for (ushort i = 1; i <= 3; i++)
+            await controller.PushAsync(HciAdapter.ConnectionComplete(i));
+        device.TryGetConnection(1, out AclConnection? first).ShouldBeTrue();
+        device.TryGetConnection(2, out AclConnection? second).ShouldBeTrue();
+        device.TryGetConnection(3, out AclConnection? other).ShouldBeTrue();
+        var reports = 0;
+        first.Stalled += (_, _) => controller.Fail(new IOException("transport lost"));
+        second.Stalled += (_, _) => reports++;
+        controller.CompletePacketsAutomatically = false;
+        var write = new AttWriteCmd { Handle = 0x0003, Value = new byte[1] };
+        await first.SendGattPacketAsync(write, onHandOff: null, Token);
+        await second.SendGattPacketAsync(write, onHandOff: null, Token);
+        await second.SendGattPacketAsync(write, onHandOff: null, Token);
+        Task waiting = other.SendGattPacketAsync(write, onHandOff: null, Token).AsTask();
+
+        _time.Run(StallTimeout);
+
+        await Should.ThrowAsync<HciException>(waiting);
         reports.ShouldBe(0);
     }
 
@@ -458,6 +491,135 @@ public sealed class StalledLinkTests
         info.ShouldBe(new DisconnectInfo(DisconnectReason.Stalled, 0x22));
         await read.WithWatchdog();
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The controller answers the disconnect only after the command timed out, and then ends the link </summary>
+    [Theory]
+    [InlineData(0x16)]
+    [InlineData(0x22)]
+    public async Task AStalledLinkWhoseDisconnectIsAnsweredLate_EndsAsStalled(int nativeCode)
+    {
+        await using var controller = new FakeController();
+        var staysUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLinkStaysUp")
+                staysUp.TrySetResult();
+        });
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
+            adapter,
+            controller,
+            1,
+            supervisionTimeout: 0x0C80
+        );
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        _time.Run(TimeSpan.FromSeconds(32) + Confirmation);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        await Watchdog.UntilAsync(() => staysUp.Task.IsCompleted, () => _time.Advance(TimeSpan.FromMilliseconds(100)));
+
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(0x0001, (HciCommandStatus)nativeCode));
+
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        info.ShouldBe(new DisconnectInfo(DisconnectReason.Stalled, nativeCode));
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The controller accepts the disconnect late and refuses the next try, as the first one still runs </summary>
+    [Theory]
+    [InlineData(0x16)]
+    [InlineData(0x22)]
+    public async Task AStalledLink_EndsAsStalled_WhenTheControllerRefusesASecondDisconnect(int nativeCode)
+    {
+        await using var controller = new FakeController();
+        var refused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tries = 0;
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLinkStaysUp" && Interlocked.Increment(ref tries) == 2)
+                refused.TrySetResult();
+        });
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
+            adapter,
+            controller,
+            1,
+            supervisionTimeout: 0x03E8
+        );
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        _time.Run(StallTimeout);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        await Watchdog.UntilAsync(
+            () => Volatile.Read(ref tries) == 1,
+            () => _time.Advance(TimeSpan.FromMilliseconds(100))
+        );
+        RefuseDisconnects(controller);
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
+        await Watchdog.UntilAsync(() => refused.Task.IsCompleted, () => _time.Advance(TimeSpan.FromMilliseconds(20)));
+
+        AnswerDisconnects(controller, HciCommandStatus.ConnectionTerminatedByLocalHost);
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(0x0001, (HciCommandStatus)nativeCode));
+
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        info.ShouldBe(new DisconnectInfo(DisconnectReason.Stalled, nativeCode));
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    /// <summary> The disconnect of the stall got no answer, and the link recovered. An LL Response Timeout long after is not its end </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecoveredLinkWhosePeerFallsSilentLater_EndsAsLost(bool isSent)
+    {
+        const HciCommandStatus llResponseTimeout = (HciCommandStatus)0x22;
+        await using var controller = new FakeController();
+        var staysUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLinkStaysUp")
+                staysUp.TrySetResult();
+        });
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.Hold(HciOpCode.HCI_Disconnect);
+        // Without room for a command the disconnect is given up unsent
+        if (!isSent)
+            await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+        _time.Run(StallTimeout);
+        if (isSent)
+            await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        controller.StalledLink = null;
+        await controller.CompletePacketsAsync(0x0001, 3);
+        await Task.WhenAll([.. writes, read]).WithWatchdog();
+        await Watchdog.UntilAsync(() => staysUp.Task.IsCompleted, () => _time.Advance(TimeSpan.FromMilliseconds(100)));
+
+        // Longer than the disconnect may take
+        _time.Run(TimeSpan.FromSeconds(10));
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(0x0001, llResponseTimeout));
+
+        DisconnectInfo info = await stalled.Disconnected.WithWatchdog();
+        // The adapter can close now, also when the test fails
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.None));
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(0x0002, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
+        info.Reason.ShouldBe(DisconnectReason.LinkLost);
     }
 
     /// <summary> The link ends another way while it is being taken down, so that is the reason, not the stall </summary>
