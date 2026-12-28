@@ -546,6 +546,9 @@ public sealed class CentralTests
         // ACL header (4), L2CAP header (4), then the error: opcode, the request's opcode, handle, code
         answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_ERROR_RSP);
         answer.PduBytes[9].ShouldBe(request[0]);
+        // An error that says the request itself is not supported names no handle
+        byte[] handle = expected is AttErrorCode.RequestNotSupportedError ? [0x00, 0x00] : request[1..3];
+        answer.PduBytes[10..12].ShouldBe(handle);
         answer.PduBytes[^1].ShouldBe((byte)expected);
     }
 
