@@ -340,7 +340,12 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
             Client.End(new BleException("The connection was released"));
             _assemblerSubscription.Dispose();
             // Waits by itself: a link that stayed up may go down later without another disposal
-            _listeningEnded ??= StopListeningOnceDownAsync();
+            if (_listeningEnded is null)
+            {
+                // The wait may outlive the caller by far and must not keep what flows with it, e.g. the app's async locals
+                using AsyncFlowControl _ = ExecutionContext.SuppressFlow();
+                _listeningEnded = StopListeningOnceDownAsync();
+            }
         }
     }
 

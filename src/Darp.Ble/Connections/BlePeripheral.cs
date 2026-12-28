@@ -198,6 +198,9 @@ public sealed class BlePeripheral
             // Disposal closes admission before it drains, so a drained peripheral is always closed
             drained = _drained;
             closed = _operations.IsClosed;
+            // Before disposal and the app see it: once its disconnect failed, disposal may release the driver at any moment
+            if (closed)
+                central.AllowOneTry();
             // Disposal waits for every central it can still see, also one it rejects
             if (!drained)
                 _centrals.Add(connection, central);

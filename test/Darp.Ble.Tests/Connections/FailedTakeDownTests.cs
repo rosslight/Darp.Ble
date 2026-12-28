@@ -222,6 +222,36 @@ public sealed class FailedTakeDownTests
         driver.DisposeCount.ShouldBe(1);
     }
 
+    /// <summary> Closing waits for another link meanwhile, so the disconnect that failed ran while the adapter closed </summary>
+    [Fact]
+    public async Task ACentralThatConnectsWhileTheAdapterClosesAndStaysUp_IsNotTouchedAfterwards()
+    {
+        var hold = new TaskCompletionSource();
+        var central = new TestCentralDriver { HoldDispose = hold };
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = 5 };
+        BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver
+            {
+                Observer = new TestObserverDriver(),
+                Central = central,
+                Broadcaster = new TestBroadcasterDriver(),
+                Peripheral = peripheral,
+            }
+        );
+        await ConnectAsync(adapter);
+        Task closing = adapter.DisposeAsync().AsTask();
+        peripheral.Sink.OnCentralConnected(new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)2)));
+        ConnectedCentral late = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        await late.Released.WithWatchdog();
+        hold.SetResult();
+        await closing.WithWatchdog();
+
+        BleException givenUp = await Should.ThrowAsync<BleException>(late.DisconnectAsync(Token).WithWatchdog());
+
+        givenUp.IsTransient.ShouldBeFalse();
+        peripheral.DisconnectCount.ShouldBe(1);
+    }
+
     /// <summary> Calls at the same time share one attempt, also when the second comes while the first still ends the connection </summary>
     [Fact]
     public async Task DisconnectingACentralWhileAnotherCallEndsIt_SharesItsAttempt()

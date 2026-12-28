@@ -85,7 +85,7 @@ internal sealed class LinkTakeDown
         return attempt.Task;
     }
 
-    /// <summary> Gives a link up that stayed up, once the attempt that runs is over; call it after the last attempt </summary>
+    /// <summary> Gives a link up that stayed up, once the attempt that runs is over. Called before the first attempt, that one is the last </summary>
     public Task CloseAsync()
     {
         lock (_lock)
