@@ -36,12 +36,12 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // The controller reports a link and the end of the set it came through as two events, in either order, and the
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
     // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
-    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun, bool IsUp)> _linksWithoutSet = [];
+    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
     private readonly Dictionary<ushort, SetEnd> _setsWithoutLink = [];
 
-    // The advertising handle of the set end that was taken for a link, by connection handle, until the link is down. A
-    // second end of that set is a repeated one, unless the disconnection is not reported: then it is the one for the next
-    // link, so it is kept until either comes
+    // The advertising handle of the set end that was taken for a link, by connection handle, until the link is down. As
+    // that end belonged to the latest run of the set, a second one is a repeated one, unless the disconnection is not
+    // reported: then it is the one for the next link, so it is kept until either comes
     private readonly Dictionary<ushort, (byte Handle, SetEnd? Second)> _takenEnds = [];
 
     // Numbers the runs of all sets in the order they started. A link came through a run that started before it
@@ -190,15 +190,18 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 && taken.Second is { } second
             )
             {
+                // It came after the one that waits, which would have cleared it
                 hasEnded = true;
                 ended = second;
             }
             if (!hasEnded)
             {
-                _linksWithoutSet[connectionHandle] = (link, _lastRun, IsUp: true);
+                _linksWithoutSet[connectionHandle] = (link, _lastRun);
                 return;
             }
-            _takenEnds[connectionHandle] = (ended.Handle, Second: null);
+            // An end of an earlier run may be a repeated one, so the one for this link may still come
+            if (ended.Set?.Run == ended.Run)
+                _takenEnds[connectionHandle] = (ended.Handle, Second: null);
         }
         ended.Set?.OnStoppedByConnection(link, ended.Run);
     }
@@ -209,20 +212,8 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         // With another status the link is still up
         if (hciEvent.Status is not HciCommandStatus.Success)
             return;
-        ushort connectionHandle = hciEvent.ConnectionHandle;
         lock (_lock)
-        {
-            _takenEnds.Remove(connectionHandle);
-            if (
-                _linksWithoutSet.TryGetValue(
-                    connectionHandle,
-                    out (ICentralConnectionDriver Link, int LastRun, bool IsUp) waiting
-                )
-            )
-            {
-                _linksWithoutSet[connectionHandle] = waiting with { IsUp = false };
-            }
-        }
+            _takenEnds.Remove(hciEvent.ConnectionHandle);
     }
 
     [MessageSink]
@@ -236,7 +227,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
             return;
         }
-        (ICentralConnectionDriver Link, int LastRun, bool IsUp) connected;
+        (ICentralConnectionDriver Link, int LastRun) connected;
         lock (_lock)
         {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
@@ -255,8 +246,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                     _takenEnds[hciEvent.ConnectionHandle] = (taken.Handle, Second: null);
                 return;
             }
-            if (connected.IsUp)
-                _takenEnds[hciEvent.ConnectionHandle] = (ended.Handle, Second: null);
+            _takenEnds[hciEvent.ConnectionHandle] = (ended.Handle, Second: null);
         }
         set?.OnStoppedByConnection(connected.Link, connected.LastRun);
     }

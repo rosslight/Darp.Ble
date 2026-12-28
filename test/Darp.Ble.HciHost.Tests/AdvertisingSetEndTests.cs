@@ -97,6 +97,25 @@ public sealed class AdvertisingSetEndTests
         starts.Sent.ShouldBe([0]);
     }
 
+    /// <summary> The repeated end is taken for the next link, but stops nothing, as the set was started since </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeatedAfterTheDisconnection_DoesNotDropTheEndOfTheNextRun()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet first = await StartAsync(adapter, autoRestart: false);
+        await using AdvertisingSet second = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [Link, End, Disconnection, End]);
+        await first.StartAsync(Token);
+        await PushAsync(controller, [Link, End, Disconnection]);
+        await PushAsync(controller, [Link, EndOf(1), Disconnection]);
+        var starts = new RecordedStarts(controller);
+
+        await first.StartAsync(Token);
+
+        starts.Sent.ShouldBe([0]);
+    }
+
     /// <summary> The controller never reports the first disconnection, but gives the connection handle to the next central </summary>
     [Theory]
     [InlineData(false)]
