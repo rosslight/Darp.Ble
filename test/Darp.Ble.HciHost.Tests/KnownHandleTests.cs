@@ -522,6 +522,69 @@ public sealed class KnownHandleTests
         await ShouldBeTheOnlyLinkAsync(adapter, controller, next);
     }
 
+    /// <summary> The controller accepted the disconnect but never reported the end of the link, so the core asks the driver again </summary>
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central, false)]
+    [InlineData(HciLeConnectionRole.Peripheral, false)]
+    [InlineData(HciLeConnectionRole.Peripheral, true)]
+    public async Task DisconnectingAgainAfterALostEnd_LeavesTheNextLinkOnTheHandleAlone(
+        HciLeConnectionRole role,
+        bool isSamePeer
+    )
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var unplug = new Unplug(controller);
+        Link old = await ConnectAsync(adapter, controller, role);
+        await ShouldFailToDisconnectAsync(old.DisconnectAsync(), controller, time);
+        var next = new FakeCentral(controller, Handle, isSamePeer ? HciAdapter.Peer : null);
+        await next.ConnectAsync();
+        controller.StartRecording();
+
+        await old.DisconnectAsync().WaitAsync(Watchdog, Token);
+
+        await ShouldBeTheOnlyLinkAsync(adapter, controller, next);
+    }
+
+    /// <summary> The app may be done with the old connection long after its link, and disposing disconnects again </summary>
+    [Fact]
+    public async Task LeavingTheScopeOfAConnectionAfterALostEnd_LeavesANewPeerOnTheHandleAlone()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var unplug = new Unplug(controller);
+
+        FakeCentral next = await UseConnectionAsync().WithWatchdog();
+
+        await ShouldBeTheOnlyLinkAsync(adapter, controller, next);
+
+        async Task<FakeCentral> UseConnectionAsync()
+        {
+            await using ConnectedPeripheral old = await HciAdapter.ConnectAsync(adapter, controller, Handle);
+            await ShouldFailToDisconnectAsync(old.DisconnectAsync(Token), controller, time);
+            // Not earlier: it reads what the host sends from then on
+            var central = new FakeCentral(controller, Handle);
+            await central.ConnectAsync();
+            controller.StartRecording();
+            return central;
+        }
+    }
+
+    private static async Task ShouldFailToDisconnectAsync(
+        Task disconnecting,
+        FakeController controller,
+        FakeTimeProvider time
+    )
+    {
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await HciAdapter.TimeOutAsync(disconnecting, time);
+        await Should.ThrowAsync<BleException>(() => disconnecting.WaitAsync(Watchdog, Token));
+    }
+
     /// <summary> The same on the HCI layer, where the second disconnect gets through to the host </summary>
     [Fact]
     public async Task ADisconnectOfTheOldLinkAfterAFailure_IsNotSent()
