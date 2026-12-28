@@ -262,7 +262,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     )
         where TCommand : IHciCommand
     {
-        ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
         using Activity? activity = Logging.StartCommandResponseActivity(command, Device.Address);
         // Only log the time until its turn if it has to wait
         using Activity? waiting = Commands.IsFree

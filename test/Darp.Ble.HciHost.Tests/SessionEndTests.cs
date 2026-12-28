@@ -182,6 +182,22 @@ public sealed class SessionEndTests
         controller.IsClosed.ShouldBeTrue();
     }
 
+    /// <summary> The device is gone, which is an outcome like any other and no exception on the way to the drivers </summary>
+    [Fact]
+    public async Task DisconnectingALinkOfADisposedDevice_FindsItDown()
+    {
+        await using var controller = new FakeController();
+        var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
+        device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();
+
+        await device.DisposeAsync();
+
+        (await link.DisconnectAsync().WithWatchdog()).Result.ShouldBe(DisconnectResult.Down);
+        (await HciDevices.SetAddressAsync(device).WithWatchdog()).Result.ShouldBe(CommandResult.SessionOver);
+    }
+
     [Fact]
     public async Task ClosingTheAdapterDuringAConnect_EndsWhatWaitsAndTheLinksOfBothRoles()
     {

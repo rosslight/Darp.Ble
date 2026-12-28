@@ -3,6 +3,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Exceptions;
+using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
@@ -585,6 +586,29 @@ public sealed class StalledLinkTests
         _time.Run(StallTimeout);
 
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(reason);
+        await read.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+    }
+
+    [Fact]
+    public async Task AStalledLink_IsTakenDown_WhenTheAppsLoggerThrows()
+    {
+        using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "StalledLink")
+                throw new InvalidOperationException("Logging failed");
+        });
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
+        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
+        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
+        controller.StalledLink = 0x0001;
+        Task[] writes = Stream(streamed, 1);
+        Task<byte[]> read = stored.ReadAsync(Token);
+
+        _time.Run(StallTimeout);
+
+        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
         await read.WithWatchdog();
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
     }
