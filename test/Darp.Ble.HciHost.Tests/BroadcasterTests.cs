@@ -233,8 +233,9 @@ public sealed class BroadcasterTests
         controller.Commands.ShouldBeEmpty();
         await central.DisconnectAsync();
 
+        // The restart stops the set first
         await controller
-            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)
+            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2)
             .WaitAsync(Watchdog, Token);
     }
 

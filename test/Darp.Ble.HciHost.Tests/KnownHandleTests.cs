@@ -161,7 +161,6 @@ public sealed class KnownHandleTests
         bool isSetEndFirst
     )
     {
-        const HciOpCode enable = HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE;
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         using var unplug = new Unplug(controller);
@@ -181,11 +180,21 @@ public sealed class KnownHandleTests
 
         for (var i = 0; i < 3; i++)
         {
-            controller.StartRecording();
             await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-            await controller.WaitForCommandAsync(enable).WaitAsync(Watchdog, Token);
+            await Testing.Watchdog.UntilAsync(() => IsOnAir(controller));
             await new FakeCentral(controller, Handle, OtherPeer).ConnectAsync(advertisingHandle: 0);
         }
+    }
+
+    /// <summary> Whether the controller started the only set, and neither stopped it nor reported its end since </summary>
+    private static bool IsOnAir(FakeController controller)
+    {
+        HciMessage? last = controller.Messages.LastOrDefault(message =>
+            message.Type is HciPacketType.HciCommand
+                ? message.PduBytes is [0x39, 0x20, ..]
+                : message.PduBytes is [0x3E, _, 0x12, ..]
+        );
+        return last is { Direction: HciDirection.HostToController } && RestartRig.IsStart(last);
     }
 
     /// <summary> The app gave the old connection up, so it would never learn of the central otherwise </summary>
