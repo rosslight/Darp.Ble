@@ -283,7 +283,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     }
 
     private void Error(AttOpCode opCode, ushort handle, AttErrorCode code) =>
-        _connection.EnqueueGattErrorResponse(opCode, handle, code, null);
+        _connection.EnqueueGattErrorResponse(opCode, handle, code);
 
     /// <summary> Takes the link down unless it is down already. A link that stays up still reports its end, so another try learns of it before the handle can go to the next link </summary>
     /// <exception cref="BleException"> The link stays up </exception>

@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Scan_Response_Data command is used to provide scan response data used in scanning response PDUs.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciLeSetExtendedScanResponseDataResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeSetExtendedScanResponseDataResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-85d7010e-3e72-9faa-9791-65ee85e55931"/> </remarks>
 [BinaryObject]

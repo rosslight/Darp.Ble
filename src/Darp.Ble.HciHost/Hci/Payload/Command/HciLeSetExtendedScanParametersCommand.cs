@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Scan_Parameters command is used to set the extended scan parameters to be used on the advertising physical channels.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciSetExtendedScanParametersResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciSetExtendedScanParametersResult"/>
 /// </summary>
 /// <param name="OwnAddressType"> The Own_Address_Type parameter indicates the type of address being used in the scan request packets. </param>
 /// <param name="ScanningFilterPolicy"> The Scanning_Filter_Policy </param>

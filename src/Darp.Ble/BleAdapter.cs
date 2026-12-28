@@ -35,9 +35,6 @@ public sealed class BleAdapter : IAsyncDisposable
     // Adapter-level operations, e.g. changing the address; disposal waits for them before releasing the driver
     private readonly OperationTracker _operations = new();
 
-    /// <summary> Whether the adapter closes or closed </summary>
-    internal bool IsClosing => _operations.IsClosed;
-
     internal BleAdapter(
         string backend,
         string? name,

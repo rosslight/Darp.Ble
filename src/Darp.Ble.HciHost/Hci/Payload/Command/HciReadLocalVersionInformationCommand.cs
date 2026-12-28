@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// This command reads the values for the version information for the local Controller.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciReadLocalVersionInformationResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciReadLocalVersionInformationResult"/>
 /// </summary>
 /// <remarks> https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-ccffaf08-ef91-3432-eec1-d9d9987eeaa2 </remarks>
 [BinaryObject]

@@ -7,12 +7,6 @@ namespace Darp.Ble.Hci.Tests.Payload.Event;
 public sealed class HciLeExtendedAdvertisingReportEventTests
 {
     [Fact]
-    public void SubEventType_ShouldBeValid()
-    {
-        HciLeExtendedAdvertisingReportEvent.SubEventType.ShouldHaveValue(0x0D);
-    }
-
-    [Fact]
     public void TryReadLittleEndian_SingleReport_ShouldBeValid()
     {
         byte[] bytes = Convert.FromHexString("0D01130001AABBCCDDEEFF0100FF7FC400000000000000000003020106");

@@ -13,8 +13,8 @@ public sealed class HciSetEventMaskCommandTests
     }
 
     [Theory]
-    [InlineData((EventMask)0xFFFFFFFFFFFFFF3F, "3FFFFFFFFFFFFFFF")]
-    internal void TryWriteLittleEndian_ShouldBeValid(EventMask eventMask, string expectedHexBytes)
+    [InlineData(0xFFFFFFFFFFFFFF3F, "3FFFFFFFFFFFFFFF")]
+    internal void TryWriteLittleEndian_ShouldBeValid(ulong eventMask, string expectedHexBytes)
     {
         byte[] buffer = RandomNumberGenerator.GetBytes(8);
         var value = new HciSetEventMaskCommand { Mask = eventMask };

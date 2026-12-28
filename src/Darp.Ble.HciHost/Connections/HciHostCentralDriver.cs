@@ -312,7 +312,6 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
         (CommandOutcome outcome, _) = await _device
             .Host.RunCommandAsync<HciLeCreateConnectionCancelCommand, HciLeCreateConnectionCancelResult>(
                 default,
-                onAnswered: null,
                 cancellationToken
             )
             .ConfigureAwait(false);

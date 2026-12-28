@@ -16,13 +16,12 @@ internal readonly struct HciAclPacket(
     BroadcastFlag broadcastFlag,
     ushort dataTotalLength,
     ReadOnlyMemory<byte> dataBytes
-) : IHciPacket<HciAclPacket>, IBinaryReadable<HciAclPacket>
+) : IHciPacket, IBinaryReadable<HciAclPacket>
 {
     /// <inheritdoc />
-    public static HciPacketType Type => HciPacketType.HciAclData;
+    public HciPacketType PacketType => HciPacketType.HciAclData;
 
-    /// <inheritdoc />
-    public static int HeaderLength => 4;
+    private const int HeaderLength = 4;
 
     /// <inheritdoc />
     public int GetByteCount() => HeaderLength + DataTotalLength;
@@ -42,12 +41,6 @@ internal readonly struct HciAclPacket(
 
     /// <summary> The actual data </summary>
     public ReadOnlyMemory<byte> DataBytes { get; } = dataBytes;
-
-    /// <inheritdoc />
-    public override string ToString()
-    {
-        return Convert.ToHexString(this.ToArrayLittleEndian());
-    }
 
     /// <inheritdoc />
     public bool TryWriteLittleEndian(Span<byte> destination) => TryWriteLittleEndian(destination, out _);

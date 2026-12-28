@@ -23,7 +23,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
 
     // The address as logs may show it
     private readonly object _peer;
-    private readonly DiagnosticsSettings _diagnostics;
 
     // Set by the MTU exchange before the connection is handed out; grows when the backend reports a larger MTU
     private int _maxWritePayloadLength;
@@ -45,7 +44,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     {
         Backend = backend;
         _peer = diagnostics.Peer(address);
-        _diagnostics = diagnostics;
         NotificationQueue = notificationQueue;
         TimeProvider = timeProvider;
         _central = central;

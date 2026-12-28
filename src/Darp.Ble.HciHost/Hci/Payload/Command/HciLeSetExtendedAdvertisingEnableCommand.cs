@@ -8,7 +8,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Advertising_Enable command is used to request the Controller to enable or disable one or more advertising sets using the advertising sets identified by the Advertising_Handle[i] parameter.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciLeSetExtendedAdvertisingEnableResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeSetExtendedAdvertisingEnableResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-e521f1e8-a463-d700-c289-408939099a5d"/> </remarks>
 [BinaryObject]

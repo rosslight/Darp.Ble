@@ -403,7 +403,7 @@ public sealed class PeripheralTests
             HciMessage.LeEventToHost(
                 new HciLeConnectionUpdateCompleteEvent
                 {
-                    SubEventCode = HciLeConnectionUpdateCompleteEvent.SubEventType,
+                    SubEventCode = HciLeMetaSubEventType.HCI_LE_Connection_Update_Complete,
                     Status = HciCommandStatus.Success,
                     ConnectionHandle = central.Handle,
                     ConnectionInterval = 0x0028,

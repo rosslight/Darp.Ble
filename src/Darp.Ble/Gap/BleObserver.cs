@@ -29,8 +29,6 @@ public sealed class BleObserver
     /// <summary> The radio settings of all scans </summary>
     public BleScanParameters Parameters => _coordinator.Parameters;
 
-    internal long DroppedAdvertisementCount => _coordinator.DropCounter.Count;
-
     /// <summary> Changes the radio settings of all scans </summary>
     /// <remarks>
     /// While scans run, the radio scan restarts with the new settings; the scans keep running and see a short gap. When the

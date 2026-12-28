@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
@@ -17,18 +18,19 @@ internal sealed class HciMessageConverter : WriteOnlyJsonConverter<HciMessage>
         switch (message.Type)
         {
             case HciPacketType.HciCommand
-                when HciCommandPacket.TryReadLittleEndian(message.PduBytes, out HciCommandPacket packet):
-                writer.WriteMember(packet, packet.OpCode, nameof(packet.OpCode));
+                when message.PduBytes.Length >= 3 && message.PduBytes.Length >= 3 + message.PduBytes[2]:
+                var opCode = (HciOpCode)BinaryPrimitives.ReadUInt16LittleEndian(message.PduBytes);
+                writer.WriteMember(message, opCode, "OpCode");
                 break;
             case HciPacketType.HciEvent
-                when HciEventPacket.TryReadLittleEndian(message.PduBytes, out HciEventPacket? eventPacket):
+                when HciPacketEvent.TryReadLittleEndian(message.PduBytes, out HciPacketEvent eventPacket):
                 writer.WriteMember(eventPacket, eventPacket.EventCode, nameof(eventPacket.EventCode));
                 switch (eventPacket.EventCode)
                 {
                     case HciEventCode.HCI_Command_Complete
                         when HciCommandCompleteEvent.TryReadLittleEndian(
-                            eventPacket.DataBytes,
-                            out HciCommandCompleteEvent completeEvent
+                            eventPacket.DataBytes.Span,
+                            out var completeEvent
                         ):
                         writer.WriteMember(
                             completeEvent,
@@ -37,14 +39,11 @@ internal sealed class HciMessageConverter : WriteOnlyJsonConverter<HciMessage>
                         );
                         break;
                     case HciEventCode.HCI_Command_Status
-                        when HciCommandStatusEvent.TryReadLittleEndian(
-                            eventPacket.DataBytes,
-                            out HciCommandStatusEvent statusEvent
-                        ):
+                        when HciCommandStatusEvent.TryReadLittleEndian(eventPacket.DataBytes.Span, out var statusEvent):
                         writer.WriteMember(statusEvent, statusEvent.CommandOpCode, nameof(statusEvent.CommandOpCode));
                         break;
                     case HciEventCode.HCI_LE_Meta
-                        when HciLeMetaEvent.TryReadLittleEndian(eventPacket.DataBytes, out HciLeMetaEvent leMetaEvent):
+                        when HciLeMetaEvent.TryReadLittleEndian(eventPacket.DataBytes.Span, out var leMetaEvent):
                         writer.WriteMember(leMetaEvent, leMetaEvent.SubEventCode, nameof(leMetaEvent.SubEventCode));
                         break;
                 }

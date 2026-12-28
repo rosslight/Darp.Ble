@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// This command reads the list of HCI commands supported for the local Controller.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciReadLocalSupportedFeaturesResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciReadLocalSupportedFeaturesResult"/>
 /// </summary>
 /// <remarks> https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-9dda79e8-0d1d-40a4-a314-502252127b27 </remarks>
 [BinaryObject]

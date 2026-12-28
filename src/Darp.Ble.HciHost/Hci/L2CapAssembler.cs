@@ -186,18 +186,10 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
         where T : struct, IAttPdu, IBinaryReadable<T> =>
         T.TryReadLittleEndian(pdu, out request, out int bytesRead) && bytesRead == pdu.Length;
 
-    private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes, bool shouldLog = true)
+    private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes)
         where T : IAttPdu
     {
-        if (shouldLog)
-        {
-            LogPacketControllerToHost(packet, packetPayloadBytes, $"{T.ExpectedOpCode.ToString().ToUpperInvariant()}");
-        }
-        PublishMessage(packet);
-    }
-
-    private void LogPacketControllerToHost<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes, string packetName)
-    {
+        string packetName = T.ExpectedOpCode.ToString().ToUpperInvariant();
         using (
             _logger?.BeginScope(
                 new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -210,5 +202,6 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
         {
             _logger?.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);
         }
+        PublishMessage(packet);
     }
 }

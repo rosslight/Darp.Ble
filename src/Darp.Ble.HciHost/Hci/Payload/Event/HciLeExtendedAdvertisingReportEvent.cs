@@ -8,9 +8,6 @@ internal readonly record struct HciLeExtendedAdvertisingReportEvent
     : IHciLeMetaEvent<HciLeExtendedAdvertisingReportEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_Extended_Advertising_Report;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> Number of separate reports in the event </summary>

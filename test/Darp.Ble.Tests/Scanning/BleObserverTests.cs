@@ -46,7 +46,6 @@ public sealed class BleObserverTests
         BleQueueOverflowException exception = await Should.ThrowAsync<BleQueueOverflowException>(failing.MoveNextAsync);
         exception.Capacity.ShouldBe(2);
         (await other.TakeAsync(3)).ShouldBe([Adv(1), Adv(2), Adv(3)]);
-        adapter.Observer.DroppedAdvertisementCount.ShouldBe(1);
         _driver.IsScanning.ShouldBeTrue();
         await failing.DisposeAsync();
         await other.DisposeAsync();
@@ -55,7 +54,7 @@ public sealed class BleObserverTests
     [Theory]
     [InlineData(QueueFullMode.DropOldest, new byte[] { 2, 3 })]
     [InlineData(QueueFullMode.DropNewest, new byte[] { 1, 2 })]
-    public async Task DropModes_KeepTheirEndOfTheQueue_AndCountTheDrops(QueueFullMode mode, byte[] kept)
+    public async Task DropModes_KeepTheirEndOfTheQueue(QueueFullMode mode, byte[] kept)
     {
         await using BleAdapter adapter = await OpenAsync();
         await using ScanSession scan = await StartScanAsync(
@@ -65,7 +64,6 @@ public sealed class BleObserverTests
         _driver.Report(Adv(1), Adv(2), Adv(3));
 
         (await scan.TakeAsync(2)).ShouldBe(kept.Select(Adv).ToArray());
-        adapter.Observer.DroppedAdvertisementCount.ShouldBe(1);
     }
 
     [Fact]
@@ -78,7 +76,6 @@ public sealed class BleObserverTests
         _driver.Report(reports);
 
         (await scan.TakeAsync(200)).ShouldBe(reports);
-        adapter.Observer.DroppedAdvertisementCount.ShouldBe(0);
     }
 
     [Fact]

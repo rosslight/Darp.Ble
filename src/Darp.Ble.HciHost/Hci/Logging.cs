@@ -36,7 +36,7 @@ internal static partial class Logging
         activity.SetTag("Name", commandName);
         activity.SetTag("DeviceAddress", $"{deviceAddress:X12}");
 
-        activity.SetDeconstructedTags("Request", command, orderEntries: true);
+        activity.SetDeconstructedTags("Request", command);
         activity.SetTag("Request.OpCode", $"{commandName}_COMMAND");
         return activity;
     }
@@ -352,7 +352,7 @@ internal static partial class Logging
         activity.SetTag("Connection.ClientAddress", connection.PeerAddress);
         activity.SetTag("Connection.Role", "Server");
 
-        activity.SetDeconstructedTags("Request", request, orderEntries: true);
+        activity.SetDeconstructedTags("Request", request);
         activity.SetTag("Request.OpCode", requestName);
         return activity;
     }

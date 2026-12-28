@@ -133,14 +133,14 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 .ConfigureAwait(false);
 
             await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
-                    new HciSetEventMaskCommand((EventMask)0x3dbff807bffb9fff),
+                    new HciSetEventMaskCommand(0x3dbff807bffb9fff),
                     token
                 )
                 .ConfigureAwait(false);
             // Without LE Remote Connection Parameter Request (bit 5): this host does not answer it, and while it is
             // masked the controller answers the peer's request itself (Core Vol 6 Part B 5.1.7)
             await QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
-                    new HciLeSetEventMaskCommand((LeEventMask)0x00000007fff7ffdf),
+                    new HciLeSetEventMaskCommand(0x00000007fff7ffdf),
                     token
                 )
                 .ConfigureAwait(false);
@@ -225,13 +225,12 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
 
     /// <summary> Sends a command the controller answers once it is done </summary>
     /// <param name="command"> The command </param>
-    /// <param name="onAnswered"> See <see cref="CommandChannel.SendAsync"/> </param>
     /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
     /// <returns> What became of it, and the answer if it was accepted or refused in full </returns>
     internal async Task<(CommandOutcome Outcome, TAnswer? Answer)> RunCommandAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAnswer
-    >(TCommand command, Action<CommandOutcome>? onAnswered, CancellationToken cancellationToken)
+    >(TCommand command, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TAnswer : ICommandStatusResult, IBinaryReadable<TAnswer>
     {
@@ -246,7 +245,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                     answer = read;
                     return read.Status;
                 },
-                onAnswered,
+                onAnswered: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -314,7 +313,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     {
         (CommandOutcome outcome, TResponse? answer) = await RunCommandAsync<TCommand, TResponse>(
                 command,
-                onAnswered: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -600,7 +598,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             case HciEventCode.HCI_Hardware_Error
                 when HciHardwareErrorEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
                 OnTransportFailed(new HciHardwareErrorException(evt.HardwareCode));
-                PublishMessage(evt);
                 // Everyone is told before the log
                 Session.StopReceiving();
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
@@ -609,11 +606,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             case HciEventCode.HCI_Number_Of_Completed_Packets
                 when HciNumberOfCompletedPacketsEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
-                Debug.Assert(_leAclPacketQueue is not null);
 #pragma warning disable CS0618 // This is the only place where its fine to enqueue this event
-                _leAclPacketQueue?.OnHciNumberOfPacketsEvent(evt);
+                AclPacketQueue.OnHciNumberOfPacketsEvent(evt);
 #pragma warning restore CS0618 // Type or member is obsolete
-                PublishMessage(evt);
                 break;
             case HciEventCode.HCI_LE_Meta
                 when HciLeMetaEvent.TryReadLittleEndian(packet.DataBytes.Span, out var leMetaEvent):
@@ -639,14 +634,12 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 LogEventPacketControllerToHost(evt, packetPayloadBytes);
                 if (Device.TryGetConnection(evt.ConnectionHandle, out var updated))
                     updated.OnConnectionUpdateCompleteEvent(evt);
-                PublishMessage(evt);
                 break;
             case HciLeMetaSubEventType.HCI_LE_Data_Length_Change
                 when HciLeDataLengthChangeEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):
                 LogEventPacketControllerToHost(evt, packetPayloadBytes);
                 if (Device.TryGetConnection(evt.ConnectionHandle, out var conn))
                     conn.GattServer.OnHciLeDataLengthChangeEvent(evt);
-                PublishMessage(evt);
                 break;
             case HciLeMetaSubEventType.HCI_LE_Connection_Complete
                 when HciLeConnectionCompleteEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):
@@ -660,7 +653,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             case HciLeMetaSubEventType.HCI_LE_PHY_Update_Complete
                 when HciLePhyUpdateCompleteEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):
                 LogEventPacketControllerToHost(evt, packetPayloadBytes);
-                PublishMessage(evt);
                 break;
             case HciLeMetaSubEventType.HCI_LE_Extended_Advertising_Report
                 when HciLeExtendedAdvertisingReportEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):

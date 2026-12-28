@@ -37,11 +37,11 @@ public static class HciHostBleManagerBuilderExtensions
                 [
                     .. UsbPort
                         .GetPortInfos()
-                        .Where(port => port.Port is not null && mapping.ContainsKey((port.VendorId, port.ProductId)))
+                        .Where(port => mapping.ContainsKey((port.VendorId, port.ProductId)))
                         .Select(port =>
                             StreamSource(
                                 $"{mapping[(port.VendorId, port.ProductId)]} ({port.Port})",
-                                _ => ValueTask.FromResult(SerialHciPort.Open(port.Port ?? "")),
+                                _ => ValueTask.FromResult(SerialHciPort.Open(port.Port)),
                                 options.RandomAddress,
                                 settings,
                                 options.IncludeGattService

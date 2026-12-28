@@ -8,9 +8,6 @@ internal interface IHciLeMetaEvent<TEvent> : IHciEvent<TEvent>
 #pragma warning disable CA1033
     static HciEventCode IHciEvent<TEvent>.EventCode => HciEventCode.HCI_LE_Meta;
 #pragma warning restore CA1033
-    /// <summary> The static <see cref="HciLeMetaSubEventType"/> </summary>
-    static abstract HciLeMetaSubEventType SubEventType { get; }
-
-    /// <summary> The instance access to the <see cref="HciLeMetaSubEventType"/> </summary>
+    /// <summary> Which LE meta event it is </summary>
     HciLeMetaSubEventType SubEventCode { get; }
 }

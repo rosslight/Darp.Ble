@@ -40,14 +40,13 @@ internal static class HciDevices
     /// <summary> Sends a command and tells what became of it </summary>
     public static async Task<CommandOutcome> SetAddressAsync(
         HciDevice device,
-        Action<CommandOutcome>? onAnswered = null,
         CancellationToken cancellationToken = default
     )
     {
         (CommandOutcome outcome, _) = await device.Host.RunCommandAsync<
             HciLeSetRandomAddressCommand,
             HciLeSetRandomAddressResult
-        >(new HciLeSetRandomAddressCommand(1), onAnswered, cancellationToken);
+        >(new HciLeSetRandomAddressCommand(1), cancellationToken);
         return outcome;
     }
 }

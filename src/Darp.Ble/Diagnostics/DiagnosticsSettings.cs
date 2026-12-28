@@ -9,8 +9,6 @@ internal sealed record DiagnosticsSettings(bool IncludeAddresses)
     /// <summary> What logs show instead of a peer address that the options leave out </summary>
     private const string Hidden = "<hidden>";
 
-    public static DiagnosticsSettings Default { get; } = new(IncludeAddresses: true);
-
     /// <summary> A peer address as logs and spans may show it </summary>
     public object Peer(BleAddress address) => IncludeAddresses ? address : Hidden;
 

@@ -269,10 +269,8 @@ internal sealed class AclConnection : IDisposable
         _subscription.Dispose();
     }
 
-    internal HciConnectionDisconnectedException CreateDisconnectedException(
-        string operation,
-        Exception? innerException = null
-    ) => new(ConnectionHandle, operation, LastDisconnectionReason, innerException);
+    internal HciConnectionDisconnectedException CreateDisconnectedException(string operation) =>
+        new(ConnectionHandle, operation, LastDisconnectionReason);
 }
 
 internal sealed partial class AclConnectionSubscription(AclConnection connection)

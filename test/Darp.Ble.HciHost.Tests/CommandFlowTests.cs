@@ -329,8 +329,14 @@ public sealed class CommandFlowTests
             [HciMessage.CommandCompleteEventToHost("01052000"), HciAdapter.ConnectionComplete(1)]
         );
 
-        CommandOutcome outcome = await HciDevices
-            .SetAddressAsync(device, _ => order.Add("answer"), Token)
+        CommandOutcome outcome = await device
+            .Host.SendCommandAsync(
+                new SetRandomAddress(1),
+                link: null,
+                static parameters => (HciCommandStatus)parameters[0],
+                _ => order.Add("answer"),
+                Token
+            )
             .WithWatchdog();
         await controller.PushAsync(FakeController.CommandStatus(HciOpCode.None));
 

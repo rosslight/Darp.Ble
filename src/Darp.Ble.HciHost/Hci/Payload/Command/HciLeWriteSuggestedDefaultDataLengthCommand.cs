@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Write_Suggested_Default_Data_Length command allows the Host to specify its suggested values for the Controller's maximum transmission number of payload octets and maximum packet transmission time for packets containing LL Data PDUs to be used for new connections.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciLeWriteSuggestedDefaultDataLengthResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeWriteSuggestedDefaultDataLengthResult"/>
 /// </summary>
 /// <param name="SuggestedMaxTxOctets"> The Host's suggested value for the Controller's maximum transmitted number of payload octets in LL Data PDUs to be used for new connections </param>
 /// <param name="SuggestedMaxTxTime"> The Host's suggested value for the Controller's maximum packet transmission time for packets containing LL Data PDUs to be used for new connections </param>

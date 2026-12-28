@@ -8,11 +8,9 @@ namespace Darp.Ble.Hci.Host;
 /// <summary>
 /// Handles GATT server behavior for incoming ATT requests and related controller events.
 /// </summary>
-/// <param name="device">The device that owns the server.</param>
 /// <param name="logger">An optional logger.</param>
-internal sealed class GattServer(HciDevice device, ILogger<GattServer>? logger)
+internal sealed class GattServer(ILogger<GattServer>? logger)
 {
-    private readonly HciDevice _device = device;
     private readonly ILogger<GattServer>? _logger = logger;
 
     internal void OnAttExchangeMtuReq(AclConnection connection, AttExchangeMtuReq request)

@@ -9,28 +9,12 @@ internal sealed class HciConnectionDisconnectedException : HciException
     /// <param name="connectionHandle"> The disconnected connection handle </param>
     /// <param name="operation"> The operation that was interrupted </param>
     /// <param name="disconnectReason"> The reported disconnect reason, if known </param>
-    /// <param name="innerException"> The inner exception </param>
     public HciConnectionDisconnectedException(
         ushort connectionHandle,
         string operation,
-        HciCommandStatus? disconnectReason = null,
-        Exception? innerException = null
+        HciCommandStatus? disconnectReason
     )
-        : base(GetMessage(connectionHandle, operation, disconnectReason), innerException)
-    {
-        ConnectionHandle = connectionHandle;
-        Operation = operation;
-        DisconnectReason = disconnectReason;
-    }
-
-    /// <summary> The disconnected connection handle </summary>
-    public ushort ConnectionHandle { get; }
-
-    /// <summary> The operation that was interrupted by the disconnect </summary>
-    public string Operation { get; }
-
-    /// <summary> The disconnect reason, if it was reported before the operation failed </summary>
-    public HciCommandStatus? DisconnectReason { get; }
+        : base(GetMessage(connectionHandle, operation, disconnectReason)) { }
 
     private static string GetMessage(ushort connectionHandle, string operation, HciCommandStatus? disconnectReason)
     {
