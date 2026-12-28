@@ -470,8 +470,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             AclConnection? disconnecting = opCode is HciOpCode.HCI_Disconnect ? TakeOpenDisconnect() : null;
             unknownLink = IsUnknownConnection(answer) ? disconnecting : null;
             // Before the room and any log: a disconnect that goes then may hit whoever gets the handle next
-            if (unknownLink is not null)
-                NoteUnknownLink(unknownLink);
+            unknownLink?.GoDown();
             // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
             if (isInFlight && IsSuccessfulReset(answer))
             {
@@ -498,25 +497,50 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         }
         try
         {
+            // Before any log, as the app's logger takes time that would not count
+            if (unknownLink is not null && IsKnown(unknownLink))
+                _earlyAclData.OnLinkEnded(unknownLink.ConnectionHandle);
             // Only now, as logging takes time in which another command may go
             LogEventPacketControllerToHost(answer, packetPayloadBytes);
         }
         finally
         {
-            // Also when the app's logger throws: the controller answered and reported its room all the same
-            if (isInFlight)
+            try
             {
-                PublishMessage(answer);
-                // Only now, so the next command cannot take the answer
-                lock (_roomLock)
-                    TakeAnswer(opCode, numHciCommandPackets);
+                // Also when the app's logger throws: the controller answered and reported its room all the same
+                if (isInFlight)
+                    AnswerCommandInFlight(answer, opCode, numHciCommandPackets);
             }
-            if (undecided is { } decided)
-                OnDecided(decided.Up, decided.Known, isRefused: IsRefusal(answer));
-            bool hasEndedLink = unknownLink is not null && TryEndUnknownLink(unknownLink);
-            if (isLate && !hasEndedLink)
-                _logger?.LogLateCommandAnswer(opCode);
+            finally
+            {
+                // Also when whoever gets the answer throws: a link that counts as down has to end
+                if (!TryEndLinks(answer, undecided, unknownLink) && isLate)
+                    _logger?.LogLateCommandAnswer(opCode);
+            }
         }
+    }
+
+    /// <summary> Ends the links an answer showed to be down </summary>
+    /// <returns> Whether the host still had the link of a refused disconnect </returns>
+    private bool TryEndLinks<T>(
+        in T answer,
+        (HciLeEnhancedConnectionCompleteV1Event Up, AclConnection Known)? undecided,
+        AclConnection? unknownLink
+    )
+        where T : IHciEvent<T>
+    {
+        if (undecided is { } decided)
+            OnDecided(decided.Up, decided.Known, isRefused: IsRefusal(answer));
+        return unknownLink is not null && TryEndUnknownLink(unknownLink);
+    }
+
+    private void AnswerCommandInFlight<T>(in T answer, HciOpCode opCode, byte numHciCommandPackets)
+        where T : IHciEvent<T>
+    {
+        PublishMessage(answer);
+        // Only now, so the next command cannot take the answer
+        lock (_roomLock)
+            TakeAnswer(opCode, numHciCommandPackets);
     }
 
     /// <summary> Notes that a disconnect is answered or was not sent after all; the caller holds the lock </summary>
@@ -559,17 +583,16 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         if (!IsKnown(link))
             return false;
-        _logger?.LogUnknownLink(link.ConnectionHandle);
-        EndLostLink(link);
+        try
+        {
+            _logger?.LogUnknownLink(link.ConnectionHandle);
+        }
+        finally
+        {
+            // Also when the app's logger throws: nothing is sent on the link any more, so what waits has to fail
+            EndLostLink(link);
+        }
         return true;
-    }
-
-    /// <summary> Notes that the controller has no such link any more; the caller holds the lock </summary>
-    private void NoteUnknownLink(AclConnection link)
-    {
-        link.GoDown();
-        if (IsKnown(link))
-            _earlyAclData.OnLinkEnded(link.ConnectionHandle);
     }
 
     /// <summary> Whether the host still has the link. Its Disconnection Complete may have come before the refusal, and the handle may belong to a later link by now </summary>
@@ -598,8 +621,15 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         if (FindKnownLink(evt) is { } known && !IsRepeat(evt, known, out _))
             MarkDown(known);
-        LogEventPacketControllerToHost(evt, packetPayloadBytes);
-        OnConnectionComplete(evt);
+        try
+        {
+            LogEventPacketControllerToHost(evt, packetPayloadBytes);
+        }
+        finally
+        {
+            // Also when the app's logger throws: what waits on the known link has to fail
+            OnConnectionComplete(evt);
+        }
     }
 
     /// <summary> An attempt to connect was answered; the caller holds the lock </summary>
@@ -656,8 +686,14 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 return;
             }
             MarkDown(known);
-            _logger?.LogLinkEndMissed(evt.ConnectionHandle);
-            EndLostLink(known);
+            try
+            {
+                _logger?.LogLinkEndMissed(evt.ConnectionHandle);
+            }
+            finally
+            {
+                EndLostLink(known);
+            }
         }
         // Of a failed event only the status is valid; it ends the attempt too
         if (!isUp || evt.Role is HciLeConnectionRole.Central)
@@ -723,33 +759,60 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)
     {
-        if (evt.Status is HciCommandStatus.Success)
+        bool isDown = evt.Status is HciCommandStatus.Success;
+        // First of all, as nothing may be sent on the link from here on
+        if (isDown && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? ended))
+            MarkDown(ended);
+        try
         {
             // Before any log, as the app's logger takes time that would not count
-            _earlyAclData.OnLinkEnded(evt.ConnectionHandle);
-            if (Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? ended))
-                MarkDown(ended);
+            if (isDown)
+                _earlyAclData.OnLinkEnded(evt.ConnectionHandle);
+            LogEventPacketControllerToHost(evt, packetPayloadBytes);
         }
-        LogEventPacketControllerToHost(evt, packetPayloadBytes);
-        OnDisconnectionComplete(evt);
+        finally
+        {
+            // Also when the app's clock or logger throws: nothing is sent on the link any more, so what waits has to fail
+            OnDisconnectionComplete(evt);
+        }
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt)
     {
-        // The owners of the connection learn why it ended before anything waiting on it fails
-        PublishMessage(evt);
-        // The controller could not take the link down, so it is still up
-        if (evt.Status is not HciCommandStatus.Success)
-            return;
-        if (!Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? connection))
-            return;
-        connection.OnDisconnectEvent(evt);
-        Device.RemoveConnection(evt.ConnectionHandle, evt.Reason);
-        // Only now, so a disconnect sent meanwhile cannot find the link again
-        lock (_roomLock)
+        try
         {
-            if (_disconnecting == connection)
-                _disconnecting = null;
+            // The owners of the connection learn why it ended before anything waiting on it fails
+            PublishMessage(evt);
+        }
+        finally
+        {
+            // Also when an owner throws: the other links need the buffers of this one. With another status the controller
+            // could not take the link down, so it is still up
+            if (
+                evt.Status is HciCommandStatus.Success
+                && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? connection)
+            )
+            {
+                RemoveEndedLink(connection, evt);
+            }
+        }
+    }
+
+    private void RemoveEndedLink(AclConnection connection, HciDisconnectionCompleteEvent evt)
+    {
+        try
+        {
+            connection.OnDisconnectEvent(evt);
+        }
+        finally
+        {
+            Device.RemoveConnection(evt.ConnectionHandle, evt.Reason);
+            // Only now, so a disconnect sent meanwhile cannot find the link again
+            lock (_roomLock)
+            {
+                if (_disconnecting == connection)
+                    _disconnecting = null;
+            }
         }
     }
 

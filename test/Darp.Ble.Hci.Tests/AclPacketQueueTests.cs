@@ -1,4 +1,5 @@
 using System.Buffers;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Transport;
@@ -856,6 +857,30 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         await Should.ThrowAsync<IOException>(waiting);
         await Should.ThrowAsync<IOException>(late);
         _transport.Packets.ShouldBe([(Stalled, "First:00000000"), (Healthy, "First:02")]);
+    }
+
+    /// <summary> A PDU may still be encoded when its link ends, and is only queued then </summary>
+    [Fact]
+    public async Task ALinkThatWasFlushed_AcceptsNoMoreFrames()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
+        AclPacketQueue.Link old = _links[Stalled];
+        Flush(queue, Stalled, new IOException("The link is down"));
+        AddLink(queue, Stalled, Usual, () => { });
+
+        ValueTask sending = queue.SendAsync(
+            old,
+            Rent([0x01]),
+            1,
+            isAnswer: false,
+            onHandOff: null,
+            Token,
+            released: default
+        );
+        queue.Post(old, Rent([0x02]), 1, isAnswer: true);
+
+        await Should.ThrowAsync<HciException>(() => sending.AsTask().WaitAsync(TimeSpan.FromSeconds(10), Token));
+        _transport.Packets.ShouldBeEmpty();
     }
 
     [Fact]

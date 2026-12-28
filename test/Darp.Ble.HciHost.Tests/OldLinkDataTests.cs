@@ -1,9 +1,17 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
+using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
+using Darp.Ble.Hci.Payload.Command;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
+using Darp.Utils.Messaging;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -15,6 +23,7 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class OldLinkDataTests
 {
     private const ushort Handle = 0x0001;
+    private const ushort OtherHandle = 0x0002;
 
     // The GAP service's device name
     private const byte DeviceName = 0x03;
@@ -151,6 +160,153 @@ public sealed class OldLinkDataTests
         controller.AclPackets.ShouldBeEmpty();
     }
 
+    /// <summary> The transport may go on after the host threw, so what waits for the link must not wait for ever </summary>
+    [Theory]
+    [InlineData("HCI_DISCONNECTION_COMPLETE_EVENT", LinkEnd.Reported)]
+    [InlineData("Received disconnection event", LinkEnd.Reported)]
+    [InlineData("HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT", LinkEnd.Lost)]
+    [InlineData("has not reported the end of the one before", LinkEnd.Lost)]
+    [InlineData("does not know the link", LinkEnd.Refused)]
+    public async Task WhatWaitsForALink_Fails_WhenTheLoggerThrowsAtItsEnd(string logged, LinkEnd end)
+    {
+        await using var controller = new FakeController();
+        var isArmed = 0;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (
+                entry.Message.Contains(logged, StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref isArmed, 0) == 1
+            )
+            {
+                throw new InvalidOperationException("The app's logger failed");
+            }
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, logger);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
+        Task waiting = await FillBuffersAsync(controller, old);
+        // Set by the token's callback: the sends that wait fail only once the owners could learn the reason
+        HciCommandStatus? reason = null;
+        var wasWaiting = false;
+        await using CancellationTokenRegistration _ = old.DisconnectToken.Register(() =>
+        {
+            reason = old.LastDisconnectionReason;
+            wasWaiting = !waiting.IsCompleted;
+        });
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)]
+        );
+        Volatile.Write(ref isArmed, 1);
+
+        Task ending = end switch
+        {
+            LinkEnd.Reported => controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle)),
+            LinkEnd.Lost => controller.PushAsync(
+                HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral)
+            ),
+            _ => DisconnectAsync(device),
+        };
+
+        // Whether the exception reaches the caller depends on how the link ended
+        await Record.ExceptionAsync(() => ending);
+        await Should.ThrowAsync<HciException>(() => waiting.WithWatchdog());
+        Volatile.Read(ref isArmed).ShouldBe(0);
+        reason.ShouldBe(
+            end is LinkEnd.Reported
+                ? HciCommandStatus.RemoteUserTerminatedConnection
+                : HciCommandStatus.UnknownConnectionIdentifier
+        );
+        wasWaiting.ShouldBeTrue();
+    }
+
+    /// <summary> The app's clock and whoever gets the host's events run other code too. The next link needs the buffers </summary>
+    [Theory]
+    [InlineData(LinkEnd.Reported, true)]
+    [InlineData(LinkEnd.Reported, false)]
+    [InlineData(LinkEnd.Refused, true)]
+    [InlineData(LinkEnd.Refused, false)]
+    public async Task ALinkIsRemoved_WhenTheClockOrASubscriberThrowsAtItsEnd(LinkEnd end, bool isClock)
+    {
+        await using var controller = new FakeController();
+        var time = new HookedTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        await controller.PushAsync(HciAdapter.ConnectionComplete(OtherHandle));
+        device.TryGetConnection(Handle, out AclConnection? ended).ShouldBeTrue();
+        device.TryGetConnection(OtherHandle, out AclConnection? other).ShouldBeTrue();
+        Task waiting = await FillBuffersAsync(controller, ended);
+        Task waitingOnOther = NotifyAsync(other);
+        HciMessage told = HciMessages.HciDisconnectionCompleteEvent(Handle);
+        if (end is LinkEnd.Refused)
+        {
+            told = FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier);
+            controller.Hold(HciOpCode.HCI_Disconnect);
+            // Nobody waits for it: a subscriber that throws may keep the answer from the command
+            _ = DisconnectAsync(device);
+            await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+        }
+        using IDisposable? subscription = isClock ? null : device.Host.Subscribe(new ThrowingSink(end));
+        if (isClock)
+            time.OnNextTimestamp(() => throw new InvalidOperationException("The app's clock failed"));
+
+        await Should.ThrowAsync<InvalidOperationException>(() => controller.PushAsync(told).WithWatchdog());
+
+        await Should.ThrowAsync<HciException>(() => waiting.WithWatchdog());
+        await waitingOnOther.WithWatchdog();
+        device.TryGetConnection(Handle, out _).ShouldBeFalse();
+    }
+
+    /// <summary> The host asks the app's clock when a link ends, which may take its time like the app's logger </summary>
+    [Fact]
+    public async Task NothingIsSent_WhileTheHostNotesWhenTheLinkEnded()
+    {
+        await using var controller = new FakeController();
+        var time = new HookedTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
+        device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
+        controller.StartRecording();
+        Task? notifying = null;
+        time.OnNextTimestamp(() => notifying = NotifyAsync(old));
+
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
+
+        await Should.ThrowAsync<HciException>(() => notifying.ShouldNotBeNull().WithWatchdog());
+        controller.AclPackets.ShouldBeEmpty();
+    }
+
+    /// <summary> Takes the controller's three buffers for the link </summary>
+    /// <returns> One more send, which waits </returns>
+    private static async Task<Task> FillBuffersAsync(FakeController controller, AclConnection connection)
+    {
+        controller.CompletePacketsAutomatically = false;
+        for (var i = 0; i < 3; i++)
+            await NotifyAsync(connection);
+        return NotifyAsync(connection);
+    }
+
+    private static Task DisconnectAsync(HciDevice device) =>
+        device.Host.QueryCommandStatusAsync(
+            new HciDisconnectCommand
+            {
+                ConnectionHandle = Handle,
+                Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+            },
+            cancellationToken: Token
+        );
+
+    private static Task NotifyAsync(AclConnection connection) =>
+        connection
+            .SendGattPacketAsync(
+                new AttHandleValueNtf { Handle = Value, Value = new byte[] { 0x50 } },
+                onHandOff: null,
+                CancellationToken.None
+            )
+            .AsTask();
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -235,6 +391,51 @@ public sealed class OldLinkDataTests
         );
         await adapter.Peripheral.AddServiceAsync(service, Token);
         return characteristic;
+    }
+
+    /// <summary> How the host learns that a link ended </summary>
+    public enum LinkEnd
+    {
+        /// <summary> By its Disconnection Complete </summary>
+        Reported,
+
+        /// <summary> By another link on its handle </summary>
+        Lost,
+
+        /// <summary> By a disconnect the controller refused, as it has no such link </summary>
+        Refused,
+    }
+
+    /// <summary> Throws when it gets the event that tells the host of the end </summary>
+    private sealed class ThrowingSink(LinkEnd end)
+        : IMessageSink<HciDisconnectionCompleteEvent>,
+            IMessageSink<HciCommandStatusEvent>
+    {
+        private readonly LinkEnd _end = end;
+
+        public void Publish(in HciDisconnectionCompleteEvent message) => ThrowAt(LinkEnd.Reported);
+
+        public void Publish(in HciCommandStatusEvent message) => ThrowAt(LinkEnd.Refused);
+
+        private void ThrowAt(LinkEnd end)
+        {
+            if (end == _end)
+                throw new InvalidOperationException("The subscriber failed");
+        }
+    }
+
+    /// <summary> Runs an action, once, when the host asks for the time </summary>
+    private sealed class HookedTimeProvider : TimeProvider
+    {
+        private Action? _onTimestamp;
+
+        public void OnNextTimestamp(Action action) => Volatile.Write(ref _onTimestamp, action);
+
+        public override long GetTimestamp()
+        {
+            Interlocked.Exchange(ref _onTimestamp, null)?.Invoke();
+            return base.GetTimestamp();
+        }
     }
 
     /// <summary> Lets a new central connect on the handle at the moment the host sends the given PDU to the peer before </summary>

@@ -149,9 +149,16 @@ public sealed class AclConnection : IDisposable
     {
         if (hciEvent.ConnectionHandle != ConnectionHandle)
             return;
-        Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
         LastDisconnectionReason = hciEvent.Reason;
-        _disconnectSource.Cancel();
+        try
+        {
+            Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
+        }
+        finally
+        {
+            // Also when the app's logger throws: the token is cancelled before the sends that wait fail
+            _disconnectSource.Cancel();
+        }
     }
 
     /// <inheritdoc />
