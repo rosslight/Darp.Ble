@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Create_Connection_Cancel command is used to cancel the HCI_LE_Create_Connection or HCI_LE_Extended_Create_Connection commands.
-/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeCreateConnectionCancelResult"/>; a pending attempt then ends with a connection complete event
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciStatusResult"/>; a pending attempt then ends with a connection complete event
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-4f6e4a7c-b2fb-ff36-3d5f-9e1aeb1d2d0a"/> </remarks>
 [BinaryObject]

@@ -101,7 +101,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         try
         {
             // Reset the controller
-            await QueryCommandCompletionAsync<HciResetCommand, HciResetResult>(default, token).ConfigureAwait(false);
+            await QueryCommandCompletionAsync<HciResetCommand, HciStatusResult>(default, token).ConfigureAwait(false);
 
             // Read information about the controller
             await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
@@ -132,14 +132,14 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 )
                 .ConfigureAwait(false);
 
-            await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
+            await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciStatusResult>(
                     new HciSetEventMaskCommand(0x3dbff807bffb9fff),
                     token
                 )
                 .ConfigureAwait(false);
             // Without LE Remote Connection Parameter Request (bit 5): this host does not answer it, and while it is
             // masked the controller answers the peer's request itself (Core Vol 6 Part B 5.1.7)
-            await QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
+            await QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciStatusResult>(
                     new HciLeSetEventMaskCommand(0x00000007fff7ffdf),
                     token
                 )
@@ -151,10 +151,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 HciLeReadSuggestedDefaultDataLengthResult
             >(default, token)
                 .ConfigureAwait(false);
-            await RunOptionalCommandAsync<
-                HciLeWriteSuggestedDefaultDataLengthCommand,
-                HciLeWriteSuggestedDefaultDataLengthResult
-            >(
+            await RunOptionalCommandAsync<HciLeWriteSuggestedDefaultDataLengthCommand, HciStatusResult>(
                     new HciLeWriteSuggestedDefaultDataLengthCommand
                     {
                         SuggestedMaxTxOctets = 251,

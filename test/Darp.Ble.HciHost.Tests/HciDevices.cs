@@ -43,10 +43,10 @@ internal static class HciDevices
         CancellationToken cancellationToken = default
     )
     {
-        (CommandOutcome outcome, _) = await device.Host.RunCommandAsync<
-            HciLeSetRandomAddressCommand,
-            HciLeSetRandomAddressResult
-        >(new HciLeSetRandomAddressCommand(1), cancellationToken);
+        (CommandOutcome outcome, _) = await device.Host.RunCommandAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
+            new HciLeSetRandomAddressCommand(1),
+            cancellationToken
+        );
         return outcome;
     }
 }

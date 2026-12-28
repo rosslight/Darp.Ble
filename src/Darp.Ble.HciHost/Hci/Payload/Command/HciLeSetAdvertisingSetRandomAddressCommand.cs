@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Advertising_Set_Random_Address command is used by the Host to set the random device address specified by the Random_Address parameter
-/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeSetAdvertisingSetRandomAddressResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciStatusResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-933c7de3-2f57-68f0-17d5-7ec752449563"/> </remarks>
 [BinaryObject]

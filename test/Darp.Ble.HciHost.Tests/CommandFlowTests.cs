@@ -159,7 +159,7 @@ public sealed class CommandFlowTests
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
+        Task<HciStatusResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
         using var secondHasStarted = new ManualResetEventSlim();
@@ -266,7 +266,7 @@ public sealed class CommandFlowTests
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
         controller.Hold(HciOpCode.HCI_Set_Event_Mask);
-        Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
+        Task<HciStatusResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
         using var secondHasStarted = new ManualResetEventSlim();
@@ -305,7 +305,7 @@ public sealed class CommandFlowTests
         await using var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
+        Task<HciStatusResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
 
         isThrowing = true;
@@ -410,17 +410,14 @@ public sealed class CommandFlowTests
         controller.Commands.ShouldBe([HciOpCode.HCI_Reset]);
     }
 
-    private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, Token);
+    private static Task<HciStatusResult> SetEventMaskAsync(HciDevice device) =>
+        device.Host.QueryCommandCompletionAsync<SetEventMask, HciStatusResult>(default, Token);
 
-    private static Task<HciLeSetEventMaskResult> SetLeEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciLeSetEventMaskResult>(default, Token);
+    private static Task<HciStatusResult> SetLeEventMaskAsync(HciDevice device) =>
+        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciStatusResult>(default, Token);
 
-    private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
-        HciDevice device,
-        Hci.Payload.Command.UInt48 address
-    ) =>
-        device.Host.QueryCommandCompletionAsync<SetRandomAddress, HciLeSetRandomAddressResult>(
+    private static Task<HciStatusResult> SetRandomAddressAsync(HciDevice device, Hci.Payload.Command.UInt48 address) =>
+        device.Host.QueryCommandCompletionAsync<SetRandomAddress, HciStatusResult>(
             new SetRandomAddress(address),
             Token
         );

@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// TThe HCI_LE_Remove_Advertising_Set command is used to remove an advertising set from the Controller.
-/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeRemoveAdvertisingSetResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciStatusResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-ab6836a2-0c05-804c-bfe5-1121eea4ed38"/> </remarks>
 [BinaryObject]

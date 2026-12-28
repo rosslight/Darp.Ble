@@ -168,10 +168,10 @@ internal sealed class HciDevice : IAsyncDisposable
     public async Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        (CommandOutcome outcome, _) = await Host.RunCommandAsync<
-            HciLeSetRandomAddressCommand,
-            HciLeSetRandomAddressResult
-        >(new HciLeSetRandomAddressCommand(randomAddress), cancellationToken)
+        (CommandOutcome outcome, _) = await Host.RunCommandAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
+                new HciLeSetRandomAddressCommand(randomAddress),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (outcome.IsAccepted)
             Address = randomAddress;

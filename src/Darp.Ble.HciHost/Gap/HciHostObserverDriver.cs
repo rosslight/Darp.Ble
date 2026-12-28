@@ -50,14 +50,14 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         lock (_lock)
             _sink = sink;
         await _device
-            .RunAsync<HciLeSetExtendedScanParametersCommand, HciSetExtendedScanParametersResult>(
+            .RunAsync<HciLeSetExtendedScanParametersCommand, HciStatusResult>(
                 scanParameters,
                 "set the scan parameters",
                 cancellationToken
             )
             .ConfigureAwait(false);
         await _device
-            .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
+            .RunAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
                 Enable(enabled: true),
                 "start scanning",
                 cancellationToken
@@ -72,7 +72,7 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         try
         {
             await _device
-                .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
+                .RunAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
                     Enable(enabled: false),
                     "stop scanning",
                     cancellationToken

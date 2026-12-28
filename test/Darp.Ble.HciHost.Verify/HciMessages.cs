@@ -38,7 +38,7 @@ internal static class HciMessages
     ) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS,
-            new HciLeSetAdvertisingSetRandomAddressResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeSetExtendedAdvertisingEnableEvent(
@@ -46,13 +46,13 @@ internal static class HciMessages
     ) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
-            new HciLeSetExtendedAdvertisingEnableResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeRemoveAdvertisingSetEvent(HciCommandStatus status = HciCommandStatus.Success) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_Remove_Advertising_Set,
-            new HciLeRemoveAdvertisingSetResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeExtendedCreateConnectionCommandStatusEvent(

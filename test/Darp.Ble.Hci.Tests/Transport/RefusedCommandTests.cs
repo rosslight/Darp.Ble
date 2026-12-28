@@ -28,11 +28,11 @@ public sealed class RefusedCommandTests
         await Should.ThrowAsync<HciCommandFailedException>(() => device.InitializeAsync(Token));
 
         await Should.ThrowAsync<ArgumentException>(() =>
-            device.Host.QueryCommandCompletionAsync<UnencodableCommand, HciLeSetRandomAddressResult>(default, Token)
+            device.Host.QueryCommandCompletionAsync<UnencodableCommand, HciStatusResult>(default, Token)
         );
-        HciLeSetRandomAddressResult next = await device.Host.QueryCommandCompletionAsync<
+        HciStatusResult next = await device.Host.QueryCommandCompletionAsync<
             HciLeSetRandomAddressCommand,
-            HciLeSetRandomAddressResult
+            HciStatusResult
         >(new HciLeSetRandomAddressCommand(0xC0FFEEC0FFE1), Token);
 
         next.Status.ShouldBe(HciCommandStatus.Success);

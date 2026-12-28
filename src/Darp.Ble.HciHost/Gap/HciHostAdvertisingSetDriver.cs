@@ -181,7 +181,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     private Task SendDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
-        return _device.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciLeSetExtendedAdvertisingDataResult>(
+        return _device.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciStatusResult>(
             new HciLeSetExtendedAdvertisingDataCommand
             {
                 AdvertisingHandle = _handle,
@@ -198,7 +198,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     private Task SendScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
-        return _device.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciLeSetExtendedScanResponseDataResult>(
+        return _device.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciStatusResult>(
             new HciLeSetExtendedScanResponseDataCommand
             {
                 AdvertisingHandle = _handle,
@@ -215,7 +215,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     public async Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken)
     {
         await _device
-            .RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciLeSetAdvertisingSetRandomAddressResult>(
+            .RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciStatusResult>(
                 new HciLeSetAdvertisingSetRandomAddressCommand
                 {
                     AdvertisingHandle = _handle,
@@ -255,7 +255,7 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     private async Task RunRemoveAsync(CancellationToken cancellationToken) =>
         await _device
-            .RunAsync<HciLeRemoveAdvertisingSetCommand, HciLeRemoveAdvertisingSetResult>(
+            .RunAsync<HciLeRemoveAdvertisingSetCommand, HciStatusResult>(
                 new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = _handle },
                 "remove the advertising set",
                 cancellationToken
@@ -264,7 +264,7 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken) =>
         await _device
-            .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciLeSetExtendedAdvertisingEnableResult>(
+            .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciStatusResult>(
                 new HciLeSetExtendedAdvertisingEnableCommand
                 {
                     Enable = enabled ? (byte)0x01 : (byte)0x00,
