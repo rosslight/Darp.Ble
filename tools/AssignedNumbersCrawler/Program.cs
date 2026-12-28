@@ -20,7 +20,7 @@ await using var companyIdentifierWriter = new StreamWriter(
 );
 await companyIdentifierWriter.WriteAsync(ReadCompanyIdentifiers(numbersDirectory));
 await using var coreVersionWriter = new StreamWriter(
-    File.Create($"{targetDirectory}/src/Darp.Ble.Hci/AssignedNumbers/CoreVersion.cs")
+    File.Create($"{targetDirectory}/src/Darp.Ble.HciHost/Hci/AssignedNumbers/CoreVersion.cs")
 );
 await coreVersionWriter.WriteAsync(ReadCoreVersion(numbersDirectory));
 return;

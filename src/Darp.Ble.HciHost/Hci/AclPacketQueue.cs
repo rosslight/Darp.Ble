@@ -6,6 +6,8 @@ using Darp.Ble.Hci.Transport;
 
 namespace Darp.Ble.Hci;
 
+using HciHost = Darp.Ble.Hci.Host.HciHost;
+
 /// <summary>
 /// Sends L2CAP frames in ACL packets as far as the controller's buffers allow.
 /// One frame at a time is split into packets, so the packets of two frames never interleave. Links take turns at frame

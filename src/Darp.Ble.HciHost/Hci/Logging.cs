@@ -10,6 +10,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Hci;
 
+using HciHost = Darp.Ble.Hci.Host.HciHost;
+
 [SuppressMessage("ReSharper", "ExplicitCallerInfoArgument")]
 internal static partial class Logging
 {
