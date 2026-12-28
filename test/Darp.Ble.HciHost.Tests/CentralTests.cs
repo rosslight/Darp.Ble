@@ -9,6 +9,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -322,7 +323,7 @@ public sealed class CentralTests
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
 
         // The peripheral never answered on the new link
         await controller.PushAsync(
@@ -391,7 +392,7 @@ public sealed class CentralTests
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         return connecting;
     }
 
@@ -412,7 +413,7 @@ public sealed class CentralTests
 
         await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
 
-        HciMessage answer = await controller.ReadAclAsync(Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         // ACL header (4), L2CAP header (4), then the ATT PDU; the answer tells what this host receives
         answer.PduBytes[8..].ShouldBe([(byte)AttOpCode.ATT_EXCHANGE_MTU_RSP, 0x05, 0x02]);
     }
@@ -436,7 +437,7 @@ public sealed class CentralTests
             )
         );
 
-        HciMessage answer = await controller.ReadAclAsync(Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_ERROR_RSP);
         answer.PduBytes[^1].ShouldBe((byte)AttErrorCode.AttributeNotFoundError);
     }

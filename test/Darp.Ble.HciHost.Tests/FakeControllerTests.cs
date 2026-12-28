@@ -1,10 +1,13 @@
+using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
-/// <summary> What the other tests rely on when the fake controller splits packets </summary>
+/// <summary> What the other tests rely on: how the fake controller splits packets, and that waiting for it ends </summary>
 public sealed class FakeControllerTests
 {
     [Fact]
@@ -27,5 +30,22 @@ public sealed class FakeControllerTests
         string[] expected = ["01200000", "012002000100", "011002000100", "011002004000", "01100100AA"];
         received.ShouldBe(expected);
         controller.Messages.Select(message => Convert.ToHexString(message.PduBytes)).ShouldBe(expected);
+    }
+
+    /// <summary> Tests wait for commands without a limit of their own, so a host that never sends one must not hang them </summary>
+    [Fact]
+    public async Task AWaitForACommand_Fails_OnceTheHostClosesTheTransport()
+    {
+        var controller = new FakeController();
+        ITransportLayer transport = controller;
+        await transport.InitializeAsync(_ => { }, _ => { }, TestContext.Current.CancellationToken);
+        transport.Enqueue(new HciCommandPacket<HciResetCommand>(default));
+        Task waiting = controller.WaitForCommandAsync(HciOpCode.HCI_Reset, occurrence: 2);
+
+        await transport.DisposeAsync();
+
+        string message = (await Should.ThrowAsync<InvalidOperationException>(waiting.WithWatchdog())).Message;
+        message.ShouldBe("The transport was closed before HCI_Reset number 2. The host sent: HCI_Reset");
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Reset).WithWatchdog();
     }
 }

@@ -8,6 +8,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 
 namespace Darp.Ble.HciHost.Tests;
 
@@ -69,7 +70,7 @@ internal sealed class FakeCentral
     {
         while (true)
         {
-            byte[] received = await _received.Reader.ReadAsync(TestContext.Current.CancellationToken);
+            byte[] received = await ReceiveAsync();
             if (received[0] != (byte)AttOpCode.ATT_HANDLE_VALUE_NTF)
                 return received;
             Notifications.Add((BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..]));
@@ -85,11 +86,17 @@ internal sealed class FakeCentral
             Notifications.RemoveAt(0);
             return first;
         }
-        byte[] received = await _received.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        byte[] received = await ReceiveAsync();
         return received[0] == (byte)AttOpCode.ATT_HANDLE_VALUE_NTF
             ? (BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..])
             : throw new InvalidOperationException($"Expected a notification, got {Convert.ToHexString(received)}");
     }
+
+    private Task<byte[]> ReceiveAsync() =>
+        _received
+            .Reader.ReadAsync(TestContext.Current.CancellationToken)
+            .AsTask()
+            .WithWatchdog($"a PDU for the central on 0x{Handle:X4}");
 
     /// <summary> Whether the host sent anything this central did not read yet </summary>
     public bool HasPending => _received.Reader.TryPeek(out _) || Notifications.Count > 0;

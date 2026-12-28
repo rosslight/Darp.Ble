@@ -14,6 +14,9 @@ namespace Darp.Ble.HciHost.Verify;
 /// </summary>
 public sealed class FakeController : ITransportLayer
 {
+    // In real time, long enough for a busy machine; only a broken test ever waits this long
+    private static readonly TimeSpan CommandLimit = TimeSpan.FromSeconds(30);
+
     private readonly Lock _lock = new();
     private readonly Dictionary<HciOpCode, Func<HciMessage, IEnumerable<HciMessage>>> _answers = [];
     private readonly List<HciMessage> _messages = [];
@@ -136,8 +139,11 @@ public sealed class FakeController : ITransportLayer
 
     /// <summary> Waits until the host sent the command for the given time since the last <see cref="StartRecording"/> </summary>
     /// <returns> The command; its answer reaches the host before anything pushed afterwards </returns>
+    /// <exception cref="InvalidOperationException"> The host closed the transport and did not send the command before </exception>
+    /// <exception cref="TimeoutException"> The host did not send the command in time </exception>
     public async Task<HciMessage> WaitForCommandAsync(HciOpCode opCode, int occurrence = 1)
     {
+        long started = TimeProvider.System.GetTimestamp();
         while (true)
         {
             Task sent;
@@ -154,10 +160,22 @@ public sealed class FakeController : ITransportLayer
                     .FirstOrDefault();
                 if (command is not null)
                     return command;
+                if (IsClosed)
+                    throw new InvalidOperationException($"The transport was closed before {Awaited()}");
                 sent = _sent.Task;
             }
-            await sent.ConfigureAwait(false);
+            TimeSpan left = CommandLimit - TimeProvider.System.GetElapsedTime(started);
+            try
+            {
+                await sent.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).ConfigureAwait(false);
+            }
+            catch (TimeoutException e)
+            {
+                throw new TimeoutException($"{CommandLimit.TotalSeconds:0} s passed without {Awaited()}", e);
+            }
         }
+
+        string Awaited() => $"{opCode} number {occurrence}. The host sent: {string.Join(", ", Commands)}";
     }
 
     /// <summary> Leaves a command unanswered </summary>
@@ -222,9 +240,15 @@ public sealed class FakeController : ITransportLayer
         lock (_lock)
         {
             _answering.Remove(message);
-            _sent.TrySetResult();
-            _sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            WakeWaiters();
         }
+    }
+
+    /// <summary> Lets those who wait for a command look again; the caller holds the lock </summary>
+    private void WakeWaiters()
+    {
+        _sent.TrySetResult();
+        _sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     /// <summary> The end of the attempt to connect, which follows the answer to its cancellation </summary>
@@ -355,7 +379,11 @@ public sealed class FakeController : ITransportLayer
 
     async ValueTask IAsyncDisposable.DisposeAsync()
     {
-        IsClosed = true;
+        lock (_lock)
+        {
+            IsClosed = true;
+            WakeWaiters();
+        }
         _toHost.Writer.TryComplete();
         _aclToController.Writer.TryComplete();
         if (_loop is not null)

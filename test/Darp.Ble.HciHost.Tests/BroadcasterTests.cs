@@ -183,7 +183,7 @@ public sealed class BroadcasterTests
         );
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync(advertisingHandle: 0);
-        await WaitUntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
+        await Testing.Watchdog.UntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
         controller.StartRecording();
 
         await set.DisposeAsync();
@@ -383,12 +383,6 @@ public sealed class BroadcasterTests
                 message.Direction is HciDirection.HostToController && message.PduBytes[0] == 0x39
             )
             .Select(message => message.PduBytes[3] == 0x01);
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        while (!condition())
-            await Task.Delay(5, Token);
-    }
 
     private static AdvertisingParameters Parameters() =>
         new()

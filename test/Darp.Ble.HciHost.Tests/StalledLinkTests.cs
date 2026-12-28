@@ -193,8 +193,8 @@ public sealed class StalledLinkTests
         var healthy = new FakeCentral(controller, 0x0002);
         await stalled.ConnectAsync();
         await healthy.ConnectAsync();
-        ConnectedCentral toStalled = await FindAsync(adapter, stalled);
-        ConnectedCentral toHealthy = await FindAsync(adapter, healthy);
+        ConnectedCentral toStalled = await HciAdapter.CentralAsync(adapter, stalled.Address);
+        ConnectedCentral toHealthy = await HciAdapter.CentralAsync(adapter, healthy.Address);
         // Turns notifications on: GAP and GATT take the handles up to 11, the value has 14 and its CCCD 15
         (await stalled.RequestAsync(0x12, 0x0F, 0x00, 0x01, 0x00)).ShouldBe([0x13]);
         // The host handled the completion of that answer before the clock moves, so it is not progress later
@@ -768,16 +768,6 @@ public sealed class StalledLinkTests
                 .Range(0, 5)
                 .Select(_ => characteristic.WriteWithoutResponseAsync(new byte[length], Token).AsTask()),
         ];
-
-    private static async Task<ConnectedCentral> FindAsync(BleAdapter adapter, FakeCentral central)
-    {
-        while (true)
-        {
-            if (adapter.Peripheral.ConnectedCentrals.FirstOrDefault(c => c.Address == central.Address) is { } connected)
-                return connected;
-            await Task.Delay(5, Token);
-        }
-    }
 
     /// <summary> Connects the n-th link to a peripheral that answers </summary>
     private static async Task<(ConnectedPeripheral, RemoteGattCharacteristic)> ConnectAsync(

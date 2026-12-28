@@ -118,9 +118,7 @@ public sealed class GattServiceTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        while (adapter.Peripheral.ConnectedCentrals.Count == 0)
-            await Task.Delay(5, Token);
-        ConnectedCentral connected = adapter.Peripheral.ConnectedCentrals[0];
+        ConnectedCentral connected = await HciAdapter.CentralAsync(adapter);
 
         await central.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
         await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180F), Token);

@@ -14,8 +14,10 @@ namespace Darp.Ble.HciHost.Tests;
 
 /// <summary>
 /// Goes through the timings of a command that is held back because the answer to an earlier one of its kind is lost.
-/// Times are in steps of 0.1 s after the start of the earlier command; the command timeout is 5 s
+/// Times are in steps of 0.1 s after the start of the earlier command; the command timeout is 5 s. The clock only moves on
+/// once the host has nothing left to do, so a timing always gives the same result. For that no other test may run meanwhile
 /// </summary>
+[Collection(nameof(RunsAlone))]
 public sealed class HeldBackCommandSearchTests
 {
     private const HciOpCode Lost = HciOpCode.HCI_LE_Set_Random_Address;
@@ -64,13 +66,13 @@ public sealed class HeldBackCommandSearchTests
         [
             .. await AnsweredAsync(timings.Select(timing => timing with { HeldBackAt = Never }).Distinct()),
         ];
-        List<Timing> broken = [.. timings.Where(timing => answeredAlone.Contains(timing with { HeldBackAt = Never }))];
-        broken.Count.ShouldBeGreaterThan(timings.Count / 2);
-        // A busy machine can delay a command by a step, which matters when two things happen at once. A real break stays
-        for (var i = 0; i < 3 && broken.Count > 0; i++)
-            broken = [.. broken.Except(await AnsweredAsync(broken))];
+        List<Timing> compared =
+        [
+            .. timings.Where(timing => answeredAlone.Contains(timing with { HeldBackAt = Never })),
+        ];
+        compared.Count.ShouldBeGreaterThan(timings.Count / 2);
 
-        broken.ShouldBeEmpty();
+        compared.Except(await AnsweredAsync(compared)).ShouldBeEmpty();
     }
 
     /// <summary> Runs all timings side by side </summary>
@@ -83,17 +85,51 @@ public sealed class HeldBackCommandSearchTests
         for (var step = 0; step < LastStep && !runs.TrueForAll(run => run.IsUnrelatedCompleted); step++)
         {
             foreach (Run run in runs)
-                run.Start(step);
-            await Task.Delay(5, TestContext.Current.CancellationToken);
+                run.PushEvents(step);
+            await SettleAsync();
+            foreach (Run run in runs)
+                run.SendCommands(step);
+            await SettleAsync();
             foreach (Run run in runs)
                 run.Advance();
-            await Task.Delay(5, TestContext.Current.CancellationToken);
+            await SettleAsync();
         }
         List<Timing> answered = [.. runs.Where(run => run.IsUnrelatedAnswered).Select(run => run.Timing)];
         Task closing = Task.WhenAll(runs.Select(run => run.DisposeAsync().AsTask()));
         await Watchdog.UntilAsync(() => closing.IsCompleted, step: () => runs.ForEach(run => run.Advance()));
         await closing;
         return answered;
+    }
+
+    /// <summary>
+    /// Waits until the thread pool, on which the hosts and the controllers run, has nothing left to do. Everything then
+    /// waits for the test or for the clock
+    /// </summary>
+    private static Task SettleAsync() =>
+        // On a thread of its own, which the pool does not count
+        Task.Factory.StartNew(
+            () =>
+                SpinWait.SpinUntil(IsPoolIdle, TimeSpan.FromSeconds(30)).ShouldBeTrue("The thread pool is still busy"),
+            TestContext.Current.CancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        );
+
+    private static bool IsPoolIdle()
+    {
+        // Nothing ran and nothing waited, and nothing started and ended in between
+        long completed = ThreadPool.CompletedWorkItemCount;
+        return !IsPoolRunning()
+            && ThreadPool.PendingWorkItemCount == 0
+            && !IsPoolRunning()
+            && ThreadPool.CompletedWorkItemCount == completed;
+    }
+
+    private static bool IsPoolRunning()
+    {
+        ThreadPool.GetMaxThreads(out int max, out _);
+        ThreadPool.GetAvailableThreads(out int available, out _);
+        return available < max;
     }
 
     /// <summary> When the commands start and what the controller answers </summary>
@@ -123,9 +159,13 @@ public sealed class HeldBackCommandSearchTests
 
         private readonly LockingFakeTimeProvider _time = new();
         private readonly FakeController _controller = new();
-        private readonly ConcurrentBag<Task> _running = [];
+        private readonly List<Task> _running = [];
+
+        // What the controller sends later, with the step
+        private readonly ConcurrentQueue<(int Step, string CommandComplete)> _later = [];
         private HciDevice? _device;
         private Task? _unrelated;
+        private int _step;
 
         public Timing Timing { get; } = timing;
         public bool IsUnrelatedCompleted => _unrelated is { IsCompleted: true };
@@ -139,28 +179,35 @@ public sealed class HeldBackCommandSearchTests
             _controller.Answer(Lost, _ =>
             {
                 if (!isLostSent && Timing.LateAnswer is not Never)
-                    _running.Add(PushLaterAsync(Timing.LateAnswer, Timing.HasLateAnswerRoom ? "01052000" : "00052000"));
+                    _later.Enqueue((_step + Timing.LateAnswer, Timing.HasLateAnswerRoom ? "01052000" : "00052000"));
                 isLostSent = true;
                 return [Room];
             });
             _controller.Answer(Other, _ =>
             {
                 if (Timing.OtherAnswer is not Never)
-                    _running.Add(PushLaterAsync(Timing.OtherAnswer, "01010C00"));
+                    _later.Enqueue((_step + Timing.OtherAnswer, "01010C00"));
                 return [];
             });
             if (Timing.LostSentAt > 0)
                 await _controller.PushAsync(NoRoom);
         }
 
-        public void Start(int step)
+        public void PushEvents(int step)
         {
-            if (_device is not { } device)
-                throw new InvalidOperationException("Not opened");
+            _step = step;
+            foreach ((_, string commandComplete) in _later.Where(later => later.Step == step))
+                _ = _controller.PushAsync(HciMessage.CommandCompleteEventToHost(commandComplete));
             if (step == Timing.LostSentAt || step == Timing.RoomAgainAt)
                 _ = _controller.PushAsync(Room);
             if (step is NoRoomAt && Timing.RoomAgainAt is not Never)
                 _ = _controller.PushAsync(NoRoom);
+        }
+
+        public void SendCommands(int step)
+        {
+            if (_device is not { } device)
+                throw new InvalidOperationException("Not opened");
             if (step is 0 || step == Timing.HeldBackAt)
                 _ = Send<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(device);
             if (step is OtherAt)
@@ -169,7 +216,12 @@ public sealed class HeldBackCommandSearchTests
                 _unrelated = Send<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(device);
         }
 
-        public void Advance() => _time.Advance(TimeSpan.FromSeconds(0.1));
+        public void Advance()
+        {
+            // What a timer lets go is sent in the next step
+            _step++;
+            _time.Advance(TimeSpan.FromSeconds(0.1));
+        }
 
         public async ValueTask DisposeAsync()
         {
@@ -188,12 +240,6 @@ public sealed class HeldBackCommandSearchTests
             );
             _running.Add(command);
             return command;
-        }
-
-        private async Task PushLaterAsync(int steps, string commandComplete)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(0.1 * steps), _time, TestContext.Current.CancellationToken);
-            await _controller.PushAsync(HciMessage.CommandCompleteEventToHost(commandComplete));
         }
     }
 }

@@ -2,6 +2,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -158,7 +159,7 @@ public sealed class CancelledConnectTests
         );
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(LinkUp);
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
 
         await cancel.CancelAsync();
 
