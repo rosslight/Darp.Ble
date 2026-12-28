@@ -111,6 +111,27 @@ public sealed class H4TransportLayerTests
     }
 
     [Fact]
+    public async Task APacketThatArrivesAfterSendingFailed_DoesNotReachTheHost()
+    {
+        var port = new LateAnswerPort();
+        var transport = new H4TransportLayer(port, null);
+        var packets = 0;
+        var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await transport.InitializeAsync(
+            _ => Interlocked.Increment(ref packets),
+            exception => failed.TrySetResult(exception),
+            Token
+        );
+
+        transport.Enqueue(new HciCommandPacket<HciResetCommand>(default));
+        (await failed.Task.WaitAsync(Watchdog, Token)).ShouldBeOfType<IOException>();
+        await port.Handled.WaitAsync(Watchdog, Token);
+
+        packets.ShouldBe(0);
+        await transport.DisposeAsync();
+    }
+
+    [Fact]
     public async Task ADisposal_IsNotReportedAsAFailure()
     {
         var port = new SilentPort();
@@ -261,6 +282,46 @@ public sealed class H4TransportLayerTests
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(_ => { }, exception => failed.TrySetResult(exception), Token);
         return await failed.Task.WaitAsync(Watchdog, Token);
+    }
+
+    /// <summary> Fails every write, and delivers a packet while it is closed. It is closed once that packet was handled </summary>
+    private sealed class LateAnswerPort : MemoryStream
+    {
+        private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _isDelivered;
+
+        /// <summary> Completes with the read after the one that delivered the packet </summary>
+        public Task Handled => _handled.Task;
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromException(new IOException("The port is gone"));
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await _closing.Task;
+            if (_isDelivered)
+            {
+                _handled.TrySetResult();
+                return 0;
+            }
+            _isDelivered = true;
+            byte[] packet = [0x04, 0x10, 0x00];
+            packet.CopyTo(buffer);
+            return packet.Length;
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            _closing.TrySetResult();
+            await _handled.Task;
+            await base.DisposeAsync();
+        }
     }
 
     /// <summary> A command whose encoding ends as the test wants </summary>

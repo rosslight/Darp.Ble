@@ -54,7 +54,8 @@ internal sealed class HciHostAdapterSource(
             // Whoever opens the stream knows best why it could not
             if (e is BleOpenException)
                 throw;
-            if (e is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            // Whatever ended the opening, e.g. the timeout of a command that was sent before: the caller gave up
+            if (cancellationToken.IsCancellationRequested)
                 throw new OperationCanceledException(e.Message, e, cancellationToken);
             throw new BleOpenException(
                 BleOpenErrorKind.NotAvailable,

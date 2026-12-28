@@ -15,6 +15,9 @@ namespace Darp.Ble.HciHost;
 )]
 public static class HciHostBleManagerBuilderExtensions
 {
+    // A timer takes 49.7 days, and the longest wait is one and a half times the command timeout
+    private static readonly TimeSpan MaxCommandTimeout = TimeSpan.FromDays(30);
+
     /// <summary> Adds an adapter for every USB serial port whose device is listed in <see cref="SerialHciHostOptions.DeviceNameMapping"/> </summary>
     /// <param name="builder"> The builder </param>
     /// <param name="configure"> Configures the options </param>
@@ -98,10 +101,12 @@ public static class HciHostBleManagerBuilderExtensions
     /// </remarks>
     /// <param name="builder"> The builder </param>
     /// <param name="openStream">
-    /// Connects to the controller and returns the open stream. What it opened before it throws, it has to close itself. The
-    /// token is cancelled when the caller gives up opening; the caller then gets an
-    /// <see cref="OperationCanceledException"/>. A <see cref="BleOpenException"/> it throws reaches the caller of the
-    /// opening as it is; any other exception becomes the cause of one with <see cref="BleOpenErrorKind.NotAvailable"/>
+    /// Connects to the controller and returns the open stream. What it opened before it throws, it has to close itself. A
+    /// <see cref="BleOpenException"/> it throws reaches the caller of the opening as it is; any other exception becomes the
+    /// cause of one with <see cref="BleOpenErrorKind.NotAvailable"/>. The token is cancelled when the caller gives up
+    /// opening; any other exception then becomes the cause of an <see cref="OperationCanceledException"/>. When the caller
+    /// gives up after the stream was returned, they get that exception too, but a command that was already sent is awaited
+    /// first, until its answer or its timeout
     /// </param>
     /// <param name="configure"> Configures the options </param>
     /// <returns> The builder </returns>
@@ -145,10 +150,14 @@ public static class HciHostBleManagerBuilderExtensions
             includeGattService
         );
 
-    /// <summary> Refuses a command timeout without a limit: such a command could not be given up, also not by cancelling the opening </summary>
+    /// <summary>
+    /// Refuses a command timeout without a limit, as such a command could not be given up, also not by cancelling the
+    /// opening, and one that is too long for the timers
+    /// </summary>
     private static HciSettings SettingsWith(TimeSpan commandTimeout)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(commandTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(commandTimeout, MaxCommandTimeout);
         return new HciSettings { CommandTimeout = commandTimeout };
     }
 }

@@ -160,7 +160,9 @@ public sealed class StreamTests
     [Theory]
     [InlineData(0)]
     [InlineData(Timeout.Infinite)]
-    public void ACommandTimeoutWithoutALimit_IsRefused(int milliseconds)
+    // More than 30 days, which the timers of the waits for a command could not take
+    [InlineData(30L * 24 * 60 * 60 * 1000 + 1)]
+    public void ACommandTimeoutOutOfRange_IsRefused(long milliseconds)
     {
         TimeSpan timeout = TimeSpan.FromMilliseconds(milliseconds);
         Action<BleManagerBuilder>[] registrations =
