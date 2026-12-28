@@ -136,6 +136,6 @@ internal static class L2CapSignaling
             code,
             identifier
         );
-        connection.AclPacketQueue.Post(connection.ConnectionHandle, bytes, length, isAnswer: true);
+        connection.AclPacketQueue.Post(connection.Link, bytes, length, isAnswer: true);
     }
 }

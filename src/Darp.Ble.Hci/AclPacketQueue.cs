@@ -42,6 +42,12 @@ namespace Darp.Ble.Hci;
 /// runs before its first packet goes to the transport, so no answer to the frame can arrive earlier. Frames come from the
 /// shared array pool and go back once their last packet is sent: the transport copies each packet before
 /// <see cref="ITransportLayer.Enqueue"/> returns
+/// <para/>
+/// A frame is addressed to its <see cref="Link"/> and not to a connection handle: the controller gives the handle of a link
+/// that is gone to the next one, which must not get the data of the old one. The host marks a link as down as soon as it
+/// knows, and nothing is sent on it from then on; its frames wait for <see cref="Flush"/>, so that its owners learn the
+/// reason before their sends fail. The mark is read right before a packet goes to the transport. A packet that is just
+/// being given to it is not held back, like one the transport already has: a lock would be held while foreign code runs
 /// </remarks>
 internal sealed class AclPacketQueue : IDisposable
 {
@@ -140,24 +146,30 @@ internal sealed class AclPacketQueue : IDisposable
     }
 
     /// <summary> A link came up; frames for it are accepted until <see cref="Flush"/> </summary>
-    /// <param name="connectionHandle"> The link </param>
+    /// <param name="connectionHandle"> The controller's handle of the link </param>
     /// <param name="parameters"> The timing of the link; <see cref="UpdateLink"/> changes it </param>
     /// <param name="onStalled"> Called when the link stalled and another one waits, again after the same time. Must not block </param>
-    public void AddLink(ushort connectionHandle, LinkParameters parameters, Action onStalled)
+    /// <returns> The link, to which its frames are addressed </returns>
+    public Link AddLink(ushort connectionHandle, LinkParameters parameters, Action onStalled)
     {
+        var link = new Link(this, connectionHandle, StallLimit(parameters), onStalled);
         lock (_lock)
-            _links.Add(new Link(connectionHandle, StallLimit(parameters), onStalled));
+            _links.Add(link);
+        return link;
     }
 
     /// <summary> The link has a new timing, which also applies to the packets the controller holds </summary>
-    public void UpdateLink(ushort connectionHandle, LinkParameters parameters)
+    public void UpdateLink(Link link, LinkParameters parameters)
     {
         lock (_lock)
-            Find(connectionHandle)?.ChangeLimit(StallLimit(parameters), Now);
+        {
+            if (link.Queue == this)
+                link.ChangeLimit(StallLimit(parameters), Now);
+        }
     }
 
     /// <summary> Sends a frame of the link and waits until its first packet got a buffer </summary>
-    /// <param name="connectionHandle"> The link </param>
+    /// <param name="link"> The link </param>
     /// <param name="frame"> The L2CAP frame in an array of the shared pool; the queue owns it from here on </param>
     /// <param name="length"> The length of the frame </param>
     /// <param name="isAnswer"> Whether the frame answers a request of the peer and goes first </param>
@@ -166,7 +178,7 @@ internal sealed class AclPacketQueue : IDisposable
     /// <param name="released"> Removes the frame unsent too, e.g. when its connection ends </param>
     /// <returns> A task that completes once the frame was handed off; synchronously when a buffer is free </returns>
     public ValueTask SendAsync(
-        ushort connectionHandle,
+        Link link,
         byte[] frame,
         int length,
         bool isAnswer,
@@ -175,16 +187,14 @@ internal sealed class AclPacketQueue : IDisposable
         CancellationToken released
     )
     {
-        Link? link;
         Frame? pending = null;
         TaskCompletionSource? handedOff = null;
         lock (_lock)
         {
-            link = Find(connectionHandle);
-            if (_closed is not null || link is null)
+            if (_closed is not null || link.Queue != this)
             {
                 ArrayPool<byte>.Shared.Return(frame);
-                return ValueTask.FromException(Closed(connectionHandle));
+                return ValueTask.FromException(Closed(link.ConnectionHandle));
             }
             if (cancellationToken.IsCancellationRequested || released.IsCancellationRequested)
             {
@@ -193,7 +203,11 @@ internal sealed class AclPacketQueue : IDisposable
             }
             // Nothing waits and the frame fits into one free buffer: this thread sends it, with no object for the wait
             bool sendsAtOnce =
-                !_pumping && _freeBuffers > 0 && length <= MaxPacketSize && !_links.Exists(other => other.HasFrame);
+                !_pumping
+                && !link.IsDown
+                && _freeBuffers > 0
+                && length <= MaxPacketSize
+                && !_links.Exists(other => other.HasFrame);
             if (sendsAtOnce)
             {
                 _pumping = true;
@@ -210,7 +224,7 @@ internal sealed class AclPacketQueue : IDisposable
         }
         if (pending is null || handedOff is null)
         {
-            SendNow(connectionHandle, frame, length, onHandOff);
+            SendNow(link, frame, length, onHandOff);
             return ValueTask.CompletedTask;
         }
         Pump();
@@ -218,12 +232,13 @@ internal sealed class AclPacketQueue : IDisposable
     }
 
     /// <summary> Sends a one-packet frame on this thread, which took the sender's role and a buffer for it </summary>
-    private void SendNow(ushort connectionHandle, byte[] frame, int length, Action? onHandOff)
+    private void SendNow(Link link, byte[] frame, int length, Action? onHandOff)
     {
         onHandOff?.Invoke();
         Transmit(
+            link,
             new HciAclPacket(
-                connectionHandle,
+                link.ConnectionHandle,
                 PacketBoundaryFlag.FirstNonAutoFlushable,
                 BroadcastFlag.PointToPoint,
                 (ushort)length,
@@ -236,12 +251,11 @@ internal sealed class AclPacketQueue : IDisposable
     }
 
     /// <summary> Sends a frame without waiting, e.g. an answer of this host's ATT server; dropped when its link is gone </summary>
-    public void Post(ushort connectionHandle, byte[] frame, int length, bool isAnswer)
+    public void Post(Link link, byte[] frame, int length, bool isAnswer)
     {
         lock (_lock)
         {
-            Link? link = Find(connectionHandle);
-            if (_closed is not null || link is null)
+            if (_closed is not null || link.Queue != this)
             {
                 ArrayPool<byte>.Shared.Return(frame);
                 return;
@@ -272,13 +286,14 @@ internal sealed class AclPacketQueue : IDisposable
     }
 
     /// <summary> The link went down: its frames fail, and the controller freed its buffers </summary>
-    public void Flush(ushort connectionHandle, Exception reason)
+    public void Flush(Link link, Exception reason)
     {
         List<Frame> dropped;
         lock (_lock)
         {
-            if (Find(connectionHandle) is not { } link)
+            if (link.Queue != this)
                 return;
+            link.Release();
             int index = _links.IndexOf(link);
             _links.RemoveAt(index);
             if (_nextLink > index)
@@ -300,7 +315,10 @@ internal sealed class AclPacketQueue : IDisposable
                 return;
             _closed = reason;
             foreach (Link link in _links)
+            {
+                link.Release();
                 dropped.AddRange(Drop(link));
+            }
             _links.Clear();
         }
         Fail(dropped, TransportGone(reason));
@@ -344,17 +362,19 @@ internal sealed class AclPacketQueue : IDisposable
     {
         while (true)
         {
+            Link link;
             Frame frame;
             HciAclPacket packet;
             bool first;
             bool last;
             lock (_lock)
             {
-                if (_closed is not null || NextLink() is not { } link)
+                if (_closed is not null || NextLink() is not { } next)
                 {
                     _pumping = false;
                     return;
                 }
+                link = next;
                 frame = link.Sending ?? link.StartNextFrame();
                 int count = Math.Min(MaxPacketSize, frame.Length - frame.Offset);
                 first = frame.Offset == 0;
@@ -375,7 +395,7 @@ internal sealed class AclPacketQueue : IDisposable
             }
             if (first)
                 frame.CompleteHandOff();
-            Transmit(packet);
+            Transmit(link, packet);
             bool returnBytes;
             lock (_lock)
             {
@@ -459,8 +479,11 @@ internal sealed class AclPacketQueue : IDisposable
         return limit > MinStallLimit ? limit : MinStallLimit;
     }
 
-    private void Transmit(HciAclPacket packet)
+    /// <summary> Gives a packet to the transport, unless its link went down since it was taken: its handle may be another one's by now </summary>
+    private void Transmit(Link link, HciAclPacket packet)
     {
+        if (link.IsDown)
+            return;
         try
         {
             _transportLayer.Enqueue(packet);
@@ -477,7 +500,7 @@ internal sealed class AclPacketQueue : IDisposable
     {
         if (_freeBuffers == 0)
             return null;
-        if (_links.Find(link => link.Sending is not null) is { } unfinished)
+        if (_links.Find(link => link is { Sending: not null, IsDown: false }) is { } unfinished)
             return unfinished;
         foreach (bool answers in (ReadOnlySpan<bool>)[true, false])
         {
@@ -485,6 +508,8 @@ internal sealed class AclPacketQueue : IDisposable
             {
                 int index = (_nextLink + i) % _links.Count;
                 Link link = _links[index];
+                if (link.IsDown)
+                    continue;
                 LinkedList<Frame> frames = answers ? link.Answers : link.Frames;
                 // The frame's token may be cancelled while another thread is still about to run the callback that removes it
                 while (frames.First is { Value.IsCancelled: true } cancelled)
@@ -541,6 +566,7 @@ internal sealed class AclPacketQueue : IDisposable
             frame.Fail(reason);
     }
 
+    /// <summary> The link the controller means with a handle; its events arrive in order, so it is the one that is up </summary>
     private Link? Find(ushort connectionHandle)
     {
         foreach (Link link in _links)
@@ -556,8 +582,12 @@ internal sealed class AclPacketQueue : IDisposable
 
     private static HciException TransportGone(Exception reason) => new("The HCI transport is gone", reason);
 
-    private sealed class Link(ushort connectionHandle, TimeSpan limit, Action onStalled)
+    /// <summary> A link that came up; only the queue uses what is in it </summary>
+    internal sealed class Link(AclPacketQueue queue, ushort connectionHandle, TimeSpan limit, Action onStalled)
     {
+        // Set by the host, read by the sending thread
+        private volatile bool _isDown;
+
         // How long the link may go without completing a packet, and since when it does: the last packet it completed, the
         // first one the controller holds, or the last report
         private TimeSpan _limit = limit;
@@ -580,7 +610,24 @@ internal sealed class AclPacketQueue : IDisposable
         /// <summary> The frame being split into packets; only one link has one, and the next frame starts once it is sent completely </summary>
         public Frame? Sending { get; set; }
 
-        public bool HasFrame => Sending is not null || Answers.Count > 0 || Frames.Count > 0;
+        /// <summary> Whether the link has a frame to send; those of a link that is down only wait for <see cref="Flush"/> </summary>
+        public bool HasFrame => !_isDown && (Sending is not null || Answers.Count > 0 || Frames.Count > 0);
+
+        /// <summary> The queue that accepts frames of the link, null after <see cref="Flush"/>; changes under the queue's lock </summary>
+        public AclPacketQueue? Queue { get; private set; } = queue;
+
+        /// <summary> Whether nothing is sent on the link any more, as its handle may be another one's </summary>
+        public bool IsDown => _isDown;
+
+        /// <summary> The host knows that the link is down; <see cref="Flush"/> follows once its owners know too </summary>
+        public void GoDown() => _isDown = true;
+
+        /// <summary> The queue accepts no more frames of the link </summary>
+        public void Release()
+        {
+            _isDown = true;
+            Queue = null;
+        }
 
         /// <summary> The link has its whole limit from now on </summary>
         public void StartWaiting(TimeSpan now)
@@ -623,7 +670,8 @@ internal sealed class AclPacketQueue : IDisposable
         }
     }
 
-    private sealed class Frame
+    /// <summary> An L2CAP frame that waits or is being sent; only the queue uses it </summary>
+    internal sealed class Frame
     {
         private readonly AclPacketQueue _queue;
         private readonly Action? _onHandOff;

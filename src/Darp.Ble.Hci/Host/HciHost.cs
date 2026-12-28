@@ -567,7 +567,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Notes that the controller has no such link any more; the caller holds the lock </summary>
     private void NoteUnknownLink(AclConnection link)
     {
-        link.IsDown = true;
+        link.GoDown();
         if (IsKnown(link))
             _earlyAclData.OnLinkEnded(link.ConnectionHandle);
     }
@@ -612,7 +612,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             _connectingTo = null;
         // The link is a new one, so the known one is down. Before the room and any log, as for a disconnect refused
         else if (_connectingTo is not null && undecided is { } link)
-            link.Known.IsDown = true;
+            link.Known.GoDown();
         return undecided;
     }
 
@@ -712,13 +712,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     }
 
     /// <summary>
-    /// No disconnect is sent for the link from now on. Comes before any log: the app's logger takes time, in which a
-    /// disconnect may be about to go to whoever gets the handle next
+    /// Nothing is sent on the link and no disconnect for it from now on. Comes before any log: the app's logger takes time,
+    /// in which either may be about to go to whoever gets the handle next
     /// </summary>
     private void MarkDown(AclConnection link)
     {
         lock (_roomLock)
-            link.IsDown = true;
+            link.GoDown();
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)
