@@ -14,7 +14,15 @@ internal sealed class RecordingLoggerFactory(
     private readonly bool _throwOnLog = throwOnLog;
     private readonly Action<Entry>? _onLog = onLog;
 
-    public sealed record Entry(string Category, LogLevel Level, EventId EventId, Exception? Exception, string Message);
+    /// <param name="Fields"> The values of the message's placeholders, by name </param>
+    public sealed record Entry(
+        string Category,
+        LogLevel Level,
+        EventId EventId,
+        Exception? Exception,
+        string Message,
+        IReadOnlyList<KeyValuePair<string, object?>> Fields
+    );
 
     private readonly List<Entry> _entries = [];
 
@@ -49,7 +57,11 @@ internal sealed class RecordingLoggerFactory(
         {
             if (_factory._throwOnLog)
                 throw new InvalidOperationException("Logging failed");
-            var entry = new Entry(_category, logLevel, eventId, exception, formatter(state, exception));
+            IReadOnlyList<KeyValuePair<string, object?>> fields = state
+                is IEnumerable<KeyValuePair<string, object?>> pairs
+                ? [.. pairs]
+                : [];
+            var entry = new Entry(_category, logLevel, eventId, exception, formatter(state, exception), fields);
             lock (_factory._entries)
                 _factory._entries.Add(entry);
             _factory._onLog?.Invoke(entry);

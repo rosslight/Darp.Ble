@@ -1,5 +1,6 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
@@ -74,19 +75,9 @@ public sealed class GattServiceTests
     [InlineData(true)]
     public async Task ACentral_ThatTurnsIndicationsOffAndOnWhileAServiceIsAdded_OnlyLearnsOfLaterOnes(bool addsAnother)
     {
-        var indicatingFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var proceed = new ManualResetEventSlim();
-        // Holds the indication to the first central up, before the second one's turn
-        using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (
-                entry.Message.Contains("ATT_HANDLE_VALUE_IND", StringComparison.Ordinal)
-                && indicatingFirst.TrySetResult()
-            )
-                proceed.Wait(CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: loggerFactory);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         var first = new FakeCentral(controller, 0x0001);
         var second = new FakeCentral(controller, 0x0002);
         await first.ConnectAsync();
@@ -94,28 +85,24 @@ public sealed class GattServiceTests
         await first.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
         await second.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
 
+        // Before the second one's turn
+        using LogHold indicatingFirst = logger.HoldNext(LogPoint.Att(first.Handle, AttOpCode.ATT_HANDLE_VALUE_IND));
         Task adding = Task.Run(
             () => adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180F), Token),
             Token
         );
-        try
+        await indicatingFirst.ReachedAsync();
+        // The second central can already discover the service
+        (await second.RequestAsync(0x0A, AddedService, 0x00)).ShouldBe([0x0B, 0x0F, 0x18]);
+        await second.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x00, 0x00);
+        await second.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
+        if (addsAnother)
         {
-            await indicatingFirst.Task.WithWatchdog();
-            // The second central can already discover the service
-            (await second.RequestAsync(0x0A, AddedService, 0x00)).ShouldBe([0x0B, 0x0F, 0x18]);
-            await second.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x00, 0x00);
-            await second.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
-            if (addsAnother)
-            {
-                await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180A), Token);
-                (await second.NextAnswerAsync().WithWatchdog())[0].ShouldBe((byte)0x1D);
-                await second.SendAsync(0x1E);
-            }
+            await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180A), Token);
+            (await second.NextAnswerAsync().WithWatchdog())[0].ShouldBe((byte)0x1D);
+            await second.SendAsync(0x1E);
         }
-        finally
-        {
-            proceed.Set();
-        }
+        indicatingFirst.Release();
         await adding.WithWatchdog();
 
         (await first.NextAnswerAsync().WithWatchdog())[0].ShouldBe((byte)0x1D);

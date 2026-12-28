@@ -424,22 +424,17 @@ public sealed class KnownHandleTests
     )
     {
         await using var controller = new FakeController();
-        Action? onDisconnectLogged = null;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.Message.Contains("HCI_DISCONNECT_COMMAND", StringComparison.Ordinal))
-                Interlocked.Exchange(ref onDisconnectLogged, value: null)?.Invoke();
-        });
+        using var logger = new HookedLoggerFactory();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         Link old = await ConnectAsync(adapter, controller, role);
         var next = new FakeCentral(controller, Handle);
-        onDisconnectLogged = () =>
+        logger.OnNext(LogPoint.Command(HciOpCode.HCI_Disconnect), () =>
         {
             if (end is { } reason)
                 _ = controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle, reason));
             next.ConnectAsync().Wait(Watchdog, Token).ShouldBeTrue();
-        };
+        });
         controller.StartRecording();
 
         await old.DisconnectAsync().WaitAsync(Watchdog, Token);
@@ -451,47 +446,35 @@ public sealed class KnownHandleTests
 
     /// <summary> The host knows that the old link is down but still tells its owners </summary>
     [Theory]
-    [InlineData(HciLeConnectionRole.Central, "HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT")]
-    [InlineData(HciLeConnectionRole.Central, "has not reported the end of the one before")]
-    [InlineData(HciLeConnectionRole.Central, "Received disconnection event")]
-    [InlineData(HciLeConnectionRole.Peripheral, "HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT")]
-    [InlineData(HciLeConnectionRole.Peripheral, "has not reported the end of the one before")]
-    [InlineData(HciLeConnectionRole.Peripheral, "Received disconnection event")]
-    public async Task ADisconnect_IsNotSent_WhileTheEndOfItsLinkIsHandled(HciLeConnectionRole role, string logged)
+    [InlineData(HciLeConnectionRole.Central, LinkEndLog.ConnectionComplete)]
+    [InlineData(HciLeConnectionRole.Central, LinkEndLog.LinkEndMissed)]
+    [InlineData(HciLeConnectionRole.Central, LinkEndLog.ConnectionDisconnected)]
+    [InlineData(HciLeConnectionRole.Peripheral, LinkEndLog.ConnectionComplete)]
+    [InlineData(HciLeConnectionRole.Peripheral, LinkEndLog.LinkEndMissed)]
+    [InlineData(HciLeConnectionRole.Peripheral, LinkEndLog.ConnectionDisconnected)]
+    public async Task ADisconnect_IsNotSent_WhileTheEndOfItsLinkIsHandled(HciLeConnectionRole role, LinkEndLog logged)
     {
         await using var controller = new FakeController();
-        using var isEnding = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isReported = false;
-        Action? onDisconnectLogged = null;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.Message.Contains("HCI_DISCONNECT_COMMAND", StringComparison.Ordinal))
-                Interlocked.Exchange(ref onDisconnectLogged, value: null)?.Invoke();
-            if (!isReported || !entry.Message.Contains(logged, StringComparison.OrdinalIgnoreCase))
-                return;
-            isEnding.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
+        using var logger = new HookedLoggerFactory();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         Link old = await ConnectAsync(adapter, controller, role);
         var next = new FakeCentral(controller, Handle);
         Task? connectingNext = null;
-        onDisconnectLogged = () =>
+        using LogHold ending = logger.HoldNext(LogPoint.LinkEnd(logged, Handle));
+        logger.OnNext(LogPoint.Command(HciOpCode.HCI_Disconnect), () =>
         {
-            isReported = true;
             connectingNext = next.ConnectAsync();
-            isEnding.Wait(Watchdog, Token).ShouldBeTrue();
-        };
+            ending.ReachedAsync().Wait(Watchdog, Token).ShouldBeTrue();
+        });
         controller.StartRecording();
 
         Task disconnecting = old.DisconnectAsync();
-        isEnding.Wait(Watchdog, Token).ShouldBeTrue();
+        await ending.ReachedAsync();
         // Commands go in order, so the disconnect was sent or given up once the next one goes
         Task nextCommand = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WaitAsync(Watchdog, Token);
-        hasTried.Set();
+        ending.Release();
 
         await disconnecting.WaitAsync(Watchdog, Token);
         await nextCommand.WaitAsync(Watchdog, Token);
@@ -632,27 +615,20 @@ public sealed class KnownHandleTests
     public async Task ADisconnect_IsNotSent_WhileTheReportedEndOfItsLinkIsLogged()
     {
         await using var controller = new FakeController();
-        using var isEnding = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!entry.Message.Contains("HCI_DISCONNECTION_COMPLETE", StringComparison.Ordinal))
-                return;
-            isEnding.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, logger);
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
         controller.StartRecording();
 
+        using LogHold logging = logger.HoldNext(LogPoint.Event(HciEventCode.HCI_Disconnection_Complete));
         Task ending = controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        isEnding.Wait(Watchdog, Token).ShouldBeTrue();
+        await logging.ReachedAsync();
         Exception? failure = await Record.ExceptionAsync(() =>
             SendDisconnectAsync(old, old.DisconnectToken).WaitAsync(Watchdog, Token)
         );
-        hasTried.Set();
+        logging.Release();
         await ending.WaitAsync(Watchdog, Token);
 
         failure.ShouldBeOfType<HciCommandFailedException>();
@@ -661,21 +637,12 @@ public sealed class KnownHandleTests
 
     /// <summary> The controller has no such link any more, which the host logs before it ends the connection </summary>
     [Theory]
-    [InlineData("HCI_COMMAND_STATUS_EVENT")]
-    [InlineData("The controller does not know the link")]
-    public async Task ADisconnect_IsNotSent_WhileALateRefusalOfTheOneBeforeIsHandled(string logged)
+    [InlineData(LinkEndLog.CommandStatus)]
+    [InlineData(LinkEndLog.UnknownLink)]
+    public async Task ADisconnect_IsNotSent_WhileALateRefusalOfTheOneBeforeIsHandled(LinkEndLog logged)
     {
         await using var controller = new FakeController();
-        using var isRefused = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isTimedOut = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isTimedOut || !entry.Message.Contains(logged, StringComparison.Ordinal))
-                return;
-            isRefused.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
+        using var logger = new HookedLoggerFactory();
         var time = new FakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.InitializeAsync(Token);
@@ -685,18 +652,18 @@ public sealed class KnownHandleTests
         Task disconnecting = SendDisconnectAsync(old, old.DisconnectToken);
         await HciAdapter.TimeOutAsync(disconnecting, time);
         await Should.ThrowAsync<TimeoutException>(disconnecting);
-        isTimedOut = true;
+        using LogHold refused = logger.HoldNext(LogPoint.LinkEnd(logged, Handle));
         controller.StartRecording();
 
         _ = controller.PushAsync(
             FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)
         );
         Task connectingNext = controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: OtherPeer));
-        isRefused.Wait(Watchdog, Token).ShouldBeTrue();
+        await refused.ReachedAsync();
         Exception? failure = await Record.ExceptionAsync(() =>
             SendDisconnectAsync(old, old.DisconnectToken).WaitAsync(Watchdog, Token)
         );
-        hasTried.Set();
+        refused.Release();
         await connectingNext.WaitAsync(Watchdog, Token);
 
         controller.Commands.ShouldBeEmpty();
@@ -764,16 +731,7 @@ public sealed class KnownHandleTests
     {
         const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
         await using var controller = new FakeController();
-        using var isAnswered = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isTimedOut = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isTimedOut || !entry.Message.Contains("HCI_COMMAND_STATUS_EVENT", StringComparison.Ordinal))
-                return;
-            isAnswered.Set();
-            hasTried.Wait(Watchdog, Token);
-        });
+        using var logger = new HookedLoggerFactory();
         var time = new FakeTimeProvider();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.InitializeAsync(Token);
@@ -787,12 +745,12 @@ public sealed class KnownHandleTests
         controller.StartRecording();
         // Waits for room, which the late answer gives
         Task disconnecting = SendDisconnectAsync(old, Token);
-        isTimedOut = true;
+        using LogHold answered = logger.HoldNext(LogPoint.Event(HciEventCode.HCI_Command_Status));
 
         Task answering = controller.PushAsync(FakeController.CommandStatus(connect));
-        isAnswered.Wait(Watchdog, Token).ShouldBeTrue();
+        await answered.ReachedAsync();
         Exception? failure = await Record.ExceptionAsync(() => disconnecting.WaitAsync(Watchdog, Token));
-        hasTried.Set();
+        answered.Release();
         await answering.WaitAsync(Watchdog, Token);
 
         failure.ShouldBeOfType<HciCommandFailedException>();

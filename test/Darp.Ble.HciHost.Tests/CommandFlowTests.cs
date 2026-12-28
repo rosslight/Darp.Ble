@@ -288,15 +288,7 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        var handlingLateAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var secondIsSent = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name != "LateCommandAnswer")
-                return;
-            handlingLateAnswer.TrySetResult();
-            secondIsSent.Wait(Watchdog, CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
@@ -306,12 +298,15 @@ public sealed class CommandFlowTests
         time.Advance(TimeSpan.FromSeconds(5));
         await Should.ThrowAsync<TimeoutException>(first);
         time.Advance(TimeSpan.FromSeconds(2.499));
+        using LogHold handlingLateAnswer = logger.HoldNext(
+            LogPoint.LateCommandAnswer(HciOpCode.HCI_LE_Set_Random_Address)
+        );
         Task lateAnswer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
-        await handlingLateAnswer.Task.WaitAsync(Watchdog, Token);
+        await handlingLateAnswer.ReachedAsync();
         time.Advance(TimeSpan.FromSeconds(0.001));
         Task second = SetRandomAddressAsync(device, 2);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
-        secondIsSent.Set();
+        handlingLateAnswer.Release();
         await lateAnswer;
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
         time.Advance(TimeSpan.FromSeconds(5));
@@ -332,17 +327,7 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        var loggingAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var secondIsSent = new ManualResetEventSlim();
-        var isLate = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isLate || !entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal))
-                return;
-            isLate = false;
-            loggingAnswer.TrySetResult();
-            secondIsSent.Wait(Watchdog, CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
@@ -352,15 +337,15 @@ public sealed class CommandFlowTests
         time.Advance(TimeSpan.FromSeconds(5));
         await Should.ThrowAsync<TimeoutException>(first);
         time.Advance(TimeSpan.FromSeconds(2.499));
-        isLate = true;
+        using LogHold loggingAnswer = logger.HoldNext(LogPoint.Event(HciEventCode.HCI_Command_Complete));
         // The first command's answer, Command Disallowed, comes late
         Task lateAnswer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
-        await loggingAnswer.Task.WaitAsync(Watchdog, Token);
+        await loggingAnswer.ReachedAsync();
         time.Advance(TimeSpan.FromSeconds(0.001));
 
         Task<HciLeSetRandomAddressResult> second = SetRandomAddressAsync(device, 2);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2);
-        secondIsSent.Set();
+        loggingAnswer.Release();
         await lateAnswer;
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
 
@@ -372,19 +357,14 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        TimeSpan untilSent = TimeSpan.Zero;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            // Logged after the command got its turn, before it is sent
-            if (entry.EventId.Name != "PacketTransmission")
-                return;
-            time.Advance(untilSent);
-            untilSent = TimeSpan.Zero;
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        untilSent = TimeSpan.FromSeconds(1);
+        // Logged after the command got its turn, before it is sent
+        logger.OnNext(LogPoint.Command(HciOpCode.HCI_LE_Set_Random_Address), () =>
+            time.Advance(TimeSpan.FromSeconds(1))
+        );
         Task first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
@@ -428,8 +408,9 @@ public sealed class CommandFlowTests
         controller.Hold(HciOpCode.HCI_Reset);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
         controller.StartRecording();
+        var hasEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var firstIsSent = new ManualResetEventSlim();
-        using ActivityListener listener = HoldUpAfterReset(firstIsSent);
+        using ActivityListener listener = HoldUpAfterReset(hasEnded, firstIsSent);
         Task reset = device.Host.ResetAsync(Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Reset);
         Task first = SetRandomAddressAsync(device, 1);
@@ -437,6 +418,7 @@ public sealed class CommandFlowTests
         time.Advance(TimeSpan.FromSeconds(1));
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01030C00"));
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WaitAsync(Watchdog, Token);
+        await hasEnded.Task.WaitAsync(Watchdog, Token);
         firstIsSent.Set();
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
         // Until the reset went on, its next command waits behind the first one
@@ -589,12 +571,7 @@ public sealed class CommandFlowTests
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
         var failure = new InvalidOperationException("Logging failed");
-        var isThrowing = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (isThrowing && entry.Message.Contains("RANDOM_ADDRESS_COMMAND", StringComparison.Ordinal))
-                throw failure;
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.Host.ResetAsync(Token);
         if (isAnEarlierAnswerLost)
@@ -604,11 +581,10 @@ public sealed class CommandFlowTests
         }
         controller.StartRecording();
 
-        isThrowing = true;
+        logger.OnNext(LogPoint.Command(HciOpCode.HCI_LE_Set_Random_Address), () => throw failure);
         Exception? thrown = await Record.ExceptionAsync(() =>
             SetRandomAddressAsync(device, 2).WaitAsync(Watchdog, Token)
         );
-        isThrowing = false;
         await SetRandomAddressAsync(device, 3).WaitAsync(Watchdog, Token);
 
         thrown.ShouldBe(failure);
@@ -632,22 +608,8 @@ public sealed class CommandFlowTests
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
         var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var answering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var failSending = new ManualResetEventSlim();
-        using var goOnAnswering = new ManualResetEventSlim();
-        var isRetrying = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (!isRetrying)
-                return;
-            bool isCommand = entry.Message.Contains("RANDOM_ADDRESS_COMMAND", StringComparison.Ordinal);
-            if (isCommand && !isRefusedByTransport && sending.TrySetResult())
-                FailAfter(failSending);
-            else if (entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal) && answering.TrySetResult())
-            {
-                goOnAnswering.Wait(Watchdog, CancellationToken.None);
-            }
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
         await device.Host.ResetAsync(Token);
         await TimeOutWithRoomAsync(device, controller, time);
@@ -656,19 +618,22 @@ public sealed class CommandFlowTests
         {
             controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ =>
             {
-                sending.TrySetResult();
-                FailAfter(failSending);
+                FailSending();
                 return [];
             });
         }
+        else
+        {
+            logger.OnNext(LogPoint.Command(HciOpCode.HCI_LE_Set_Random_Address), FailSending);
+        }
+        using LogHold answering = logger.HoldNext(LogPoint.Event(HciEventCode.HCI_Command_Complete));
 
-        isRetrying = true;
         Task retry = Task.Run(() => SetRandomAddressAsync(device, 2), Token);
         await sending.Task.WaitAsync(Watchdog, Token);
         // The earlier command's answer, Command Disallowed
         string lateAnswer = hasAnswerRoom ? "0105200C" : "0005200C";
         Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost(lateAnswer));
-        await answering.Task.WaitAsync(Watchdog, Token);
+        await answering.ReachedAsync();
         failSending.Set();
         await Should.ThrowAsync<Exception>(retry.WaitAsync(Watchdog, Token));
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
@@ -677,7 +642,7 @@ public sealed class CommandFlowTests
         Task next = hasAnswerRoom ? SetRandomAddressAsync(device, 3) : SetEventMaskAsync(device);
         // The fake transport records commands as they are sent, so this needs no wait
         int sentWhileAnswering = controller.Commands.Count;
-        goOnAnswering.Set();
+        answering.Release();
         await answer;
         int sentAfterwards = controller.Commands.Count;
         if (!hasAnswerRoom)
@@ -687,12 +652,13 @@ public sealed class CommandFlowTests
         sentWhileAnswering.ShouldBe(0);
         if (!hasAnswerRoom)
             sentAfterwards.ShouldBe(0);
-    }
 
-    private static void FailAfter(ManualResetEventSlim mayFail)
-    {
-        mayFail.Wait(Watchdog, CancellationToken.None);
-        throw new InvalidOperationException("Sending failed");
+        void FailSending()
+        {
+            sending.TrySetResult();
+            failSending.Wait(Watchdog, CancellationToken.None);
+            throw new InvalidOperationException("Sending failed");
+        }
     }
 
     /// <summary> The controller reported room before the answer, and the sender goes on before the host is done with it </summary>
@@ -735,30 +701,24 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var failure = new InvalidOperationException("Logging failed");
-        var isThrowing = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (isThrowing && entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal))
-                throw failure;
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
         Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
 
-        isThrowing = true;
+        logger.OnNext(LogPoint.Event(HciEventCode.HCI_Command_Complete), () => throw failure);
         Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
         // The transport learns about it, as about anything that fails while a packet is handled
         (await Should.ThrowAsync<InvalidOperationException>(answer)).ShouldBe(failure);
-        isThrowing = false;
 
         (await first.WaitAsync(Watchdog, Token)).Status.ShouldBe(HciCommandStatus.Success);
         await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
     }
 
     /// <summary> Holds up what follows a reset of this test, once the next command may go: the span of the reset ends in between </summary>
-    private static ActivityListener HoldUpAfterReset(ManualResetEventSlim goOn)
+    private static ActivityListener HoldUpAfterReset(TaskCompletionSource hasEnded, ManualResetEventSlim goOn)
     {
         // Other tests run in the same process
         var isThisTest = new AsyncLocal<bool> { Value = true };
@@ -769,8 +729,10 @@ public sealed class CommandFlowTests
                 isThisTest.Value ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
             ActivityStopped = activity =>
             {
-                if (isThisTest.Value && activity.GetTagItem("Name") is "HCI_RESET")
-                    goOn.Wait(Watchdog, CancellationToken.None);
+                if (!isThisTest.Value || activity.GetTagItem("Name") is not "HCI_RESET")
+                    return;
+                hasEnded.TrySetResult();
+                goOn.Wait(Watchdog, CancellationToken.None);
             },
         };
         ActivitySource.AddActivityListener(listener);

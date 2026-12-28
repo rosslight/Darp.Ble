@@ -8,7 +8,6 @@ using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -413,25 +412,23 @@ public sealed class FlowControlTests
     {
         await using var controller = new FakeController();
         // The host logs a PDU right before it sends it, so an app's thread can get in between there
-        var logs = new LogCallback();
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(
             controller,
             0xE0C5AA968B6E,
             HciSettings.Default,
             TimeProvider.System,
-            logs
+            logger
         );
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001, role: HciLeConnectionRole.Peripheral));
         device.TryGetConnection(0x0001, out AclConnection? connection).ShouldBeTrue();
         controller.StartRecording();
-        logs.OnLog = message =>
+        logger.OnNext(LogPoint.Att(connection.ConnectionHandle, AttOpCode.ATT_EXCHANGE_MTU_RSP), () =>
         {
-            if (!message.Contains("ATT_EXCHANGE_MTU_RSP", StringComparison.Ordinal))
-                return;
             var longest = new AttHandleValueNtf { Handle = 0x0003, Value = new byte[connection.AttMtu - 3] };
             connection.SendGattPacketAsync(longest, onHandOff: null, Token).IsCompletedSuccessfully.ShouldBeTrue();
-        };
+        });
 
         await controller.PushAsync(HciMessages.AttToHost(0x0001, new AttExchangeMtuReq { ClientRxMtu = 100 }));
 
@@ -440,30 +437,5 @@ public sealed class FlowControlTests
         controller
             .AclPackets.Select(packet => ((AttOpCode)packet.Packet[8], packet.Packet.Length - 8))
             .ShouldBe([(AttOpCode.ATT_HANDLE_VALUE_NTF, 23), (AttOpCode.ATT_EXCHANGE_MTU_RSP, 3)]);
-    }
-
-    /// <summary> Runs a callback for each message, on the thread that logs it </summary>
-    private sealed class LogCallback : ILoggerFactory, ILogger
-    {
-        public Action<string>? OnLog { get; set; }
-
-        public ILogger CreateLogger(string categoryName) => this;
-
-        public void AddProvider(ILoggerProvider provider) { }
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        ) => OnLog?.Invoke(formatter(state, exception));
-
-        public void Dispose() { }
     }
 }

@@ -57,8 +57,8 @@ public sealed class OldLinkDataTests
     public async Task AnAnswerForACentralThatIsGone_IsNotSentToTheNextOneOnItsHandle(AttOpCode answer, bool isEndLost)
     {
         await using var controller = new FakeController();
-        var takeover = new Takeover(controller, answer, isEndLost);
-        using var logger = new RecordingLoggerFactory(onLog: takeover.OnLog);
+        using var logger = new HookedLoggerFactory();
+        var takeover = new Takeover(controller, logger, answer, isEndLost);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -99,8 +99,8 @@ public sealed class OldLinkDataTests
     public async Task ANotificationForACentralThatIsGone_IsNotSentToTheNextOneOnItsHandle(bool isEndLost)
     {
         await using var controller = new FakeController();
-        var takeover = new Takeover(controller, AttOpCode.ATT_HANDLE_VALUE_NTF, isEndLost);
-        using var logger = new RecordingLoggerFactory(onLog: takeover.OnLog);
+        using var logger = new HookedLoggerFactory();
+        var takeover = new Takeover(controller, logger, AttOpCode.ATT_HANDLE_VALUE_NTF, isEndLost);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         LocalGattCharacteristic characteristic = await HostAsync(adapter);
@@ -118,28 +118,14 @@ public sealed class OldLinkDataTests
 
     /// <summary> The host knows that the old link is gone but still logs it and tells its owners, all of which takes time </summary>
     [Theory]
-    [InlineData("HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT", true)]
-    [InlineData("has not reported the end of the one before", true)]
-    [InlineData("HCI_DISCONNECTION_COMPLETE_EVENT", false)]
-    [InlineData("Received disconnection event", false)]
-    public async Task ANotification_IsNotSent_WhileTheEndOfItsLinkIsHandled(string logged, bool isEndLost)
+    [InlineData(LinkEndLog.ConnectionComplete, true)]
+    [InlineData(LinkEndLog.LinkEndMissed, true)]
+    [InlineData(LinkEndLog.DisconnectionComplete, false)]
+    [InlineData(LinkEndLog.ConnectionDisconnected, false)]
+    public async Task ANotification_IsNotSent_WhileTheEndOfItsLinkIsHandled(LinkEndLog logged, bool isEndLost)
     {
         await using var controller = new FakeController();
-        using var isEnding = new ManualResetEventSlim();
-        using var hasTried = new ManualResetEventSlim();
-        var isArmed = 0;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (
-                !entry.Message.Contains(logged, StringComparison.OrdinalIgnoreCase)
-                || Interlocked.Exchange(ref isArmed, 0) == 0
-            )
-            {
-                return;
-            }
-            isEnding.Set();
-            hasTried.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         LocalGattCharacteristic characteristic = await HostAsync(adapter);
@@ -148,12 +134,12 @@ public sealed class OldLinkDataTests
         await old.RequestAsync(0x12, ValueCccd, 0x00, 0x01, 0x00);
         ConnectedCentral connected = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         controller.StartRecording();
-        Volatile.Write(ref isArmed, 1);
+        using LogHold logging = logger.HoldNext(LogPoint.LinkEnd(logged, Handle));
 
         Task ending = isEndLost ? new FakeCentral(controller, Handle).ConnectAsync() : old.DisconnectAsync();
-        isEnding.Wait(TimeSpan.FromSeconds(10), Token).ShouldBeTrue();
+        await logging.ReachedAsync();
         Task notifying = characteristic.NotifyAsync(connected, new byte[] { 0x50 }, Token).AsTask();
-        hasTried.Set();
+        logging.Release();
         await ending.WithWatchdog();
 
         await Should.ThrowAsync<BleDisconnectedException>(() => notifying.WithWatchdog());
@@ -162,25 +148,15 @@ public sealed class OldLinkDataTests
 
     /// <summary> The transport may go on after the host threw, so what waits for the link must not wait for ever </summary>
     [Theory]
-    [InlineData("HCI_DISCONNECTION_COMPLETE_EVENT", LinkEnd.Reported)]
-    [InlineData("Received disconnection event", LinkEnd.Reported)]
-    [InlineData("HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT", LinkEnd.Lost)]
-    [InlineData("has not reported the end of the one before", LinkEnd.Lost)]
-    [InlineData("does not know the link", LinkEnd.Refused)]
-    public async Task WhatWaitsForALink_Fails_WhenTheLoggerThrowsAtItsEnd(string logged, LinkEnd end)
+    [InlineData(LinkEndLog.DisconnectionComplete, LinkEnd.Reported)]
+    [InlineData(LinkEndLog.ConnectionDisconnected, LinkEnd.Reported)]
+    [InlineData(LinkEndLog.ConnectionComplete, LinkEnd.Lost)]
+    [InlineData(LinkEndLog.LinkEndMissed, LinkEnd.Lost)]
+    [InlineData(LinkEndLog.UnknownLink, LinkEnd.Refused)]
+    public async Task WhatWaitsForALink_Fails_WhenTheLoggerThrowsAtItsEnd(LinkEndLog logged, LinkEnd end)
     {
         await using var controller = new FakeController();
-        var isArmed = 0;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (
-                entry.Message.Contains(logged, StringComparison.OrdinalIgnoreCase)
-                && Interlocked.Exchange(ref isArmed, 0) == 1
-            )
-            {
-                throw new InvalidOperationException("The app's logger failed");
-            }
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, logger);
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
@@ -197,7 +173,9 @@ public sealed class OldLinkDataTests
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>
             [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)]
         );
-        Volatile.Write(ref isArmed, 1);
+        logger.OnNext(LogPoint.LinkEnd(logged, Handle), () =>
+            throw new InvalidOperationException("The app's logger failed")
+        );
 
         Task ending = end switch
         {
@@ -211,7 +189,6 @@ public sealed class OldLinkDataTests
         // Whether the exception reaches the caller depends on how the link ended
         await Record.ExceptionAsync(() => ending);
         await Should.ThrowAsync<HciException>(() => waiting.WithWatchdog());
-        Volatile.Read(ref isArmed).ShouldBe(0);
         reason.ShouldBe(
             end is LinkEnd.Reported
                 ? HciCommandStatus.RemoteUserTerminatedConnection
@@ -313,8 +290,8 @@ public sealed class OldLinkDataTests
     public async Task AServiceChangedForACentralThatIsGone_IsNotSentToTheNextOneOnItsHandle(bool isEndLost)
     {
         await using var controller = new FakeController();
-        var takeover = new Takeover(controller, AttOpCode.ATT_HANDLE_VALUE_IND, isEndLost);
-        using var logger = new RecordingLoggerFactory(onLog: takeover.OnLog);
+        using var logger = new HookedLoggerFactory();
+        var takeover = new Takeover(controller, logger, AttOpCode.ATT_HANDLE_VALUE_IND, isEndLost);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         var old = new FakeCentral(controller, Handle, HciAdapter.Peer);
@@ -349,8 +326,8 @@ public sealed class OldLinkDataTests
                 [80]
             )
         );
-        var takeover = new Takeover(controller, request, isEndLost);
-        using var logger = new RecordingLoggerFactory(onLog: takeover.OnLog);
+        using var logger = new HookedLoggerFactory();
+        var takeover = new Takeover(controller, logger, request, isEndLost);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         using var unplug = new Unplug(controller);
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
@@ -439,7 +416,12 @@ public sealed class OldLinkDataTests
     }
 
     /// <summary> Lets a new central connect on the handle at the moment the host sends the given PDU to the peer before </summary>
-    private sealed class Takeover(FakeController controller, AttOpCode opCode, bool isEndLost)
+    private sealed class Takeover(
+        FakeController controller,
+        HookedLoggerFactory logger,
+        AttOpCode opCode,
+        bool isEndLost
+    )
     {
         private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
 
@@ -448,6 +430,7 @@ public sealed class OldLinkDataTests
         private static readonly byte[] Information = [0x05, 0x01, DeviceName, 0x00, 0x00, 0x2A];
 
         private readonly FakeController _controller = controller;
+        private readonly HookedLoggerFactory _logger = logger;
         private readonly AttOpCode _opCode = opCode;
         private readonly bool _isEndLost = isEndLost;
 
@@ -455,24 +438,15 @@ public sealed class OldLinkDataTests
         private readonly TaskCompletionSource<FakeCentral> _connected = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        private int _isArmed;
 
         public void Arm()
         {
             _controller.StartRecording();
-            Volatile.Write(ref _isArmed, 1);
+            _logger.OnNext(LogPoint.Att(Handle, _opCode), ConnectNext);
         }
 
-        public void OnLog(RecordingLoggerFactory.Entry entry)
+        private void ConnectNext()
         {
-            if (
-                !entry.Message.StartsWith("Host to Controller", StringComparison.Ordinal)
-                || !entry.Message.EndsWith($": {_opCode}", StringComparison.Ordinal)
-                || Interlocked.Exchange(ref _isArmed, 0) == 0
-            )
-            {
-                return;
-            }
             if (!_isEndLost)
                 _ = _controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
             // Only now, as it takes the packets that are for the old peer until then

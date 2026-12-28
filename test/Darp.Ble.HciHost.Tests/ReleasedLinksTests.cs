@@ -66,12 +66,7 @@ public sealed class ReleasedLinksTests
         const ushort nextHandle = 0x0002;
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
-        using var stayedUp = new SemaphoreSlim(0);
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name is "UnownedLinkStaysUp")
-                stayedUp.Release();
-        });
+        using var logger = new HookedLoggerFactory();
         await using var device = new HciDevice(
             controller,
             HciAdapter.Address.Value,
@@ -86,13 +81,15 @@ public sealed class ReleasedLinksTests
             observer,
             logger.CreateLogger<HciHostCentralDriver>()
         );
+        Task stayedUp = logger.NextAsync(LogPoint.UnownedLinkStaysUp(Handle));
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         WeakReference link = LinkOf(device);
-        await stayedUp.WaitAsync(Token).WithWatchdog();
+        await stayedUp.WithWatchdog();
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
 
+        Task nextStayedUp = logger.NextAsync(LogPoint.UnownedLinkStaysUp(nextHandle));
         await controller.PushAsync(HciAdapter.ConnectionComplete(nextHandle));
-        await stayedUp.WaitAsync(Token).WithWatchdog();
+        await nextStayedUp.WithWatchdog();
 
         await ShouldBeCollectedAsync(link);
     }

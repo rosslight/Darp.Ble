@@ -39,16 +39,7 @@ public sealed class EarlyDataHostTests
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        using var isLogging = new ManualResetEventSlim();
-        using var isDone = new ManualResetEventSlim();
-        var isPausedUntilDone = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Id != DroppedWarning)
-                return;
-            isLogging.Set();
-            isPausedUntilDone = isDone.Wait(Watchdog, CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
@@ -56,22 +47,22 @@ public sealed class EarlyDataHostTests
         await controller.PushAsync(HciMessages.AttToHost(OtherHandle, MtuRequest));
         time.Advance(Patience);
         controller.StartRecording();
+        using LogHold logging = logger.HoldNext(LogPoint.AclPacketWithoutConnection(OtherHandle));
 
         Task next = controller.PushAsync(
             isEndReported
                 ? HciMessages.HciDisconnectionCompleteEvent(Handle)
                 : HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral)
         );
-        isLogging.Wait(Watchdog, Token).ShouldBeTrue();
+        await logging.ReachedAsync();
         Task disconnecting = DisconnectAsync(old);
         await Task.WhenAny(disconnecting, controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect))
             .WaitAsync(Watchdog, Token);
         IReadOnlyList<HciOpCode> sent = controller.Commands;
-        isDone.Set();
+        logging.Release();
         await next;
 
         await Record.ExceptionAsync(() => disconnecting.WaitAsync(Watchdog, Token));
-        isPausedUntilDone.ShouldBeTrue();
         sent.ShouldBeEmpty();
     }
 
@@ -81,16 +72,7 @@ public sealed class EarlyDataHostTests
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        var isLogging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var isDone = new ManualResetEventSlim();
-        var isPausedUntilDone = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Id != DroppedWarning)
-                return;
-            isLogging.TrySetResult();
-            isPausedUntilDone = isDone.Wait(Watchdog, CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
@@ -105,21 +87,21 @@ public sealed class EarlyDataHostTests
         time.Advance(wait - Patience - Moment);
         await controller.PushAsync(HciMessages.AttToHost(OtherHandle, MtuRequest));
         time.Advance(Patience);
+        using LogHold logging = logger.HoldNext(LogPoint.AclPacketWithoutConnection(OtherHandle));
 
         // Command Disallowed
         Task lateAnswer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
-        await isLogging.Task.WaitAsync(Watchdog, Token);
+        await logging.ReachedAsync();
         time.Advance(Moment);
         Task second = device.SetRandomAddressAsync(2, Token);
         await controller
             .WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2)
             .WaitAsync(Watchdog, Token);
-        isDone.Set();
+        logging.Release();
         await lateAnswer;
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
 
         await second.WaitAsync(Watchdog, Token);
-        isPausedUntilDone.ShouldBeTrue();
     }
 
     /// <summary> The links are gone with the reset, whether the data came before it or during the setup that follows </summary>
@@ -202,18 +184,15 @@ public sealed class EarlyDataHostTests
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        var isSlow = false;
-        using var logger = new RecordingLoggerFactory(onLog: _ =>
-        {
-            if (isSlow)
-                time.Advance(Moment);
-        });
+        using var logger = new HookedLoggerFactory();
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
 
         await controller.PushAsync(HciMessages.AttToHost(Handle, MtuRequest));
         time.Advance(Patience - Moment);
-        isSlow = true;
+        logger.OnNext(LogPoint.Event(HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_V1), () =>
+            time.Advance(Moment)
+        );
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral));
 
         controller.AclPackets.ShouldHaveSingleItem();
@@ -225,11 +204,8 @@ public sealed class EarlyDataHostTests
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Id == DroppedWarning)
-                time.Advance(Moment);
-        });
+        using var logger = new HookedLoggerFactory();
+        logger.OnNext(LogPoint.AclPacketWithoutConnection(OtherHandle), () => time.Advance(Moment));
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciMessages.AttToHost(OtherHandle, MtuRequest));
@@ -253,12 +229,7 @@ public sealed class EarlyDataHostTests
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
         controller.Hold(HciOpCode.HCI_Disconnect);
-        var isSlow = false;
-        using var logger = new RecordingLoggerFactory(onLog: _ =>
-        {
-            if (isSlow)
-                time.Advance(Moment);
-        });
+        using var logger = new HookedLoggerFactory();
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral));
@@ -266,13 +237,21 @@ public sealed class EarlyDataHostTests
         Task disconnecting = DisconnectAsync(old);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         DateTimeOffset end = time.GetUtcNow();
-        isSlow = true;
+        LogPoint[] logged = isEndReported
+            ? [LogPoint.Event(HciEventCode.HCI_Disconnection_Complete), LogPoint.ConnectionDisconnected(Handle)]
+            :
+            [
+                LogPoint.Event(HciEventCode.HCI_Command_Status),
+                LogPoint.UnknownLink(Handle),
+                LogPoint.ConnectionDisconnected(Handle),
+            ];
+        foreach (LogPoint point in logged)
+            logger.OnNext(point, () => time.Advance(Moment));
         await controller.PushAsync(
             isEndReported
                 ? HciMessages.HciDisconnectionCompleteEvent(Handle)
                 : FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier)
         );
-        isSlow = false;
         time.Advance(end + Patience - Moment - time.GetUtcNow());
 
         // Still too soon, so it is not answered
@@ -292,11 +271,8 @@ public sealed class EarlyDataHostTests
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Id == KeptDebug)
-                time.Advance(Patience);
-        });
+        using var logger = new HookedLoggerFactory();
+        logger.OnNext(LogPoint.AclPacketBeforeConnection(Handle), () => time.Advance(Patience));
         await using HciDevice device = Device(controller, time, logger);
         await device.InitializeAsync(Token);
 

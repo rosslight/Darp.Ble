@@ -271,13 +271,9 @@ public sealed class LeftoverAttemptTests
     public async Task ClosingTheAdapterOnceConnectingFailed_WaitsUntilTheLinkToAnotherPeerIsDown()
     {
         await using var controller = new FakeController();
-        using var isClosing = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            // Logged before the link is taken down
-            if (entry.EventId.Name == "UnownedLink")
-                isClosing.Wait(Watchdog, CancellationToken.None);
-        });
+        using var logger = new HookedLoggerFactory();
+        // Logged before the link is taken down
+        using LogHold takingDown = logger.HoldNext(LogPoint.UnownedLink(Late));
         BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         controller.Answer(Connect, _ => [Accepted, HciAdapter.ConnectionComplete(Late, peer: Other)]);
         await Should.ThrowAsync<BleConnectException>(
@@ -286,7 +282,7 @@ public sealed class LeftoverAttemptTests
 
         Task closing = adapter.DisposeAsync().AsTask();
         bool isClosedTooEarly = controller.IsClosed;
-        isClosing.Set();
+        takingDown.Release();
         await closing.WaitAsync(Watchdog, Token);
 
         isClosedTooEarly.ShouldBeFalse();
@@ -316,18 +312,14 @@ public sealed class LeftoverAttemptTests
     public async Task ClosingTheAdapter_TriesOnceMoreToEndALateLinkThatStayedUp()
     {
         await using var controller = new FakeController();
-        using var staysUp = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name is "UnownedLinkStaysUp")
-                staysUp.Set();
-        });
+        using var logger = new HookedLoggerFactory();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>
             [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
         );
+        Task staysUp = logger.NextAsync(LogPoint.UnownedLinkStaysUp(Late));
         await controller.PushAsync(LateLink);
-        staysUp.Wait(Watchdog, Token).ShouldBeTrue();
+        await staysUp.WithWatchdog();
         controller.StartRecording();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
 
