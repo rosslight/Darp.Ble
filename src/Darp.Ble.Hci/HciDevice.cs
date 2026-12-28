@@ -135,7 +135,7 @@ public sealed class HciDevice : IAsyncDisposable
             return;
         // The controller freed the link's buffers; frames still waiting for one fail
         Host.AclPacketQueue.Flush(
-            connectionHandle,
+            removedConnection.Link,
             new HciException($"The link 0x{connectionHandle:X3} went down: {reason}")
         );
         removedConnection.Dispose();
@@ -157,13 +157,12 @@ public sealed class HciDevice : IAsyncDisposable
             Address,
             evt.PeerAddress,
             evt.Role,
+            parameters,
             _loggerFactory
         )
         {
             PeerAddressType = evt.PeerAddressType,
-            SupervisionTimeout = parameters.SupervisionTimeout,
         };
-        Host.AclPacketQueue.AddLink(evt.ConnectionHandle, parameters, connection.OnStalled);
         bool isAdded = _connections.TryAdd(evt.ConnectionHandle, connection);
         Debug.Assert(isAdded, $"Connection {connection.ConnectionHandle} could not be registered at host!");
     }

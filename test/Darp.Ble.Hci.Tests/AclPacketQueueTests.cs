@@ -1,4 +1,5 @@
 using System.Buffers;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Transport;
@@ -31,6 +32,9 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     private readonly RecordingTransport _transport = new();
     private readonly FakeTimeProvider _time = new();
     private readonly List<ushort> _reported = [];
+
+    // The last link with each handle
+    private readonly Dictionary<ushort, AclPacketQueue.Link> _links = [];
     private LinkParameters _parameters = Usual;
     private AclPacketQueue? _queue;
 
@@ -479,13 +483,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     {
         AclPacketQueue queue = CreateQueue(buffers: 1);
         var finished = false;
-        queue.AddLink(Stalled, Usual, () =>
+        AddLink(queue, Stalled, Usual, () =>
         {
             var sender = new Thread(() => Post(queue, Healthy, [0x03])) { IsBackground = true };
             sender.Start();
             finished = sender.Join(TimeSpan.FromSeconds(5));
         });
-        queue.AddLink(Healthy, Usual, () => { });
+        AddLink(queue, Healthy, Usual, () => { });
         Post(queue, Stalled, [0x01]);
         Post(queue, Healthy, [0x02]);
 
@@ -504,13 +508,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         using var release = new ManualResetEventSlim();
         var blocked = new TaskCompletionSource();
         var second = new TaskCompletionSource();
-        queue.AddLink(1, Usual, () =>
+        AddLink(queue, 1, Usual, () =>
         {
             blocked.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10), Token);
         });
-        queue.AddLink(2, Usual, () => second.TrySetResult());
-        queue.AddLink(3, Usual, () => { });
+        AddLink(queue, 2, Usual, () => second.TrySetResult());
+        AddLink(queue, 3, Usual, () => { });
         Post(queue, 1, [0x11]);
         // Its limit ends later than that of the first link, so a later look has to report it
         await RunUntil(Task.Delay(TimeSpan.FromSeconds(4), time, Token));
@@ -604,13 +608,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     {
         AclPacketQueue queue = CreateQueue(buffers: 2);
         // While the first link is reported, the second one ends and its handle is used again
-        queue.AddLink(1, Usual, () =>
+        AddLink(queue, 1, Usual, () =>
         {
-            queue.Flush(2, new IOException("The link is down"));
-            queue.AddLink(2, Usual, () => _reported.Add(2));
+            Flush(queue, 2, new IOException("The link is down"));
+            AddLink(queue, 2, Usual, () => _reported.Add(2));
         });
-        queue.AddLink(2, Usual, () => { });
-        queue.AddLink(3, Usual, () => { });
+        AddLink(queue, 2, Usual, () => { });
+        AddLink(queue, 3, Usual, () => { });
         Post(queue, 1, [0x11]);
         Post(queue, 2, [0x21]);
         Post(queue, 3, [0x31]);
@@ -639,13 +643,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     public void AQueueDisposedWhileItReports_ReportsNoOtherLink()
     {
         AclPacketQueue queue = CreateQueue(buffers: 2);
-        queue.AddLink(1, Usual, () =>
+        AddLink(queue, 1, Usual, () =>
         {
             _reported.Add(1);
             queue.Dispose();
         });
-        queue.AddLink(2, Usual, () => _reported.Add(2));
-        queue.AddLink(3, Usual, () => _reported.Add(3));
+        AddLink(queue, 2, Usual, () => _reported.Add(2));
+        AddLink(queue, 3, Usual, () => _reported.Add(3));
         Post(queue, 1, [0x11]);
         Post(queue, 2, [0x21]);
         Post(queue, 3, [0x31]);
@@ -732,7 +736,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Post(queue, 1, [0xA1, 0xA2, 0xA3, 0xA4, 0xA5]);
         Post(queue, 2, [0x21]);
 
-        queue.Flush(1, new IOException("The link is down"));
+        Flush(queue, 1, new IOException("The link is down"));
 
         _transport.Packets.ShouldBe([(1, "First:A1A2A3A4"), (2, "First:21")]);
     }
@@ -769,7 +773,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     public void ALinkThatGoesDownWhileItsPacketIsHandedOver_ReturnsTheFrameToThePoolOnce()
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
-        _transport.OnEnqueue = () => queue.Flush(Stalled, new IOException("The link is down"));
+        _transport.OnEnqueue = () => Flush(queue, Stalled, new IOException("The link is down"));
 
         Post(queue, Stalled, new byte[MaxPacketSize * 2]);
 
@@ -789,7 +793,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Post(queue, 2, [0x21]);
         Post(queue, 1, [0x12]);
         Post(queue, 2, [0xEE], isAnswer: true);
-        queue.AddLink(0x0003, Usual, () => _reported.Add(3));
+        AddLink(queue, 0x0003, Usual, () => _reported.Add(3));
         Post(queue, 3, [0x31]);
 
         CompleteAll(queue, 1, 2);
@@ -813,7 +817,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
         Task sending = queue
             .SendAsync(
-                Healthy,
+                _links[Healthy],
                 Rent(new byte[length]),
                 length,
                 isAnswer: false,
@@ -831,6 +835,108 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets.Count.ShouldBeGreaterThan(before);
     }
 
+    /// <summary> The host knows of the end before the owners of the link do, who have to learn the reason first </summary>
+    [Fact]
+    public async Task ALinkThatWentDown_SendsNothingMore_AndItsFramesFailOnceItIsFlushed()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
+        Task started = Send(queue, Stalled, new byte[MaxPacketSize * 2]);
+        Task waiting = Send(queue, Stalled, [0x01]);
+        Task other = Send(queue, Healthy, [0x02]);
+
+        _links[Stalled].GoDown();
+        Complete(queue, Stalled);
+        await other.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Complete(queue, Healthy);
+        Task late = Send(queue, Stalled, [0x03]);
+        bool failedEarly = waiting.IsCompleted || late.IsCompleted;
+        Flush(queue, Stalled, new IOException("The link is down"));
+
+        await started;
+        failedEarly.ShouldBeFalse();
+        await Should.ThrowAsync<IOException>(waiting);
+        await Should.ThrowAsync<IOException>(late);
+        _transport.Packets.ShouldBe([(Stalled, "First:00000000"), (Healthy, "First:02")]);
+    }
+
+    /// <summary> A PDU may still be encoded when its link ends, and is only queued then </summary>
+    [Fact]
+    public async Task ALinkThatWasFlushed_AcceptsNoMoreFrames()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
+        AclPacketQueue.Link old = _links[Stalled];
+        Flush(queue, Stalled, new IOException("The link is down"));
+        AddLink(queue, Stalled, Usual, () => { });
+
+        ValueTask sending = queue.SendAsync(
+            old,
+            Rent([0x01]),
+            1,
+            isAnswer: false,
+            onHandOff: null,
+            Token,
+            released: default
+        );
+        queue.Post(old, Rent([0x02]), 1, isAnswer: true);
+
+        await Should.ThrowAsync<HciException>(() => sending.AsTask().WaitAsync(TimeSpan.FromSeconds(10), Token));
+        _transport.Packets.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void AStalledLink_IsNotReported_ForTheFramesOfALinkThatWentDown()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+
+        _links[Healthy].GoDown();
+        _time.Run(StallTimeout);
+
+        _reported.ShouldBeEmpty();
+    }
+
+    /// <summary> Who is told may take its time, in which the controller can give the handle to another peer </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(MaxPacketSize * 2, false)]
+    [InlineData(MaxPacketSize * 2, true)]
+    public async Task ALinkThatGoesDownWhileTheHandOffIsTold_SendsNothingToTheNextOneOnItsHandle(
+        int length,
+        bool waitsForABuffer
+    )
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 2, Stalled, Healthy);
+        int before = waitsForABuffer ? 2 : 0;
+        for (var i = 0; i < before; i++)
+            Post(queue, Healthy, [0x01]);
+
+        Task sending = queue
+            .SendAsync(
+                _links[Stalled],
+                Rent(new byte[length]),
+                length,
+                isAnswer: false,
+                onHandOff: () =>
+                {
+                    Flush(queue, Stalled, new IOException("The link is down"));
+                    AddLink(queue, Stalled, Usual, () => { });
+                },
+                Token,
+                released: default
+            )
+            .AsTask();
+        if (waitsForABuffer)
+            CompletePackets(queue, count: 2, Healthy);
+        await sending;
+        // The next link has every buffer
+        for (byte i = 0; i < 3; i++)
+            Post(queue, Stalled, [i]);
+
+        _transport.Packets.Skip(before).ShouldBe([(Stalled, "First:00"), (Stalled, "First:01")]);
+    }
+
     [Fact]
     public async Task ALinkThatGoesDownWithinAFrame_SendsNoMoreOfIt_AndLeavesItsBuffers()
     {
@@ -839,7 +945,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         await Send(queue, Stalled, new byte[MaxPacketSize * 5]);
         Task waiting = Send(queue, Stalled, [0x01]);
 
-        queue.Flush(Stalled, new IOException("The link is down"));
+        Flush(queue, Stalled, new IOException("The link is down"));
         for (byte i = 0; i < 20; i++)
             Post(queue, Healthy, [i]);
 
@@ -876,26 +982,31 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         var queue = new AclPacketQueue(_transport, maxPacketSize, buffers, _time, onTransportFailed: _ => { });
         _queue = queue;
         foreach (ushort link in links)
-            queue.AddLink(link, _parameters, () => _reported.Add(link));
+            AddLink(queue, link, _parameters, () => _reported.Add(link));
         return queue;
     }
 
-    private static void Update(AclPacketQueue queue, LinkParameters parameters) =>
-        queue.UpdateLink(Stalled, parameters);
+    private void AddLink(AclPacketQueue queue, ushort link, LinkParameters parameters, Action onStalled) =>
+        _links[link] = queue.AddLink(link, parameters, onStalled);
+
+    private void Flush(AclPacketQueue queue, ushort link, Exception reason) => queue.Flush(_links[link], reason);
+
+    private void Update(AclPacketQueue queue, LinkParameters parameters) =>
+        queue.UpdateLink(_links[Stalled], parameters);
 
     private static LinkParameters Parameters(int intervalMs, int latency, int supervisionMs) =>
         new(TimeSpan.FromMilliseconds(intervalMs), latency, TimeSpan.FromMilliseconds(supervisionMs));
 
-    private static void Fill(AclPacketQueue queue, ushort link, int frames)
+    private void Fill(AclPacketQueue queue, ushort link, int frames)
     {
         for (var i = 0; i < frames; i++)
             Post(queue, link, [(byte)i]);
     }
 
-    private static Task Send(AclPacketQueue queue, ushort link, byte[] frame, CancellationToken? token = null) =>
+    private Task Send(AclPacketQueue queue, ushort link, byte[] frame, CancellationToken? token = null) =>
         queue
             .SendAsync(
-                link,
+                _links[link],
                 Rent(frame),
                 frame.Length,
                 isAnswer: false,
@@ -905,8 +1016,8 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
             )
             .AsTask();
 
-    private static void Post(AclPacketQueue queue, ushort link, byte[] frame, bool isAnswer = false) =>
-        queue.Post(link, Rent(frame), frame.Length, isAnswer);
+    private void Post(AclPacketQueue queue, ushort link, byte[] frame, bool isAnswer = false) =>
+        queue.Post(_links[link], Rent(frame), frame.Length, isAnswer);
 
     /// <summary> The queue returns the array to the pool </summary>
     private static byte[] Rent(byte[] frame)

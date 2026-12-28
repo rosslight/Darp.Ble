@@ -20,20 +20,22 @@ public sealed class AclConnection : IDisposable
     private bool _isDisposed;
 
     /// <summary>
-    /// Initializes a new ACL connection wrapper.
+    /// Initializes a new ACL connection for a link that came up; its packets are accepted from now on.
     /// </summary>
     /// <param name="device">The device that owns the connection.</param>
     /// <param name="connectionHandle">The controller-assigned connection handle.</param>
     /// <param name="address">The local device address used for the connection.</param>
     /// <param name="peerAddress">The remote peer address.</param>
     /// <param name="role">The local role on the connection.</param>
+    /// <param name="parameters">The timing of the link.</param>
     /// <param name="loggerFactory">An optional logger factory.</param>
-    public AclConnection(
+    internal AclConnection(
         HciDevice device,
         ushort connectionHandle,
         UInt48 address,
         UInt48 peerAddress,
         HciLeConnectionRole role,
+        LinkParameters parameters,
         ILoggerFactory? loggerFactory
     )
     {
@@ -42,10 +44,12 @@ public sealed class AclConnection : IDisposable
         Address = address;
         PeerAddress = peerAddress;
         Role = role;
+        SupervisionTimeout = parameters.SupervisionTimeout;
         Logger = loggerFactory?.CreateLogger<AclConnection>();
         DisconnectToken = _disconnectSource.Token;
         Assembler = new L2CapAssembler(connectionHandle, loggerFactory?.CreateLogger<L2CapAssembler>());
         _subscription = Assembler.Subscribe(new AclConnectionSubscription(this));
+        Link = AclPacketQueue.AddLink(connectionHandle, parameters, OnStalled);
     }
 
     /// <summary>Gets the device that owns this connection.</summary>
@@ -79,6 +83,9 @@ public sealed class AclConnection : IDisposable
     /// <summary>Gets the ACL packet queue used to send packets on this connection.</summary>
     internal AclPacketQueue AclPacketQueue => Device.Host.AclPacketQueue;
 
+    /// <summary>Gets the link in the packet queue. Packets are addressed to it, as the handle may belong to another link later.</summary>
+    internal AclPacketQueue.Link Link { get; }
+
     /// <summary>Gets a token that is canceled when the connection is disconnected; valid after the connection was disposed too.</summary>
     public CancellationToken DisconnectToken { get; }
 
@@ -102,8 +109,11 @@ public sealed class AclConnection : IDisposable
 
     internal void OnReportedAgain() => ReportedAgain?.Invoke(this, EventArgs.Empty);
 
-    /// <summary>Gets or sets whether the link is down, which the host knows before the owners of the connection do; guarded by the host.</summary>
-    internal bool IsDown { get; set; }
+    /// <summary>Gets whether the link is down, which the host knows before the owners of the connection do.</summary>
+    internal bool IsDown => Link.IsDown;
+
+    /// <summary>The link is down, so nothing is sent on it any more; called under the host's lock, which guards its disconnects.</summary>
+    internal void GoDown() => Link.GoDown();
 
     // Set by the owner on any thread, read on the thread that handles the events
     private volatile bool _isGivenUp;
@@ -132,16 +142,23 @@ public sealed class AclConnection : IDisposable
             hciEvent.SupervisionTimeout
         );
         SupervisionTimeout = parameters.SupervisionTimeout;
-        AclPacketQueue.UpdateLink(ConnectionHandle, parameters);
+        AclPacketQueue.UpdateLink(Link, parameters);
     }
 
     internal void OnDisconnectEvent(HciDisconnectionCompleteEvent hciEvent)
     {
         if (hciEvent.ConnectionHandle != ConnectionHandle)
             return;
-        Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
         LastDisconnectionReason = hciEvent.Reason;
-        _disconnectSource.Cancel();
+        try
+        {
+            Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
+        }
+        finally
+        {
+            // Also when the app's logger throws: the token is cancelled before the sends that wait fail
+            _disconnectSource.Cancel();
+        }
     }
 
     /// <inheritdoc />

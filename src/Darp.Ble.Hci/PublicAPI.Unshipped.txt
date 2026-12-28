@@ -1,6 +1,5 @@
 #nullable enable
 Darp.Ble.Hci.AclConnection
-Darp.Ble.Hci.AclConnection.AclConnection(Darp.Ble.Hci.HciDevice! device, ushort connectionHandle, Darp.Ble.Hci.Payload.Command.UInt48 address, Darp.Ble.Hci.Payload.Command.UInt48 peerAddress, Darp.Ble.Hci.Payload.Event.HciLeConnectionRole role, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory) -> void
 Darp.Ble.Hci.AclConnection.Address.get -> Darp.Ble.Hci.Payload.Command.UInt48
 Darp.Ble.Hci.AclConnection.Assembler.get -> Darp.Ble.Hci.L2CapAssembler!
 Darp.Ble.Hci.AclConnection.AttMtu.get -> ushort

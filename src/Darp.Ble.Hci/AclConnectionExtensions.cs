@@ -32,7 +32,7 @@ public static class AclConnectionExtensions
         if (connection.DisconnectToken.IsCancellationRequested)
             return;
         (byte[] frame, int length) = Encode(connection, attPdu);
-        connection.AclPacketQueue.Post(connection.ConnectionHandle, frame, length, IsAnswer(attPdu.OpCode));
+        connection.AclPacketQueue.Post(connection.Link, frame, length, IsAnswer(attPdu.OpCode));
     }
 
     /// <summary>
@@ -63,7 +63,7 @@ public static class AclConnectionExtensions
             return ValueTask.FromException(connection.CreateDisconnectedException($"send {attPdu.OpCode}"));
         (byte[] frame, int length) = Encode(connection, attPdu);
         return connection.AclPacketQueue.SendAsync(
-            connection.ConnectionHandle,
+            connection.Link,
             frame,
             length,
             IsAnswer(attPdu.OpCode),
