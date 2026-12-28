@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
@@ -321,6 +322,36 @@ public sealed class CommandFlowTests
 
         await using HciDevice device = await opening.WithWatchdog();
         device.TryGetConnection(1, out _).ShouldBeFalse();
+    }
+
+    /// <summary> Neither is an answer to a command that was sent: one only reports room </summary>
+    [Fact]
+    public async Task AnAnswerNoCommandWaitsFor_IsLogged()
+    {
+        await using var controller = new FakeController();
+        using var logger = new RecordingLoggerFactory();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, new FakeTimeProvider(), logger);
+
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        logger.Entries.Count(entry => entry.EventId.Id is 2103).ShouldBe(1);
+        (await HciDevices.SetAddressAsync(device).WithWatchdog()).IsAccepted.ShouldBeTrue();
+    }
+
+    /// <summary> What the controller did in the first setup is not known, so a second one needs a device of its own </summary>
+    [Fact]
+    public async Task ADeviceWhoseSetupFailed_IsNotSetUpAgain()
+    {
+        await using var controller = new FakeController();
+        // Hardware Failure
+        controller.AnswerCommandComplete(HciOpCode.HCI_Reset, "01030C03");
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), null);
+        await Should.ThrowAsync<HciCommandFailedException>(() => device.InitializeAsync(Token).WithWatchdog());
+
+        await Should.ThrowAsync<InvalidOperationException>(() => device.InitializeAsync(Token).WithWatchdog());
+
+        controller.Commands.ShouldBe([HciOpCode.HCI_Reset]);
     }
 
     private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
