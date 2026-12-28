@@ -679,6 +679,9 @@ internal sealed class AclPacketQueue : IDisposable
                 static (state, token) => (state as Frame)?.Cancel(token),
                 this
             );
+            // A source that is cancelled and disposed while the frame registers drops the registration without a word
+            if (cancellationToken.IsCancellationRequested)
+                Cancel(cancellationToken);
             // A token cancelled meanwhile removed the frame right here
             if (Node.List is null)
                 StopWatchingTokens();

@@ -1,3 +1,4 @@
+using System.Buffers;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
@@ -241,6 +242,34 @@ public sealed class NotificationTests
         (await stream.FirstAsync(Token)).ShouldBe((ushort)3);
     }
 
+    [Fact]
+    public async Task AValueFromBeforeNotificationsWereOff_IsNotInTheNewStream_AlsoWhenItWasAlreadyWithTheMock()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
+        await measurement.EnableNotificationsAsync(Token);
+        NotificationStream<byte[]>? renewed = null;
+        // The mock reads the value once it has the notification
+        using var old = new HookedValue(() => Task.Run(RenewAsync, Token).GetAwaiter().GetResult());
+
+        await (_measurement ?? throw new InvalidOperationException("Not hosted")).NotifyAsync(
+            central,
+            old.Memory,
+            Token
+        );
+        await NotifyAsync(central, 2);
+
+        using NotificationStream<byte[]> stream = renewed.ShouldNotBeNull();
+        (await stream.FirstAsync(Token)).ShouldBe([2]);
+
+        async Task RenewAsync()
+        {
+            await measurement.DisableNotificationsAsync(Token);
+            renewed = measurement.Subscribe();
+            await measurement.EnableNotificationsAsync(Token);
+        }
+    }
+
     private ValueTask NotifyAsync(ConnectedCentral central, byte value) => NotifyAsync(central, [value]);
 
     private ValueTask NotifyAsync(ConnectedCentral central, byte[] value) =>
@@ -284,5 +313,26 @@ public sealed class NotificationTests
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);
+    }
+
+    /// <summary> One byte that runs an action whenever it is read </summary>
+    private sealed class HookedValue(Action onRead) : MemoryManager<byte>
+    {
+        private readonly Action _onRead = onRead;
+        private readonly byte[] _bytes = [1];
+
+        public override Span<byte> GetSpan()
+        {
+            _onRead();
+            return _bytes;
+        }
+
+        public override Memory<byte> Memory => CreateMemory(_bytes.Length);
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin() { }
+
+        protected override void Dispose(bool disposing) { }
     }
 }

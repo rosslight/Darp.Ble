@@ -43,7 +43,7 @@ public sealed class ConnectedCentral
     private bool _counted;
 
     // The characteristics this central turned notifications on for, each with the lifetime of its notifications: cancelled
-    // once the central turns them off, or by _notificationLifetime. Empty for good once the connection ends
+    // once the central turns them off, or by _notificationLifetime. None is added once the connection ends
     private readonly Dictionary<GattCharacteristicDefinition, CancellationTokenSource> _subscriptions = [];
 
     // State of the app for this connection. Its own lock: a slow factory must not block the driver's thread,
@@ -158,24 +158,41 @@ public sealed class ConnectedCentral
     /// Sends a notification to this central, if it turned notifications on. A value that still waits when the central turns
     /// them off is dropped without an error, also when they are on again right after
     /// </summary>
+    internal ValueTask NotifyAsync(
+        GattCharacteristicDefinition characteristic,
+        ReadOnlyMemory<byte> value,
+        CancellationToken cancellationToken
+    ) => NotifyAsync(characteristic, value, SubscriptionOf(characteristic), cancellationToken);
+
+    /// <summary> Sends a notification that belongs to a subscription of this central </summary>
+    /// <param name="characteristic"> The characteristic </param>
+    /// <param name="value"> The value </param>
+    /// <param name="subscription"> From <see cref="SubscriptionOf"/>, when the app handed the value over </param>
+    /// <param name="cancellationToken"> Cancels waiting to send </param>
     internal async ValueTask NotifyAsync(
         GattCharacteristicDefinition characteristic,
         ReadOnlyMemory<byte> value,
+        CancellationToken subscription,
         CancellationToken cancellationToken
     )
     {
         if (!_notifications.TryEnter())
             throw DisconnectedError(innerException: null);
-        CancellationToken subscription = CancellationToken.None;
         try
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value.Length, MaxNotificationLength, nameof(value));
             cancellationToken.ThrowIfCancellationRequested();
-            if (!TryGetSubscription(characteristic, out subscription))
+            if (!subscription.CanBeCanceled)
+            {
+                if (IsEnding)
+                    throw new OperationCanceledException("The connection of the central ended");
                 return;
+            }
             using CancellationTokenSource? linked = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, subscription)
                 : null;
+            // The source may be cancelled and disposed while it is linked, which the linked one would never learn
+            subscription.ThrowIfCancellationRequested();
             CancellationToken token = linked?.Token ?? subscription;
             // The next notification waits until the backend accepted this one; waiting for the turn stays cancellable
             await _notifyTurn.WaitAsync(token).ConfigureAwait(false);
@@ -238,53 +255,52 @@ public sealed class ConnectedCentral
     }
 
     /// <summary>
-    /// The central changed its CCCD; ignored once the connection ends, so a late callback cannot bring it back. Once this
-    /// returns, the notifications from before the central turned them off are cancelled. Those of a connection that ends
-    /// are cancelled by its end
+    /// The central changed its CCCD. Once this returns, the notifications from before the central turned them off are
+    /// cancelled. Turning them on is ignored once the connection ends, so a late callback cannot bring it back
     /// </summary>
     internal void SetSubscribed(GattCharacteristicDefinition characteristic, bool enabled)
     {
-        CancellationTokenSource? turnedOff = null;
+        if (enabled)
+        {
+            AddSubscription(characteristic);
+            return;
+        }
+        // Before the backend goes on, e.g. answers the write, so it sends nothing of this subscription after that.
+        // Disposing waits for the end of the connection, should it be cancelling the same subscription right now
+        using CancellationTokenSource? turnedOff = TakeSubscription(characteristic);
+        turnedOff?.Cancel();
+    }
+
+    private void AddSubscription(GattCharacteristicDefinition characteristic)
+    {
         lock (_lock)
         {
-            if (_ending is not null)
-                return;
-#pragma warning disable CA2000 // Disposed below; one whose connection ends is cancelled and has nothing left to dispose
-            if (!enabled)
-                _subscriptions.Remove(characteristic, out turnedOff);
-#pragma warning restore CA2000
-            else if (!_subscriptions.ContainsKey(characteristic))
+            if (_ending is null && !_subscriptions.ContainsKey(characteristic))
                 _subscriptions.Add(
                     characteristic,
                     CancellationTokenSource.CreateLinkedTokenSource(_notificationLifetime.Token)
                 );
         }
-        if (turnedOff is null)
-            return;
-        // Before the backend goes on, e.g. answers the write, so it sends nothing of this subscription after that
-        turnedOff.Cancel();
-        turnedOff.Dispose();
     }
 
-    /// <summary> Gets the lifetime of the notifications the central has on; false when they are off </summary>
-    /// <exception cref="OperationCanceledException"> The connection ends </exception>
-    private bool TryGetSubscription(GattCharacteristicDefinition characteristic, out CancellationToken subscription)
+    // Also while the connection ends: its end cancels them on another thread, maybe only after the write is answered
+    private CancellationTokenSource? TakeSubscription(GattCharacteristicDefinition characteristic)
     {
         lock (_lock)
-        {
-            if (_ending is not null)
-                throw new OperationCanceledException("The connection of the central ended");
-            // Read under the lock: the source is disposed once it left the dictionary
-            bool isOn = _subscriptions.TryGetValue(characteristic, out CancellationTokenSource? source);
-            subscription = source?.Token ?? CancellationToken.None;
-            return isOn;
-        }
+            return _subscriptions.Remove(characteristic, out CancellationTokenSource? source) ? source : null;
     }
 
-    internal bool IsSubscribed(GattCharacteristicDefinition characteristic)
+    /// <summary>
+    /// The lifetime of the notifications the central has on; <see cref="CancellationToken.None"/> when they are off or the
+    /// connection ends
+    /// </summary>
+    internal CancellationToken SubscriptionOf(GattCharacteristicDefinition characteristic)
     {
+        // The token is read under the lock too: the source is disposed once it left the dictionary
         lock (_lock)
-            return _subscriptions.ContainsKey(characteristic);
+            return _ending is null && _subscriptions.TryGetValue(characteristic, out CancellationTokenSource? source)
+                ? source.Token
+                : CancellationToken.None;
     }
 
     /// <summary> Takes in a write without response, unless too many of this central still wait for their handler </summary>
@@ -403,7 +419,6 @@ public sealed class ConnectedCentral
             if (_ending is not null)
                 return;
             _ending = info;
-            _subscriptions.Clear();
         }
         // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
         // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification

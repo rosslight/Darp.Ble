@@ -203,21 +203,29 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// </summary>
     public void IndicateServiceChanged()
     {
-        var indication = new Transaction();
+        Transaction? next;
         CancellationToken turnedOff;
         lock (_lock)
         {
-            if (TimedOut || _down.Task.IsCompleted || _serviceChangedOn is not { } on)
-                return;
             if (_indication is not null)
             {
-                _changedWhileIndicating = true;
+                _changedWhileIndicating = _serviceChangedOn is not null;
                 return;
             }
-            _indication = indication;
-            turnedOff = on.Token;
+            next = StartIndication(out turnedOff);
         }
-        _ = SendServiceChangedAsync(indication, turnedOff);
+        if (next is not null)
+            _ = SendServiceChangedAsync(next, turnedOff);
+    }
+
+    // Under the lock, which also saw the change: the indication belongs to the subscription of that moment
+    private Transaction? StartIndication(out CancellationToken turnedOff)
+    {
+        turnedOff = _serviceChangedOn?.Token ?? CancellationToken.None;
+        if (TimedOut || _down.Task.IsCompleted || _serviceChangedOn is null)
+            return null;
+        _indication = new Transaction();
+        return _indication;
     }
 
     /// <summary> The central confirmed an indication </summary>
@@ -233,18 +241,21 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// <summary> The indication was confirmed or never sent; changes since it started are indicated now </summary>
     private void EndIndication(Transaction indication)
     {
-        bool changedAgain;
+        Transaction? next;
+        CancellationToken turnedOff;
         lock (_lock)
         {
             if (TimedOut || !ReferenceEquals(_indication, indication))
                 return;
             indication.Timer?.Dispose();
             _indication = null;
-            changedAgain = _changedWhileIndicating;
+            if (!_changedWhileIndicating)
+                return;
             _changedWhileIndicating = false;
+            next = StartIndication(out turnedOff);
         }
-        if (changedAgain)
-            IndicateServiceChanged();
+        if (next is not null)
+            _ = SendServiceChangedAsync(next, turnedOff);
     }
 
     private async Task SendServiceChangedAsync(Transaction indication, CancellationToken turnedOff)

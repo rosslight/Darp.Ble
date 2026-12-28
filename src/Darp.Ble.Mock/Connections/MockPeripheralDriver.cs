@@ -119,8 +119,7 @@ internal sealed class MockPeripheralDriver(bool includeGattService) : IPeriphera
         CancellationToken cancellationToken
     )
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ((MockCentralConnection)central).Link.Notify(characteristic, value.Span);
+        ((MockCentralConnection)central).Link.Notify(characteristic, value.Span, cancellationToken);
         return ValueTask.CompletedTask;
     }
 

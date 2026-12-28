@@ -1,4 +1,5 @@
 using Darp.Ble.Connections;
+using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
@@ -69,6 +70,79 @@ public sealed class UnsubscribeTests
             await level.NotifyAsync(central, new byte[] { 1 }, Token).ConfigureAwait(false);
             finish.Wait(CancellationToken.None);
         }
+    }
+
+    /// <summary> The end of a connection cancels its notifications on another thread, maybe only after the write is answered </summary>
+    [Fact]
+    public async Task AValueThatWaits_IsCancelledWhenNotificationsGoOff_AlsoWhileTheConnectionEnds()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        var service = new LocalGattServiceBuilder(0x180F);
+        LocalGattCharacteristic first = service.AddCharacteristic(0x2A19, GattProperty.Notify);
+        LocalGattCharacteristic second = service.AddCharacteristic(0x2A1B, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        var connection = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)1));
+        _driver.Sink.OnCentralConnected(connection);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        _driver.Sink.OnSubscriptionChanged(connection, first.Definition, enabled: true);
+        _driver.Sink.OnSubscriptionChanged(connection, second.Definition, enabled: true);
+        _driver.Hold(connection);
+        CancellationToken firstToken = CancellationToken.None;
+        _driver.OnNotify = (_, token) => firstToken = token;
+        Task notifying = first.NotifyAsync(central, new byte[] { 1 }, CancellationToken.None).AsTask();
+        // Callbacks run last to first, so the end of the connection is held up at the second subscription
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        await using CancellationTokenRegistration holdUp = central
+            .SubscriptionOf(second.Definition)
+            .Register(() =>
+            {
+                held.SetResult();
+                release.Wait(CancellationToken.None);
+            });
+
+        Task disconnecting = central.DisconnectAsync(Token);
+        bool wasCancelled;
+        bool isCancelled;
+        try
+        {
+            await held.Task.WithWatchdog();
+            wasCancelled = firstToken.IsCancellationRequested;
+            _driver.Sink.OnSubscriptionChanged(connection, first.Definition, enabled: false);
+            isCancelled = firstToken.IsCancellationRequested;
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        wasCancelled.ShouldBeFalse();
+        isCancelled.ShouldBeTrue();
+        await disconnecting.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(notifying.WithWatchdog());
+    }
+
+    [Fact]
+    public async Task NotifyAllAsync_SkipsACentralThatTurnsThemOffAndOn_BeforeItsTurn()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        LocalGattCharacteristic level = await HostAsync(adapter);
+        TestCentralConnection[] connections = [_driver.ConnectSubscribed(1), _driver.ConnectSubscribed(2)];
+        _driver.OnNotify = (central, _) =>
+        {
+            // While the first one gets its value
+            _driver.OnNotify = null;
+            TestCentralConnection other = connections.Single(connection => !ReferenceEquals(connection, central));
+            Subscribe(other, enabled: false);
+            Subscribe(other, enabled: true);
+        };
+
+        await level.NotifyAllAsync(new byte[] { 1 }, Token);
+        int acceptedOld = _driver.Accepted.Count;
+        await level.NotifyAllAsync(new byte[] { 2 }, Token);
+
+        acceptedOld.ShouldBe(1);
+        _driver.Accepted.Count.ShouldBe(3);
     }
 
     private void Subscribe(TestCentralConnection connection, bool enabled) =>

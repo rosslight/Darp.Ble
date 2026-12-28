@@ -151,10 +151,16 @@ internal sealed class MockLink
     }
 
     /// <summary> The peripheral notifies; the central gets it while it subscribed, as a peripheral's stack decides </summary>
-    public void Notify(GattCharacteristicDefinition characteristic, ReadOnlySpan<byte> value)
+    public void Notify(
+        GattCharacteristicDefinition characteristic,
+        ReadOnlySpan<byte> value,
+        CancellationToken cancellationToken
+    )
     {
         lock (_lock)
         {
+            // With the subscription: one that is on again must not get a value from before it was off
+            cancellationToken.ThrowIfCancellationRequested();
             if (_down)
                 throw new IOException("The mock link is down");
             if (!_subscribed.Contains(characteristic))
