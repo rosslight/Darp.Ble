@@ -269,6 +269,21 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
+    public async Task AnErrorOfASetThatStoppedAfterAChange_IsNoFailureOfItsAdvertising()
+    {
+        var logs = new RecordingLoggerFactory();
+        await using BleAdapter adapter = await OpenAsync(loggerFactory: logs);
+        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
+        await set.StartAsync(Token);
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+        await set.StopAsync(Token);
+
+        _driver.Sets.ShouldHaveSingleItem().Sink.OnFailed(new BleException("The radio turned off"));
+
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "AdvertisingFailed");
+    }
+
+    [Fact]
     public async Task SetAdvertisingDataAsync_WhenTheDriverRejectsIt_KeepsTheOldData()
     {
         await using BleAdapter adapter = await OpenAsync();
