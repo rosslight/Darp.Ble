@@ -50,10 +50,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // for the controller's next report. After a reset there is room for one
     private bool _hasRoom = true;
 
-    // Counts the reports, so a command the transport refused gives its room back only if no report came since
+    // Counts the reports, so a command that was not sent after all gives its room back only if no report came since
     private int _roomReports;
 
-    // Completes with the next report
+    // Completes once the room of the next report is noted
     private TaskCompletionSource _nextReport = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // The commands the controller still has to answer: the one in flight and those that timed out, with the time their
@@ -82,8 +82,11 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     private readonly CancellationTokenSource _transportGone = new();
     private Exception? _transportFailure;
 
-    // Set once by ResetAsync: the queue needs the controller's buffer sizes, and packets before the reset are ignored
+    // Set once by ResetAsync, as it needs the controller's buffer sizes
     private AclPacketQueue? _leAclPacketQueue;
+
+    // Packets before the first reset are ignored. Only the transport's thread uses it, and sets it with the answer to the
+    // reset, so that nothing the controller sends right behind that answer is lost
     private bool _isResetDoneAtLeastOnce;
 
     /// <summary>Raised once when the transport encounters a fatal failure or the controller behind it reports a hardware error.</summary>
@@ -109,7 +112,6 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         {
             // Reset the controller
             await this.QueryCommandCompletionAsync<HciResetCommand, HciResetResult>(token).ConfigureAwait(false);
-            _isResetDoneAtLeastOnce = true;
 
             // Read information about the controller
             await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
@@ -408,7 +410,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Lets a command end once its timeout and the time it was held back are over </summary>
     private void SetDeadline(CancellationTokenSource timeoutSource, long startedAt, TimeSpan timeout, TimeSpan heldBack)
     {
-        // Negative means infinite: a token source drops the fraction of -1.5 ms, and refuses -2 ms and less
+        // Leaves a negative timeout to the token source, which drops the fraction of a millisecond: -0.5 ms ends at once,
+        // -1.5 ms never does, and -2 ms and less it refuses
         if (timeout < TimeSpan.Zero)
             return;
         TimeSpan left = ToWholeMilliseconds(timeout + heldBack - Device.TimeProvider.GetElapsedTime(startedAt));
@@ -453,26 +456,38 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
             if (isInFlight && IsSuccessfulReset(answer))
             {
+                _isResetDoneAtLeastOnce = true;
                 _unanswered.Clear();
                 _openDisconnects = 0;
                 _disconnecting = null;
             }
+            // An answer counts as a report at once, so there is no room from before it any more, also not to give back. The
+            // room it gives itself is only there once its command got it, or the next one could take the answer
+            _roomReports++;
+            _hasRoom = false;
             // At once: a command with this opcode sent from here on waits for its own answer
             if (!isInFlight)
                 isLate = TakeAnswer(opCode, numHciCommandPackets);
         }
-        // Only now, as logging takes time in which another command may go
-        LogEventPacketControllerToHost(answer, packetPayloadBytes);
-        if (isInFlight)
+        try
         {
-            PublishMessage(answer);
-            // Only now, so the next command cannot take the answer
-            lock (_roomLock)
-                TakeAnswer(opCode, numHciCommandPackets);
+            // Only now, as logging takes time in which another command may go
+            LogEventPacketControllerToHost(answer, packetPayloadBytes);
         }
-        bool hasEndedLink = unknownLink is not null && TryEndUnknownLink(unknownLink);
-        if (isLate && !hasEndedLink)
-            _logger?.LogLateCommandAnswer(opCode);
+        finally
+        {
+            // Also when the app's logger throws: the controller answered and reported its room all the same
+            if (isInFlight)
+            {
+                PublishMessage(answer);
+                // Only now, so the next command cannot take the answer
+                lock (_roomLock)
+                    TakeAnswer(opCode, numHciCommandPackets);
+            }
+            bool hasEndedLink = unknownLink is not null && TryEndUnknownLink(unknownLink);
+            if (isLate && !hasEndedLink)
+                _logger?.LogLateCommandAnswer(opCode);
+        }
     }
 
     /// <summary> Notes that a disconnect is answered or was not sent after all; the caller holds the lock </summary>
@@ -550,11 +565,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 ReturnParameters.Span: [(byte)HciCommandStatus.Success, ..]
             };
 
-    /// <summary> Notes that a command is answered and the room the controller reported with it; the caller holds the lock </summary>
+    /// <summary>
+    /// Notes that a command is answered and the room the answer gives, and wakes the commands waiting for it; the caller
+    /// holds the lock and counted the report
+    /// </summary>
     /// <returns> Whether a command with the opcode was unanswered </returns>
     private bool TakeAnswer(HciOpCode opCode, byte numHciCommandPackets)
     {
-        _roomReports++;
         _hasRoom = numHciCommandPackets > 0;
         _nextReport.TrySetResult();
         _nextReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -564,13 +581,20 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Sends a command; the caller holds the slot and the room <see cref="WaitForCommandSlotAsync"/> took </summary>
     /// <param name="packet"> The packet to be enqueued </param>
     /// <param name="roomReport"> The report the room came from </param>
+    /// <exception cref="HciException"> The transport did not take the command </exception>
+    /// <remarks> What the app's logger throws goes to the caller as it is; the command is not sent then </remarks>
     internal void EnqueuePacket<T>(HciCommandPacket<T> packet, int roomReport)
         where T : IHciCommand
     {
-        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
-        using (_logger?.ForContext("@Packet", packet.Data))
+        try
         {
-            _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
+            LogCommandHostToController(packet);
+        }
+        catch
+        {
+            lock (_roomLock)
+                GiveRoomBack(roomReport);
+            throw;
         }
         AclConnection? disconnectingBefore;
         // Before the transport gets it: the answer may come before the call returns
@@ -593,7 +617,6 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         }
         catch (Exception e)
         {
-            // The command never reached the controller, so the room is still there, unless the controller reported since
             lock (_roomLock)
             {
                 _unanswered.Remove(T.OpCode);
@@ -611,11 +634,22 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                         _disconnecting = disconnectingBefore;
                     }
                 }
-                if (_roomReports == roomReport)
-                    _hasRoom = true;
+                GiveRoomBack(roomReport);
             }
             throw new HciException($"The HCI transport did not take {T.OpCode}", e);
         }
+    }
+
+    /// <summary>
+    /// Notes that the command in flight was not sent after all, so the room is still there, unless the controller reported
+    /// since; the caller holds the lock
+    /// </summary>
+    private void GiveRoomBack(int roomReport)
+    {
+        // No answer comes, so an entry in _unanswered is of an earlier command and does not get more time
+        _inFlight = null;
+        if (_roomReports == roomReport)
+            _hasRoom = true;
     }
 
     private void OnReceivedPacket(HciPacket packet)
@@ -819,6 +853,16 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     $"{metaEvt.SubEventCode.ToString().ToUpperInvariant()}_EVENT"
                 );
                 break;
+        }
+    }
+
+    private void LogCommandHostToController<T>(HciCommandPacket<T> packet)
+        where T : IHciCommand
+    {
+        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+        using (_logger?.ForContext("@Packet", packet.Data))
+        {
+            _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
     }
 
