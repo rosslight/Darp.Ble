@@ -43,6 +43,9 @@ public sealed class ConnectedCentral
     // Why the connection ends, once it started ending; the first reason wins
     private DisconnectInfo? _ending;
 
+    // The first attempt to take the link down
+    private Task<Exception?>? _firstAttempt;
+
     // Whether this connection counts in darp.ble.connection.count; set when the peripheral takes it in
     private bool _counted;
 
@@ -111,10 +114,10 @@ public sealed class ConnectedCentral
     public Task<DisconnectInfo> Disconnected => _disconnected.Task;
 
     /// <summary> Ends the connection. Calling it meanwhile waits for the same end; once the link is down, it does nothing </summary>
-    /// <remarks> Waits as long as <see cref="Disconnected"/>, so a handler of this central can await it </remarks>
+    /// <remarks> Does not wait for the handlers, so a handler of this central can await it </remarks>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its link is down </returns>
-    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
+    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time; not for a central that connected while the adapter closed </exception>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
         Exception? takeDownFailure = await TakeDownAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -438,8 +441,11 @@ public sealed class ConnectedCentral
             // Together with the end: whoever sees that the connection ended must not take a link down that is down already
             if (!takeLinkDown)
                 _takeDown.MarkReportedDown();
-            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app
-            attempt = _takeDown.RunAsync();
+            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app.
+            // Until the first who asked got its answer, nobody starts another
+            bool sharesFirst = takeLinkDown && !_disconnected.Task.IsCompleted && !_takeDown.IsReportedDown;
+            attempt = sharesFirst && _firstAttempt is { } first ? first : _takeDown.RunAsync();
+            _firstAttempt ??= attempt;
         }
         // Only the link is left: one that stayed up is asked to end again, or it went down by itself
         if (!isFirst)

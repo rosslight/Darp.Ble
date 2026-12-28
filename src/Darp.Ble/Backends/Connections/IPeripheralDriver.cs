@@ -47,7 +47,8 @@ public interface IPeripheralDriver
     /// <remarks>
     /// The link may still be up when this fails, so the driver goes on to report its end through
     /// <see cref="IGattServerSink.OnCentralDisconnected"/>. Unless it did, the core calls this again when the app disconnects
-    /// again or the adapter closes; never while an earlier call for the same central runs
+    /// again or the adapter closes, except for a central that connected while the adapter closed; never while an earlier call
+    /// for the same central runs, nor after the adapter closed
     /// </remarks>
     /// <param name="central"> The connection reported to the sink </param>
     /// <param name="cancellationToken"> Cancels waiting for the link to go down </param>

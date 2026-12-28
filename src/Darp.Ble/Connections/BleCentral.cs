@@ -214,7 +214,10 @@ public sealed class BleCentral
         }
         catch (Exception e)
         {
-            Exception? takeDownFailure = await connection.TakeDownAsync().ConfigureAwait(false);
+            // An ATT timeout may have ended it already; nobody asked for another try then
+            Exception? takeDownFailure = await connection
+                .End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true, tryAgain: false)
+                .ConfigureAwait(false);
             if (takeDownFailure is not null)
                 await KeepStayingUpAsync(connection).ConfigureAwait(false);
             // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly

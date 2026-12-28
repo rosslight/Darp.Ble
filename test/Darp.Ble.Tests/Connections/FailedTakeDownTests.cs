@@ -5,6 +5,7 @@ using Darp.Ble.Testing;
 using Darp.Ble.Tests.Advertising;
 using Darp.Ble.Tests.Lifecycle;
 using Darp.Ble.Tests.Scanning;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
@@ -281,6 +282,53 @@ public sealed class FailedTakeDownTests
         peripheral.DisconnectCount.ShouldBe(1);
     }
 
+    /// <summary> The first attempt failed, but the first call has not returned yet: the app's logger still runs </summary>
+    [Fact]
+    public async Task DisconnectingACentralBeforeTheFirstCallReturned_SharesItsAttempt()
+    {
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = 1 };
+        var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name != "CentralDisconnected")
+                return;
+            ending.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(5));
+        });
+        await using BleAdapter adapter = await HostAsync(peripheral, loggerFactory: loggerFactory);
+        peripheral.ConnectSubscribed(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task first = central.DisconnectAsync(Token);
+        await ending.Task.WithWatchdog();
+
+        Task second = central.DisconnectAsync(Token);
+        release.Set();
+
+        await Should.ThrowAsync<BleException>(first.WithWatchdog());
+        await Should.ThrowAsync<BleException>(second.WithWatchdog());
+        peripheral.DisconnectCount.ShouldBe(1);
+        await central.DisconnectAsync(Token).WithWatchdog();
+        peripheral.DisconnectCount.ShouldBe(2);
+    }
+
+    /// <summary> A failed setup cleans up like this after an ATT timeout that ended the connection already </summary>
+    [Fact]
+    public async Task EndingAConnectionWithoutTryingAgain_ReturnsTheFirstFailure()
+    {
+        var central = new TestCentralDriver { FailingDisposals = 1 };
+        await using BleAdapter adapter = await OpenAsync(central);
+        ConnectedPeripheral connection = await ConnectAsync(adapter);
+        var timeout = new DisconnectInfo(DisconnectReason.AttTimeout);
+        Exception? first = await connection.End(timeout, takeLinkDown: true).WithWatchdog();
+
+        Exception? second = await connection.End(timeout, takeLinkDown: true, tryAgain: false).WithWatchdog();
+
+        first.ShouldNotBeNull();
+        second.ShouldBeSameAs(first);
+        (await connection.End(timeout, takeLinkDown: true).WithWatchdog()).ShouldBeNull();
+    }
+
     /// <summary> The adapter lets go of a connection then, so it must hear of it, but only once the link is down </summary>
     [Fact]
     public async Task TakingALinkDown_TellsOnceWhenItIsDown()
@@ -340,11 +388,16 @@ public sealed class FailedTakeDownTests
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter) =>
         adapter.Central.ConnectAsync(new BleAddress(BleAddressType.Public, (UInt48)1), cancellationToken: Token);
 
-    private static async Task<BleAdapter> HostAsync(TestPeripheralDriver peripheral, TimeProvider? time = null)
+    private static async Task<BleAdapter> HostAsync(
+        TestPeripheralDriver peripheral,
+        TimeProvider? time = null,
+        ILoggerFactory? loggerFactory = null
+    )
     {
         BleAdapter adapter = await OpenAsync(
             new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = peripheral },
-            time
+            time,
+            loggerFactory
         );
         var service = new LocalGattServiceBuilder(BleUuid.FromUInt16(0x180F));
         service.AddCharacteristic(
@@ -359,9 +412,17 @@ public sealed class FailedTakeDownTests
     private static Task<BleAdapter> OpenAsync(TestCentralDriver central) =>
         OpenAsync(new TestAdapterDriver { Observer = new TestObserverDriver(), Central = central });
 
-    private static async Task<BleAdapter> OpenAsync(TestAdapterDriver driver, TimeProvider? time = null)
+    private static async Task<BleAdapter> OpenAsync(
+        TestAdapterDriver driver,
+        TimeProvider? time = null,
+        ILoggerFactory? loggerFactory = null
+    )
     {
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), timeProvider: time);
+        var manager = new BleManager(
+            builder => builder.AddBackend(new TestBackend(driver)),
+            loggerFactory,
+            timeProvider: time
+        );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);
     }

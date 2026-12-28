@@ -47,6 +47,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     // Why the connection ends, once it started ending; the first reason wins
     private DisconnectInfo? _ending;
 
+    // The first attempt to take the link down
+    private Task<Exception?>? _firstAttempt;
+
     // Whether this connection counts in darp.ble.connection.count; set when it is handed out
     private bool _counted;
 
@@ -306,8 +309,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// <summary> Ends the connection exactly once; the first reason wins. Afterwards only a link that stayed up is left to end </summary>
     /// <param name="info"> Why it ended </param>
     /// <param name="takeLinkDown"> Whether the driver still has to take the link down; not when it reported the end </param>
+    /// <param name="tryAgain"> Whether a link that stayed up is asked to end again; otherwise the first attempt is the answer </param>
     /// <returns> Why the link could not be taken down; null once it is down </returns>
-    internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown)
+    internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown, bool tryAgain = true)
     {
         bool isFirst;
         Task<Exception?> attempt;
@@ -319,7 +323,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             if (!takeLinkDown)
                 _takeDown.MarkReportedDown();
             // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app
-            attempt = _takeDown.RunAsync();
+            attempt = _firstAttempt is { } first && !tryAgain ? first : _takeDown.RunAsync();
+            _firstAttempt ??= attempt;
         }
         // Only the link is left: one that stayed up is asked to end again, or it went down by itself
         if (!isFirst)
