@@ -22,7 +22,7 @@
     <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Darp.Ble.Hci\Darp.Ble.Hci.csproj" />
+    <ProjectReference Include="..\..\src\Darp.Ble.HciHost\Darp.Ble.HciHost.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -10,7 +10,6 @@
     <PackageReference Include="Darp.BinaryObjects" />
     <PackageReference Include="Darp.Utils.Messaging" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-    <PackageReference Include="System.IO.Ports" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Darp.Ble.Hci.Tests" />

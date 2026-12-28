@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using Darp.Ble.Data;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost.Usb;
 using Microsoft.Extensions.Logging;
@@ -25,6 +27,7 @@ public static class HciHostBleManagerBuilderExtensions
         ArgumentNullException.ThrowIfNull(builder);
         var options = new SerialHciHostOptions();
         configure?.Invoke(options);
+        HciSettings settings = SettingsWith(options.CommandTimeout);
         var mapping = new Dictionary<(ushort VendorId, ushort ProductId), string>(options.DeviceNameMapping);
         return builder.AddBackend(
             new HciHostBackend(() =>
@@ -33,11 +36,11 @@ public static class HciHostBleManagerBuilderExtensions
                         .GetPortInfos()
                         .Where(port => port.Port is not null && mapping.ContainsKey((port.VendorId, port.ProductId)))
                         .Select(port =>
-                            SerialSource(
-                                port.Port ?? "",
+                            StreamSource(
                                 $"{mapping[(port.VendorId, port.ProductId)]} ({port.Port})",
+                                _ => ValueTask.FromResult(SerialHciPort.Open(port.Port ?? "")),
                                 options.RandomAddress,
-                                options.Settings,
+                                settings,
                                 options.IncludeGattService
                             )
                         ),
@@ -61,55 +64,91 @@ public static class HciHostBleManagerBuilderExtensions
         ArgumentException.ThrowIfNullOrEmpty(portName);
         var options = new HciHostOptions();
         configure?.Invoke(options);
-        HciHostAdapterSource source = SerialSource(
-            portName,
+        HciHostAdapterSource source = StreamSource(
             options.Name ?? portName,
+            _ => ValueTask.FromResult(SerialHciPort.Open(portName)),
             options.RandomAddress,
-            options.Settings,
+            SettingsWith(options.CommandTimeout),
             options.IncludeGattService
         );
         return builder.AddBackend(new HciHostBackend(() => [source]));
     }
 
-    /// <summary> Adds an adapter on a transport of your own, e.g. HCI over a network bridge </summary>
+    /// <summary>
+    /// Adds the adapter of an HCI controller that speaks H4, the UART format of HCI, over a stream of your own, e.g. a
+    /// network connection or a serial port with settings of its own
+    /// </summary>
+    /// <remarks>
+    /// Each attempt to open the adapter that reaches <paramref name="openStream"/> calls it once, so an adapter that was
+    /// closed, lost its controller or failed to open can be opened again. Every call has to return a new stream that starts
+    /// with a packet and holds nothing an earlier session left unread. Openings at the same time call it at the same time.
+    /// <para/>
+    /// The adapter owns the stream once the call returned it. It uses only these members:
+    /// <list type="bullet">
+    /// <item><see cref="Stream.ReadAsync(Memory{byte}, CancellationToken)"/>, one at a time. It returns the bytes that are
+    /// there, without waiting for the buffer to fill up. 0 bytes mean that the controller is gone</item>
+    /// <item><see cref="Stream.WriteAsync(ReadOnlyMemory{byte}, CancellationToken)"/>, one at a time, also while a read is
+    /// pending. Each call has one whole packet, which has to be sent without a flush</item>
+    /// <item><see cref="Stream.DisposeAsync"/>, once, also while a read and a write are pending. It has to end both and to
+    /// release the connection; closing the adapter waits for them. The token of the read and the write is cancelled after
+    /// that</item>
+    /// </list>
+    /// A read or write that fails means that the controller is lost: the connections end, the stream is disposed, and the
+    /// adapter has to be opened again.
+    /// </remarks>
     /// <param name="builder"> The builder </param>
-    /// <param name="transportLayer"> The transport. The adapter owns it once opened and disposes it with itself, so it opens once </param>
+    /// <param name="openStream">
+    /// Connects to the controller and returns the open stream. What it opened before it throws, it has to close itself. The
+    /// token is cancelled when the caller gives up opening; the caller then gets an
+    /// <see cref="OperationCanceledException"/>. A <see cref="BleOpenException"/> it throws reaches the caller of the
+    /// opening as it is; any other exception becomes the cause of one with <see cref="BleOpenErrorKind.NotAvailable"/>
+    /// </param>
     /// <param name="configure"> Configures the options </param>
     /// <returns> The builder </returns>
     public static BleManagerBuilder AddHciHost(
         this BleManagerBuilder builder,
-        ITransportLayer transportLayer,
+        Func<CancellationToken, ValueTask<Stream>> openStream,
         Action<HciHostOptions>? configure = null
     )
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(transportLayer);
+        ArgumentNullException.ThrowIfNull(openStream);
         var options = new HciHostOptions();
         configure?.Invoke(options);
-        var source = new HciHostAdapterSource(
+        HciHostAdapterSource source = StreamSource(
             options.Name,
-            portName: null,
-            _ => transportLayer,
+            openStream,
             options.RandomAddress,
-            options.Settings,
+            SettingsWith(options.CommandTimeout),
             options.IncludeGattService
         );
         return builder.AddBackend(new HciHostBackend(() => [source]));
     }
 
-    private static HciHostAdapterSource SerialSource(
-        string portName,
-        string name,
-        Data.BleAddress? randomAddress,
-        Hci.HciSettings settings,
+    private static HciHostAdapterSource StreamSource(
+        string? name,
+        Func<CancellationToken, ValueTask<Stream>> openStream,
+        BleAddress? randomAddress,
+        HciSettings settings,
         bool includeGattService
     ) =>
         new(
             name,
-            portName,
-            context => new H4TransportLayer(portName, context.LoggerFactory.CreateLogger<H4TransportLayer>()),
+            async (context, cancellationToken) =>
+            {
+                // Before the stream opens, as nobody would close it if this throws
+                ILogger<H4TransportLayer> logger = context.LoggerFactory.CreateLogger<H4TransportLayer>();
+                return new H4TransportLayer(await openStream(cancellationToken).ConfigureAwait(false), logger);
+            },
             randomAddress,
             settings,
             includeGattService
         );
+
+    /// <summary> Refuses a command timeout without a limit: such a command could not be given up, also not by cancelling the opening </summary>
+    private static HciSettings SettingsWith(TimeSpan commandTimeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(commandTimeout, TimeSpan.Zero);
+        return new HciSettings { CommandTimeout = commandTimeout };
+    }
 }

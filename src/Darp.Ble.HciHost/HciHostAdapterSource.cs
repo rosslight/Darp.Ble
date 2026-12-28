@@ -4,26 +4,23 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Transport;
 using Microsoft.Extensions.Logging;
-using Microsoft.Win32.SafeHandles;
 
 namespace Darp.Ble.HciHost;
 
-/// <summary> One HCI controller; opening it creates its transport and sets the controller up </summary>
+/// <summary> One HCI controller; each opening opens a transport of its own and sets the controller up </summary>
 internal sealed class HciHostAdapterSource(
     string? name,
-    string? portName,
-    Func<BleBackendContext, ITransportLayer> createTransport,
+    Func<BleBackendContext, CancellationToken, ValueTask<ITransportLayer>> openTransport,
     BleAddress? randomAddress,
     HciSettings settings,
     bool includeGattService
 ) : IBleAdapterSource
 {
-    // The serial port of the transport; null for a transport of the app's own
-    private readonly string? _portName = portName;
-    private readonly bool _includeGattService = includeGattService;
-    private readonly Func<BleBackendContext, ITransportLayer> _createTransport = createTransport;
+    private readonly Func<BleBackendContext, CancellationToken, ValueTask<ITransportLayer>> _openTransport =
+        openTransport;
     private readonly BleAddress? _randomAddress = randomAddress;
     private readonly HciSettings _settings = settings;
+    private readonly bool _includeGattService = includeGattService;
 
     public string? Name { get; } = name;
 
@@ -31,49 +28,34 @@ internal sealed class HciHostAdapterSource(
     {
         cancellationToken.ThrowIfCancellationRequested();
         BleAddress address = _randomAddress ?? BleAddress.NewRandomStaticAddress();
-#pragma warning disable CA2000 // The driver owns the device; a failed setup disposes it below
-        var device = new HciDevice(
-            _createTransport(context),
-            address.Value,
-            _settings,
-            context.TimeProvider,
-            context.LoggerFactory
-        );
-#pragma warning restore CA2000
+        // What to close when the setup fails: the transport until a device owns it
+        IAsyncDisposable? opened = null;
         try
         {
+            ITransportLayer transport = await _openTransport(context, cancellationToken).ConfigureAwait(false);
+            opened = transport;
+            // Owned by the driver once the setup succeeded
+            var device = new HciDevice(
+                transport,
+                address.Value,
+                _settings,
+                context.TimeProvider,
+                context.LoggerFactory
+            );
+            opened = device;
             return await HciHostAdapterDriver
                 .OpenAsync(device, _includeGattService, context.LoggerFactory, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            try
-            {
-                await device.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception closingFailure)
-            {
-                // The caller needs to know why the setup failed
-                context
-                    .LoggerFactory.CreateLogger<HciHostAdapterSource>()
-                    .LogControllerCleanupFailed(Name, closingFailure);
-            }
-            if (e is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            if (opened is not null)
+                await CloseAsync(opened, context.LoggerFactory).ConfigureAwait(false);
+            // Whoever opens the stream knows best why it could not
+            if (e is BleOpenException)
                 throw;
-            if (e is UnauthorizedAccessException && FindDenial() is { } denial)
-            {
-                throw new BleOpenException(
-                    BleOpenErrorKind.MissingPermission,
-                    $"The user may not open the serial port '{_portName}' of the HCI controller '{Name}'; on Linux, "
-                        + "the user needs to be in the group that owns the port, e.g. dialout",
-                    isTransient: false,
-                    nativeCode: denial.InnerException?.HResult,
-                    innerException: denial
-                );
-            }
-            // Windows opens a serial port exclusively and denies it while another process uses it; its error does not
-            // tell that apart from an access rule, the rarer cause
+            if (e is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(e.Message, e, cancellationToken);
             throw new BleOpenException(
                 BleOpenErrorKind.NotAvailable,
                 $"The HCI controller '{Name}' could not be set up: {e.Message}",
@@ -86,39 +68,21 @@ internal sealed class HciHostAdapterSource(
         }
     }
 
-    /// <summary> Whether the controller did not answer in time or failed, or its port had an error, also as the cause of a failed command </summary>
+    private async Task CloseAsync(IAsyncDisposable opened, ILoggerFactory loggerFactory)
+    {
+        try
+        {
+            await opened.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception closingFailure)
+        {
+            // The caller needs to know why the setup failed
+            loggerFactory.CreateLogger<HciHostAdapterSource>().LogControllerCleanupFailed(Name, closingFailure);
+        }
+    }
+
+    /// <summary> Whether the controller did not answer in time or failed, or its connection had an error, also as the cause of a failed command </summary>
     private static bool IsTransient(Exception exception) =>
         exception is TimeoutException or IOException or UnauthorizedAccessException or HciHardwareErrorException
         || (exception.InnerException is { } cause && IsTransient(cause));
-
-    /// <summary>
-    /// Why the serial port could not be opened, when the user may not open it. Outside Windows every failure to open a
-    /// serial port is an <see cref="UnauthorizedAccessException"/>, also for a port that is not there, and on Linux the
-    /// error number in it is wrong on the first open of a process. Opening the port as a file tells the cause; it did not
-    /// open just now, so this does not touch the device
-    /// </summary>
-    /// <returns> The denial, with the platform's error number in its inner exception; null when the cause is another </returns>
-    private UnauthorizedAccessException? FindDenial()
-    {
-        if (_portName is null || OperatingSystem.IsWindows())
-            return null;
-        try
-        {
-            using SafeFileHandle handle = File.OpenHandle(
-                _portName,
-                FileMode.Open,
-                FileAccess.ReadWrite,
-                FileShare.ReadWrite
-            );
-            return null;
-        }
-        catch (UnauthorizedAccessException denial)
-        {
-            return denial;
-        }
-        catch (IOException)
-        {
-            return null;
-        }
-    }
 }
