@@ -10,7 +10,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-a211724f-97dc-d1f7-2c28-240854fb271c" />
 [BinaryObject]
-public readonly partial record struct HciDisconnectCommand : IHciCommand
+internal readonly partial record struct HciDisconnectCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_Disconnect;

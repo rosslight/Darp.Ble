@@ -33,8 +33,8 @@ public sealed class LeftoverAttemptTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary> What the controller answers to the attempt and to its cancellation in time, and what it sends once the attempt failed </summary>
-    public static TheoryData<HciMessage[], HciMessage[], HciMessage[]> LateLinks =>
-        new()
+    public static IEnumerable<ITheoryDataRow> LateLinks =>
+        new TheoryData<HciMessage[], HciMessage[], HciMessage[]>()
         {
             { [Accepted], [Cancelled], [LateLink] },
             { [Accepted], [], [Cancelled, LateLink] },
@@ -43,7 +43,7 @@ public sealed class LeftoverAttemptTests
 
     [Theory]
     [MemberData(nameof(LateLinks))]
-    public async Task ALinkThatComesUpLate_IsTakenDown(HciMessage[] connect, HciMessage[] cancel, HciMessage[] late)
+    internal async Task ALinkThatComesUpLate_IsTakenDown(HciMessage[] connect, HciMessage[] cancel, HciMessage[] late)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
@@ -79,8 +79,8 @@ public sealed class LeftoverAttemptTests
     }
 
     /// <summary> The end of the cancelled attempt that is still on its way when the next attempt starts </summary>
-    public static TheoryData<HciMessage> LateEnds =>
-        new(
+    public static IEnumerable<ITheoryDataRow> LateEnds =>
+        new TheoryData<HciMessage>(
             HciAdapter.ConnectionComplete(0, HciCommandStatus.UnknownConnectionIdentifier),
             HciAdapter.ConnectionComplete(0, HciCommandStatus.ConnectionTimeout)
         );
@@ -88,7 +88,7 @@ public sealed class LeftoverAttemptTests
     /// <summary> The controller accepts an attempt only once the one before is over, so what it reports earlier is not the new one's </summary>
     [Theory]
     [MemberData(nameof(LateEnds))]
-    public async Task TheLateEndOfACancelledAttempt_DoesNotEndTheNext(HciMessage lateEnd)
+    internal async Task TheLateEndOfACancelledAttempt_DoesNotEndTheNext(HciMessage lateEnd)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
@@ -218,13 +218,13 @@ public sealed class LeftoverAttemptTests
     }
 
     /// <summary> How an attempt ends whose command the controller accepted only while the next attempt waits </summary>
-    public static TheoryData<HciMessage> LateAcceptedEnds =>
-        new(Ended, HciAdapter.ConnectionComplete(Late, peer: Other));
+    public static IEnumerable<ITheoryDataRow> LateAcceptedEnds =>
+        new TheoryData<HciMessage>(Ended, HciAdapter.ConnectionComplete(Late, peer: Other));
 
     /// <summary> The cancellation could not reach the controller before; the next attempt starts with it </summary>
     [Theory]
     [MemberData(nameof(LateAcceptedEnds))]
-    public async Task AnAttemptAcceptedWhileTheNextWaits_IsTakenBack_AndDoesNotEndTheNext(HciMessage lateEnd)
+    internal async Task AnAttemptAcceptedWhileTheNextWaits_IsTakenBack_AndDoesNotEndTheNext(HciMessage lateEnd)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();

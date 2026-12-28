@@ -12,7 +12,7 @@ namespace Darp.Ble.Hci;
 /// </summary>
 /// <param name="connectionHandle">The connection handle to filter for.</param>
 /// <param name="logger">An optional logger.</param>
-public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2CapAssembler>? logger) : IMessageSource
+internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2CapAssembler>? logger) : IMessageSource
 {
     // The length and the channel of the L2CAP basic header
     private const int HeaderLength = 4;

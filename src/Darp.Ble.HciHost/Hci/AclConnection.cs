@@ -13,7 +13,7 @@ namespace Darp.Ble.Hci;
 /// <summary>
 /// Represents an active ACL connection to a peer device.
 /// </summary>
-public sealed class AclConnection : IDisposable
+internal sealed class AclConnection : IDisposable
 {
     private readonly CancellationTokenSource _disconnectSource = new();
     private readonly IDisposable _subscription;

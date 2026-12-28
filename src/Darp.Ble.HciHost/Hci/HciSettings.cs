@@ -1,7 +1,7 @@
 namespace Darp.Ble.Hci;
 
 /// <summary> General settings applied to the <see cref="HciDevice"/> </summary>
-public sealed record HciSettings
+internal sealed record HciSettings
 {
     /// <summary> The default settings to be used </summary>
     public static HciSettings Default { get; } = new();

@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <remarks> Core Vol 4 Part E 7.4.5 </remarks>
 [BinaryObject]
-public readonly partial record struct HciReadBufferSizeCommand : IHciCommand
+internal readonly partial record struct HciReadBufferSizeCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_Read_Buffer_Size;

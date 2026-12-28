@@ -69,7 +69,7 @@ public sealed class PeerRequestTests
         "12080800" + Parameters + "12090800" + Parameters,
         "01080400" + "0100" + "1700"
     )]
-    public async Task ASignallingCommandThatIsNotSupported_GetsACommandReject(
+    internal async Task ASignallingCommandThatIsNotSupported_GetsACommandReject(
         HciLeConnectionRole role,
         string command,
         string expectedAnswer

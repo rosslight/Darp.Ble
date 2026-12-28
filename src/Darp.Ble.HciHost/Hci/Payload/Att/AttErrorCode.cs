@@ -2,7 +2,7 @@ namespace Darp.Ble.Hci.Payload.Att;
 
 /// <summary> The type of the <see cref="AttErrorRsp"/> </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/attribute-protocol--att-.html#UUID-9f07d82d-da59-ca27-4ee2-b404bbba3f54_informaltable-idm13358908515990"/>
-public enum AttErrorCode : byte
+internal enum AttErrorCode : byte
 {
     /// <summary> <see cref="None"/> error code </summary>
     None,

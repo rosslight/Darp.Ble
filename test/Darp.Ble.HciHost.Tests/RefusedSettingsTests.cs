@@ -105,7 +105,7 @@ public sealed class RefusedSettingsTests
     [InlineData(FakeAdvertisingSets.SetAddress)]
     [InlineData(FakeAdvertisingSets.SetData)]
     [InlineData(FakeAdvertisingSets.SetScanResponse)]
-    public async Task AChangeWithoutAnAnswer_IsUndone(HciOpCode opCode)
+    internal async Task AChangeWithoutAnAnswer_IsUndone(HciOpCode opCode)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
@@ -136,7 +136,7 @@ public sealed class RefusedSettingsTests
     [InlineData(FakeAdvertisingSets.SetAddress)]
     [InlineData(FakeAdvertisingSets.SetData)]
     [InlineData(FakeAdvertisingSets.SetScanResponse)]
-    public async Task ASetWithAnUnknownSetting_DoesNotStart_UntilTheControllerTakesTheEarlierOne(HciOpCode opCode)
+    internal async Task ASetWithAnUnknownSetting_DoesNotStart_UntilTheControllerTakesTheEarlierOne(HciOpCode opCode)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();

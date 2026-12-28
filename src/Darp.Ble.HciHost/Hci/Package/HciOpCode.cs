@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Package;
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-d5f3af07-8495-3fe6-8afe-c6e6db371233"/>
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 [SuppressMessage("Naming", "CA1707:Identifiers should not contain underscores")]
-public enum HciOpCode : ushort
+internal enum HciOpCode : ushort
 {
     /// <summary> Invalid Hci command </summary>
     None,

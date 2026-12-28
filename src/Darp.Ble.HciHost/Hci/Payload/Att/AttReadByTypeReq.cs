@@ -6,7 +6,7 @@ namespace Darp.Ble.Hci.Payload.Att;
 
 /// <summary> The ATT_READ_BY_TYPE_REQ PDU is used to obtain the values of attributes where the attribute type is known but the handle is not known. </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/attribute-protocol--att-.html#UUID-2c2cdcd4-6173-9654-82fc-c4c7bd74fe3a"/>
-public readonly partial record struct AttReadByTypeReq<TAttributeType>
+internal readonly partial record struct AttReadByTypeReq<TAttributeType>
     : IAttPdu,
         IBinaryObject<AttReadByTypeReq<TAttributeType>>
     where TAttributeType : unmanaged

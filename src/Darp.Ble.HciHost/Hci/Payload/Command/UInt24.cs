@@ -9,7 +9,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// <param name="byte1"> The second byte </param>
 /// <param name="byte2"> The third byte </param>
 [BinaryObject]
-public readonly partial struct UInt24(byte byte0, byte byte1, byte byte2)
+internal readonly partial struct UInt24(byte byte0, byte byte1, byte byte2)
 {
     private readonly byte _byte0 = byte0;
     private readonly byte _byte1 = byte1;

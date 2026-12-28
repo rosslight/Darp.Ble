@@ -153,7 +153,7 @@ public sealed class AdapterTests
     [InlineData(HciOpCode.HCI_Read_Local_Version_Information, "0101100C")]
     [InlineData(HciOpCode.HCI_LE_Set_Random_Address, "0105200C")]
     [InlineData(HciOpCode.HCI_LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH, "013A200C0000")]
-    public async Task ASetupCommandTheControllerRejects_FailsOpening(HciOpCode opCode, string rejection)
+    internal async Task ASetupCommandTheControllerRejects_FailsOpening(HciOpCode opCode, string rejection)
     {
         await using var controller = new FakeController();
         controller.AnswerCommandComplete(opCode, rejection);
@@ -183,7 +183,7 @@ public sealed class AdapterTests
     [Theory]
     [InlineData(HciOpCode.HCI_Reset)]
     [InlineData(HciOpCode.HCI_LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH)]
-    public async Task APortErrorDuringTheSetup_IsTransient(HciOpCode opCode)
+    internal async Task APortErrorDuringTheSetup_IsTransient(HciOpCode opCode)
     {
         await using var controller = new FakeController();
         controller.Answer(opCode, _ => throw new IOException("The port is busy"));
@@ -202,7 +202,7 @@ public sealed class AdapterTests
     // Only a controller with the LE data packet length extension has these
     [InlineData(HciOpCode.HCI_LE_Read_Suggested_Default_Data_Length, "01232001")]
     [InlineData(HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length, "01242001")]
-    public async Task ASetupCommandNothingDependsOn_MayBeRefused(HciOpCode opCode, string rejection)
+    internal async Task ASetupCommandNothingDependsOn_MayBeRefused(HciOpCode opCode, string rejection)
     {
         await using var controller = new FakeController();
         // Controllers answer an unknown command with either event

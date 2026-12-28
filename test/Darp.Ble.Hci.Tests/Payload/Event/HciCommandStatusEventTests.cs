@@ -15,7 +15,7 @@ public sealed class HciCommandStatusEventTests
 
     [Theory]
     [InlineData("00010604", HciCommandStatus.Success, 1, HciOpCode.HCI_Disconnect)]
-    public void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
+    internal void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
         string hexBytes,
         HciCommandStatus expectedStatus,
         byte expectedNumHciCommandPackets,

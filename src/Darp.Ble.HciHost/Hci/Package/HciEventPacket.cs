@@ -9,7 +9,7 @@ namespace Darp.Ble.Hci.Package;
 /// <param name="parameterTotalLength"> The Parameter_Total_Length </param>
 /// <param name="dataBytes"> All bytes for the event parameters </param>
 [BinaryObject]
-public partial class HciEventPacket(HciEventCode eventCode, byte parameterTotalLength, byte[] dataBytes)
+internal partial class HciEventPacket(HciEventCode eventCode, byte parameterTotalLength, byte[] dataBytes)
     : IHciEventPacket<HciEventPacket>
 {
     /// <inheritdoc />
@@ -59,7 +59,7 @@ public partial class HciEventPacket(HciEventCode eventCode, byte parameterTotalL
 /// <param name="dataBytes"> All bytes for the event parameters </param>
 /// <param name="data"> The event parameters </param>
 /// <typeparam name="TParameters"> The type of the parameters </typeparam>
-public sealed class HciEventPacket<TParameters>(
+internal sealed class HciEventPacket<TParameters>(
     HciEventCode eventCode,
     byte parameterTotalLength,
     byte[] dataBytes,

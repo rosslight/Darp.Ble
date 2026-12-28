@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload;
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-015badeb-0ba5-17ac-3d39-81a1b56047c1"/>
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 [SuppressMessage("Naming", "CA1707:Identifiers should not contain underscores")]
-public enum HciEventCode : byte
+internal enum HciEventCode : byte
 {
     /// <summary> No event code was given </summary>
     None = 0x00,

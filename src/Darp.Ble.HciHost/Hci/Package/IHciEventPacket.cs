@@ -8,7 +8,7 @@ namespace Darp.Ble.Hci.Package;
 /// <typeparam name="TSelf"> The type of the implementation </typeparam>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-5d748f9e-157a-fb06-2469-874a61a5c08c"/>
 [SuppressMessage("Design", "CA1033:Interface methods should be callable by child types")]
-public interface IHciEventPacket<TSelf> : IHciPacket<TSelf>
+internal interface IHciEventPacket<TSelf> : IHciPacket<TSelf>
     where TSelf : IHciPacket<TSelf>
 {
     /// <summary> The header length of a event packet </summary>

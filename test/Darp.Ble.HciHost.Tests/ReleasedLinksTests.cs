@@ -27,7 +27,7 @@ public sealed class ReleasedLinksTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AConnectionThatEnded_IsNotKept(HciLeConnectionRole role)
+    internal async Task AConnectionThatEnded_IsNotKept(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);

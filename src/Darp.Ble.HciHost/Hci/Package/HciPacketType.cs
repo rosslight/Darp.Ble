@@ -2,7 +2,7 @@ namespace Darp.Ble.Hci.Package;
 
 /// <summary> The type of the HCI Packets </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-669ddd4e-ba72-9009-6f07-2f71de9c9a7e"/>
-public enum HciPacketType : byte
+internal enum HciPacketType : byte
 {
     /// <summary> Invalid packet type </summary>
     None,

@@ -1,7 +1,7 @@
 namespace Darp.Ble.Hci.Exceptions;
 
 /// <summary> Represents errors that occur by anything HCI related </summary>
-public class HciException : Exception
+internal class HciException : Exception
 {
     /// <summary> Initialize a new <see cref="HciException"/> </summary>
     public HciException() { }

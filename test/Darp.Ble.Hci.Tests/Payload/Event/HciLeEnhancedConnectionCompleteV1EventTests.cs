@@ -27,7 +27,7 @@ public sealed class HciLeEnhancedConnectionCompleteV1EventTests
         0x000A,
         0x04
     )]
-    public void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
+    internal void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
         string hexBytes,
         HciCommandStatus expectedStatus,
         ushort expectedConnectionHandle,

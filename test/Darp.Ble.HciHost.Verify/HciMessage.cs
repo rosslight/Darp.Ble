@@ -11,7 +11,7 @@ namespace Darp.Ble.HciHost.Verify;
 /// <param name="Direction"> The direction the message was sent </param>
 /// <param name="Type"> The type of the HCI packet </param>
 /// <param name="PduBytes"> The pdu bytes </param>
-public sealed record HciMessage(HciDirection Direction, HciPacketType Type, byte[] PduBytes)
+internal sealed record HciMessage(HciDirection Direction, HciPacketType Type, byte[] PduBytes)
 {
     /// <summary> Represents a null object. </summary>
     // ReSharper disable once UnassignedReadonlyField

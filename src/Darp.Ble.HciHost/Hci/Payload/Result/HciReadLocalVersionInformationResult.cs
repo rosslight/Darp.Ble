@@ -6,7 +6,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciReadLocalVersionInformationCommand"/> </summary>
 [BinaryObject]
-public readonly partial record struct HciReadLocalVersionInformationResult : ICommandStatusResult
+internal readonly partial record struct HciReadLocalVersionInformationResult : ICommandStatusResult
 {
     /// <inheritdoc />
     public required HciCommandStatus Status { get; init; }

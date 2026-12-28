@@ -22,8 +22,9 @@ public sealed class RefusedCommandTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary> The forms in which a controller refuses the command to read the number of advertising sets </summary>
-    public static TheoryData<HciMessage> Refusals =>
-        [
+    public static IEnumerable<ITheoryDataRow> Refusals =>
+        new TheoryData<HciMessage>()
+        {
             FakeController.CommandStatus(
                 HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets,
                 HciCommandStatus.CommandDisallowed
@@ -31,11 +32,11 @@ public sealed class RefusedCommandTests
             HciMessage.CommandCompleteEventToHost("013B200C00"),
             // The status alone, without the number of sets
             HciMessage.CommandCompleteEventToHost("013B200C"),
-        ];
+        };
 
     [Theory]
     [MemberData(nameof(Refusals))]
-    public async Task ARefusedCommand_FailsWithItsStatus_WhicheverEventCarriesIt(HciMessage refusal)
+    internal async Task ARefusedCommand_FailsWithItsStatus_WhicheverEventCarriesIt(HciMessage refusal)
     {
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets, _ => [refusal]);
@@ -111,15 +112,16 @@ public sealed class RefusedCommandTests
     }
 
     /// <summary> The forms in which a controller refuses to disconnect, which it normally answers with Command Status </summary>
-    public static TheoryData<HciMessage> StatusRefusals =>
-        [
+    public static IEnumerable<ITheoryDataRow> StatusRefusals =>
+        new TheoryData<HciMessage>()
+        {
             FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed),
             HciMessage.CommandCompleteEventToHost("0106040C"),
-        ];
+        };
 
     [Theory]
     [MemberData(nameof(StatusRefusals))]
-    public async Task ARefusedCommandAnsweredWithAStatus_FailsWithIt_WhicheverEventCarriesIt(HciMessage refusal)
+    internal async Task ARefusedCommandAnsweredWithAStatus_FailsWithIt_WhicheverEventCarriesIt(HciMessage refusal)
     {
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [refusal]);
@@ -143,7 +145,7 @@ public sealed class RefusedCommandTests
     [Theory]
     [InlineData("0143200C", BleConnectErrorKind.Busy, HciCommandStatus.CommandDisallowed)]
     [InlineData("01432001", BleConnectErrorKind.Rejected, HciCommandStatus.UnknownHciCommand)]
-    public async Task AnAttemptRefusedWithACommandComplete_FailsAtOnce(
+    internal async Task AnAttemptRefusedWithACommandComplete_FailsAtOnce(
         string refusal,
         BleConnectErrorKind kind,
         HciCommandStatus status
@@ -164,7 +166,7 @@ public sealed class RefusedCommandTests
     [Theory]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, "01412001")]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422001")]
-    public async Task AScanTheControllerRefused_NeedsNoStop_SoConnectingAndClosingStillWork(
+    internal async Task AScanTheControllerRefused_NeedsNoStop_SoConnectingAndClosingStillWork(
         HciOpCode opCode,
         string refusal
     )

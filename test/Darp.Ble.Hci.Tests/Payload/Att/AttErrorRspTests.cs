@@ -17,7 +17,7 @@ public sealed class AttErrorRspTests
     [InlineData("01081C000A", AttOpCode.ATT_READ_BY_TYPE_REQ, 0x001C, AttErrorCode.AttributeNotFoundError)]
     [InlineData("01042B000A", AttOpCode.ATT_FIND_INFORMATION_REQ, 0x002B, AttErrorCode.AttributeNotFoundError)]
     [InlineData("010828000A00", AttOpCode.ATT_READ_BY_TYPE_REQ, 0x0028, AttErrorCode.AttributeNotFoundError)]
-    public void TryReadLittleEndian_ShouldBeValid(
+    internal void TryReadLittleEndian_ShouldBeValid(
         string hexBytes,
         AttOpCode expectedRequestOpCode,
         ushort expectedHandle,

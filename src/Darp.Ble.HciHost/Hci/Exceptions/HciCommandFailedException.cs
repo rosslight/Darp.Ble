@@ -6,7 +6,7 @@ namespace Darp.Ble.Hci.Exceptions;
 
 /// <summary> The controller rejected a command </summary>
 [SuppressMessage("Design", "CA1032:Implement standard exception constructors")]
-public sealed class HciCommandFailedException : HciException
+internal sealed class HciCommandFailedException : HciException
 {
     internal HciCommandFailedException(HciOpCode opCode, HciCommandStatus status)
         : base($"The controller rejected {opCode}: {status}")

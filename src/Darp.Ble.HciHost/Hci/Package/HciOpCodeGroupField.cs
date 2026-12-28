@@ -1,7 +1,7 @@
 namespace Darp.Ble.Hci.Package;
 
 /// <summary> The hci group field </summary>
-public enum HciOpCodeGroupField : byte
+internal enum HciOpCodeGroupField : byte
 {
     /// <summary> An invalid group field </summary>
     None,

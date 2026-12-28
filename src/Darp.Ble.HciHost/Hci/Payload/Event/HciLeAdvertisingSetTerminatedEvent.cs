@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 /// <summary> The HCI_LE_Advertising_Set_Terminated event indicates that the Controller has terminated advertising in the advertising sets specified by the Advertising_Handle parameter. </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-7cdd2597-da9d-e4b9-1cc6-cf10dd3a7ef3"/>
 [BinaryObject]
-public readonly partial record struct HciLeAdvertisingSetTerminatedEvent
+internal readonly partial record struct HciLeAdvertisingSetTerminatedEvent
     : IHciLeMetaEvent<HciLeAdvertisingSetTerminatedEvent>
 {
     /// <inheritdoc />

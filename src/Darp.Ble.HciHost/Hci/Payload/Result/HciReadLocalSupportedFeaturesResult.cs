@@ -7,5 +7,5 @@ namespace Darp.Ble.Hci.Payload.Result;
 /// <param name="Status"> The command status </param>
 /// <param name="LmpFeatures"> Bit Mask List of LMP features </param>
 [BinaryObject]
-public readonly partial record struct HciReadLocalSupportedFeaturesResult(HciCommandStatus Status, ulong LmpFeatures)
+internal readonly partial record struct HciReadLocalSupportedFeaturesResult(HciCommandStatus Status, ulong LmpFeatures)
     : ICommandStatusResult;

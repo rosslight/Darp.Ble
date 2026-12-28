@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <remarks> https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-0b467c9e-d520-742e-8e77-4e1a3539a475 </remarks>
 [BinaryObject]
-public readonly partial record struct HciReadBdAddrCommand : IHciCommand
+internal readonly partial record struct HciReadBdAddrCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_Read_BD_ADDR;

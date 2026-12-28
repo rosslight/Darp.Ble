@@ -6,7 +6,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-bacd71f4-fabc-238d-72ee-f9aaaf5cbf22"/>
 /// <remarks> 7.7.65.12 </remarks>
 [BinaryObject]
-public readonly partial record struct HciLePhyUpdateCompleteEvent : IHciLeMetaEvent<HciLePhyUpdateCompleteEvent>
+internal readonly partial record struct HciLePhyUpdateCompleteEvent : IHciLeMetaEvent<HciLePhyUpdateCompleteEvent>
 {
     /// <inheritdoc />
     public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_PHY_Update_Complete;

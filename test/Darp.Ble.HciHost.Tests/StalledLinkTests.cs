@@ -102,7 +102,7 @@ public sealed class StalledLinkTests
     [Theory]
     [InlineData(HciCommandStatus.Success, 22)]
     [InlineData(HciCommandStatus.UnsupportedRemoteFeature, 10)]
-    public async Task AConnectionUpdate_GivesARunningStallItsNewLimit_UnlessItFailed(
+    internal async Task AConnectionUpdate_GivesARunningStallItsNewLimit_UnlessItFailed(
         HciCommandStatus status,
         int limitSeconds
     )
@@ -670,7 +670,7 @@ public sealed class StalledLinkTests
     [Theory]
     [InlineData(HciCommandStatus.RemoteUserTerminatedConnection, DisconnectReason.RemoteRequest)]
     [InlineData(HciCommandStatus.ConnectionTimeout, DisconnectReason.LinkLost)]
-    public async Task AnEndThatComesFirst_IsTheReason(HciCommandStatus status, DisconnectReason reason)
+    internal async Task AnEndThatComesFirst_IsTheReason(HciCommandStatus status, DisconnectReason reason)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);

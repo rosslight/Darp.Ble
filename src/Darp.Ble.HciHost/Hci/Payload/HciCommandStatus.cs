@@ -2,7 +2,7 @@ namespace Darp.Ble.Hci.Payload;
 
 /// <summary> BLUETOOTH CORE SPECIFICATION Version 5.4 | Vol 1, Part F, 1 OVERVIEW OF ERROR CODES </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/architecture,-change-history,-and-conventions/controller-error-codes.html"/>
-public enum HciCommandStatus : byte
+internal enum HciCommandStatus : byte
 {
     /// <summary> The command succeeded </summary>
     Success = 0x00,

@@ -9,7 +9,7 @@ public sealed class HciLeReadPhyResultTests
 {
     [Theory]
     [InlineData("0000000101", HciCommandStatus.Success, 0x000, 1, 1)]
-    public void TryReadLittleEndian_HciLeReadPhyResult_ShouldBeValid(
+    internal void TryReadLittleEndian_HciLeReadPhyResult_ShouldBeValid(
         string hexBytes,
         HciCommandStatus expectedStatus,
         ushort expectedConnectionHandle,

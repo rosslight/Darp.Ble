@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-e1de0ec4-eba6-5365-4f6a-0de9d5bfb7be"/> </remarks>
 [BinaryObject]
-public readonly partial record struct HciLeReadMaximumAdvertisingDataLengthCommand : IHciCommand
+internal readonly partial record struct HciLeReadMaximumAdvertisingDataLengthCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH;

@@ -3,7 +3,7 @@ using Darp.Ble.Hci.Payload;
 namespace Darp.Ble.Hci.Exceptions;
 
 /// <summary> Represents an error caused by an ACL connection being disconnected while an operation was in-flight </summary>
-public sealed class HciConnectionDisconnectedException : HciException
+internal sealed class HciConnectionDisconnectedException : HciException
 {
     /// <summary> Initialize a new <see cref="HciConnectionDisconnectedException"/> </summary>
     /// <param name="connectionHandle"> The disconnected connection handle </param>
