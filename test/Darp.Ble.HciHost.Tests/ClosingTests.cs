@@ -1,3 +1,4 @@
+using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
@@ -109,6 +110,58 @@ public sealed class ClosingTests
         controller.IsClosed.ShouldBeTrue();
         if (isConnecting)
             await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
+    }
+
+    /// <summary> The app ended the connections already, but the controller refused to take their links down </summary>
+    [Fact]
+    public async Task ClosingAnAdapter_TriesOnceMoreToEndTheLinksThatStayedUp()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await ConnectBothRolesAsync(adapter, controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
+        await FailToDisconnectAllAsync(adapter);
+        controller.StartRecording();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 4).WithWatchdog();
+
+        controller.IsClosed.ShouldBeFalse();
+        foreach (ushort handle in (ushort[])[1, 2, 3, 4])
+        {
+            await controller.PushAsync(
+                HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost)
+            );
+        }
+        await closing.WithWatchdog();
+        controller.Commands.Count(opCode => opCode is HciOpCode.HCI_Disconnect).ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task ClosingAnAdapter_GivesUpALinkItCannotEndAfterOneMoreTry()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await ConnectBothRolesAsync(adapter, controller);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
+        await FailToDisconnectAllAsync(adapter);
+        controller.StartRecording();
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        controller.Commands.Count(opCode => opCode is HciOpCode.HCI_Disconnect).ShouldBe(4);
+    }
+
+    private static HciMessage Refused =>
+        FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed);
+
+    private static async Task FailToDisconnectAllAsync(BleAdapter adapter)
+    {
+        foreach (ConnectedPeripheral connection in adapter.Central.Connections)
+            await Should.ThrowAsync<BleException>(connection.DisconnectAsync(Token).WithWatchdog());
+        foreach (ConnectedCentral central in adapter.Peripheral.ConnectedCentrals)
+            await Should.ThrowAsync<BleException>(central.DisconnectAsync(Token).WithWatchdog());
     }
 
     /// <summary> Closing releases the controller while the handler still runs, so the request must not end its link later </summary>

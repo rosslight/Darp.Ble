@@ -44,6 +44,12 @@ public interface IPeripheralDriver
     void SetGapIdentity(string deviceName, AppearanceValues appearance);
 
     /// <summary> Ends the connection of a central </summary>
+    /// <remarks>
+    /// The link may still be up when this fails, so the driver goes on to report its end through
+    /// <see cref="IGattServerSink.OnCentralDisconnected"/>. Unless it did, the core calls this again when the app disconnects
+    /// again or the adapter closes, except when it failed while the adapter closed; never while an earlier call
+    /// for the same central runs, nor after the adapter closed
+    /// </remarks>
     /// <param name="central"> The connection reported to the sink </param>
     /// <param name="cancellationToken"> Cancels waiting for the link to go down </param>
     /// <returns> A task that completes once the link is down; it fails when the link could not be taken down, which <see cref="Connections.ConnectedCentral.DisconnectAsync"/> reports to the app </returns>

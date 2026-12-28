@@ -45,6 +45,9 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
     // The links being taken down that nobody waits for, except closing the adapter
     private readonly List<Task> _takeDowns = [];
 
+    // The links the core never got and the controller did not take down; closing the adapter tries again
+    private readonly List<HciHostConnectionDriver> _stayingUp = [];
+
     public HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer, ILogger logger)
     {
         _device = device;
@@ -234,18 +237,46 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         return start;
     }
 
+    /// <summary> Tries once more to take down the links that nobody waits for and that stayed up; <see cref="DisposeAsync"/> waits for it </summary>
+    public void RetryTakeDowns()
+    {
+        lock (_lock)
+        {
+            // Not here: taking a link down logs and sends a command
+            foreach (HciHostConnectionDriver link in _stayingUp)
+                _takeDowns.Add(Task.Run(() => TakeDownAsync(link)));
+            _stayingUp.Clear();
+        }
+    }
+
     private async Task TakeDownAsync(HciHostConnectionDriver link, Task start)
     {
         await start.ConfigureAwait(false);
         _logger.LogUnownedLink(link.ConnectionHandle);
+        await TakeDownAsync(link).ConfigureAwait(false);
+    }
+
+    private async Task TakeDownAsync(HciHostConnectionDriver link)
+    {
         try
         {
             await link.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
+            AddStayingUp(link);
             // Nobody else learns of it, and closing the adapter goes on
             _logger.LogUnownedLinkStaysUp(link.ConnectionHandle, e);
+        }
+    }
+
+    /// <summary> Closing the adapter tries again to take the link down; the ones that went down since are left out </summary>
+    private void AddStayingUp(HciHostConnectionDriver link)
+    {
+        lock (_lock)
+        {
+            _stayingUp.RemoveAll(stayingUp => stayingUp.IsDown);
+            _stayingUp.Add(link);
         }
     }
 
@@ -401,6 +432,8 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         }
         catch (BleException e)
         {
+            // The caller gets no connection it could disconnect again
+            AddStayingUp(raced);
             return e;
         }
     }

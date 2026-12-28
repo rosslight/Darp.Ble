@@ -30,6 +30,9 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     /// <summary> When set, disposal ends the running operations, then waits until the test completes it </summary>
     public TaskCompletionSource? HoldDispose { get; set; }
 
+    /// <summary> How many disposals fail because the link cannot be taken down; the ones after them succeed </summary>
+    public int FailingDisposals { get; set; }
+
     /// <summary> When set, a discovery that fails tells the driver that the link is lost, which it reports before the discovery ends </summary>
     public DisconnectInfo? LostLinkOfFailedDiscovery { get; set; }
 
@@ -79,8 +82,10 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     public async ValueTask DisposeAsync()
     {
         PendingRequest[] running;
+        bool fails;
         lock (_running)
         {
+            fails = DisposeCount < FailingDisposals;
             DisposeCount++;
             running = [.. _running];
         }
@@ -88,5 +93,7 @@ internal sealed class TestConnectionDriver : IConnectionDriver
             pending.Fail(new IOException("The link is down"));
         if (HoldDispose is not null)
             await HoldDispose.Task.ConfigureAwait(false);
+        if (fails)
+            throw new IOException("The link stays up");
     }
 }

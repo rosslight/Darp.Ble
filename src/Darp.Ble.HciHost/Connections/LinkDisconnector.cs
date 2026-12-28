@@ -113,7 +113,7 @@ internal sealed class LinkDisconnector
         }
         catch (BleException) when (_connection.DisconnectToken.IsCancellationRequested)
         {
-            // The link is down; only its owner, who gave it up before, did not hear of it
+            // The link went down just as the disconnect failed, before its owner heard of it
         }
         catch (Exception e) when (e is BleException or ObjectDisposedException)
         {

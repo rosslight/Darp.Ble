@@ -145,6 +145,7 @@ public sealed class FlowControlTests
         var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         (BleAdapter adapter, RemoteGattCharacteristic characteristic, _) = await ConnectAsync(controller, time: time);
         await using BleAdapter owned = adapter;
+        using var unplug = new Unplug(controller);
         ConnectedPeripheral connection = adapter.Central.Connections.Single();
         controller.CompletePacketsAutomatically = false;
         controller.Hold(HciOpCode.HCI_Disconnect);

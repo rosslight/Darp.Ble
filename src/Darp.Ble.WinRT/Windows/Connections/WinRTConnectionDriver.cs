@@ -30,6 +30,9 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
     private bool _accessGranted;
     private int _ended;
 
+    // Whether the session was told to let the link go, which it refuses once it is closed
+    private bool _isLetGo;
+
     public WinRTConnectionDriver(BluetoothLEDevice device, GattSession session, IConnectionSink sink)
     {
         _device = device;
@@ -171,7 +174,7 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
             _sink.OnDisconnected(new DisconnectInfo(reason));
     }
 
-    /// <summary> Releases this app's part without waiting for the physical link </summary>
+    /// <summary> Releases this app's part without waiting for the physical link; after a failure, another call goes on with it </summary>
     public ValueTask DisposeAsync()
     {
         Interlocked.Exchange(ref _ended, 1);
@@ -182,7 +185,11 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
             characteristic.Detach();
         foreach (WinRTRemoteService service in _services.End())
             service.Dispose();
-        _session.MaintainConnection = false;
+        if (!_isLetGo)
+        {
+            _isLetGo = true;
+            _session.MaintainConnection = false;
+        }
         _session.Dispose();
         _device.Dispose();
         return ValueTask.CompletedTask;

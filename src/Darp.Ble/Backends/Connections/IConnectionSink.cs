@@ -7,7 +7,7 @@ namespace Darp.Ble.Backends;
 [Experimental(Experiments.Backends)]
 public interface IConnectionSink
 {
-    /// <summary> Reports that the link ended without this app asking for it </summary>
+    /// <summary> Reports that the link ended without this app asking for it, or after disposing the driver failed to end it </summary>
     /// <param name="info"> Why it ended </param>
     void OnDisconnected(DisconnectInfo info);
 

@@ -89,12 +89,21 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
         Calls.Add($"identity {deviceName}");
 
     /// <summary> When set, taking a link down waits until the test completes it </summary>
-    public TaskCompletionSource? HoldDisconnect { get; init; }
+    public TaskCompletionSource? HoldDisconnect { get; set; }
+
+    /// <summary> How many disconnects fail because the link cannot be taken down; the ones after them succeed </summary>
+    public int FailingDisconnects { get; set; }
+
+    public int DisconnectCount { get; private set; }
 
     public async Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken)
     {
+        bool fails = DisconnectCount < FailingDisconnects;
+        DisconnectCount++;
         if (HoldDisconnect is not null)
             await HoldDisconnect.Task.ConfigureAwait(false);
+        if (fails)
+            throw new IOException("The link stays up");
         Sink.OnCentralDisconnected(central, new DisconnectInfo(DisconnectReason.LocalRequest));
     }
 }

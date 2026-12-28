@@ -23,7 +23,8 @@ public sealed class BleCentral
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
 
-    // Until their backend released them, so disposal waits for connections whose link is already down too
+    // Until their link is down and their backend released them, so disposal waits for connections whose link is already
+    // down too, and tries again to end the links that stayed up
     private readonly List<ConnectedPeripheral> _connections = [];
 
     // Disposal cancels the connection attempts it admitted and waits for them
@@ -213,7 +214,12 @@ public sealed class BleCentral
         }
         catch (Exception e)
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            // An ATT timeout may have ended it already; nobody asked for another try then
+            Exception? takeDownFailure = await connection
+                .End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true, tryAgain: false)
+                .ConfigureAwait(false);
+            if (takeDownFailure is not null)
+                await KeepStayingUpAsync(connection).ConfigureAwait(false);
             // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly
             if (e is BleException failure)
             {
@@ -226,11 +232,11 @@ public sealed class BleCentral
                 _logger.LogConnectFailed(peer, failed.Kind, _diagnostics.Exception(failed));
                 throw failed;
             }
-            if (e is OperationCanceledException && connection.TakeDownFailure is { } takeDownFailure)
+            if (e is OperationCanceledException && takeDownFailure is not null)
             {
                 throw new OperationCanceledException(
                     "Connecting was cancelled, but the link may still be up",
-                    BleException.TakeDownFailed(takeDownFailure),
+                    BleException.TakeDownFailed(takeDownFailure, canTryAgain: false),
                     cancellationToken
                 );
             }
@@ -238,6 +244,23 @@ public sealed class BleCentral
         }
         _logger.LogConnected(peer);
         return connection;
+    }
+
+    /// <summary> Nobody got the connection, but its link is still up: closing the adapter tries again to end it, unless it closes already </summary>
+    private Task KeepStayingUpAsync(ConnectedPeripheral connection)
+    {
+        lock (_lock)
+        {
+            if (!_closing.IsCancellationRequested)
+            {
+                // The link may have gone down meanwhile; the connection was removed then
+                if (!connection.IsReleased)
+                    _connections.Add(connection);
+                return Task.CompletedTask;
+            }
+        }
+        // Disposal may have looked at the connections already, so the attempt that failed was the last
+        return connection.GiveUpAsync();
     }
 
     internal void Remove(ConnectedPeripheral connection)
@@ -252,7 +275,7 @@ public sealed class BleCentral
         _closing.Cancel();
     }
 
-    /// <summary> Cancels connection attempts in flight and ends every connection, then waits until the attempts returned and the backend released the connections </summary>
+    /// <summary> Cancels connection attempts in flight and ends every connection, then waits until the attempts returned and the backend released the connections. Links that stayed up when their connection ended get one last try </summary>
     internal async Task DisposeAsync()
     {
         CloseAdmission();
@@ -266,7 +289,7 @@ public sealed class BleCentral
         await steps
             .RunAllAsync(
                 connections
-                    .Select<ConnectedPeripheral, Func<Task>>(connection => () => connection.DisposeAsync().AsTask())
+                    .Select<ConnectedPeripheral, Func<Task>>(connection => connection.CloseAsync)
                     .Append(_attempts.CloseAndWaitAsync)
             )
             .ConfigureAwait(false);
