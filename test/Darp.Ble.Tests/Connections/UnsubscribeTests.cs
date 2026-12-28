@@ -49,7 +49,7 @@ public sealed class UnsubscribeTests
         LocalGattCharacteristic level = await HostAsync(adapter);
         TestCentralConnection connection = _driver.ConnectSubscribed(1);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        _driver.Hold(connection);
+        TaskCompletionSource hold = _driver.Hold(connection);
         using var finish = new ManualResetEventSlim();
         // The second one waits for the first
         Task blocking = Task.WhenAll(NotifyAndBlockAsync(), NotifyAndBlockAsync());
@@ -57,13 +57,15 @@ public sealed class UnsubscribeTests
         try
         {
             await Task.Run(() => Subscribe(connection, enabled: false), Token).WithWatchdog();
+            finish.Set();
+            await blocking.WithWatchdog();
         }
         finally
         {
             finish.Set();
+            // A value that was not dropped would keep the adapter from closing
+            hold.SetResult();
         }
-
-        await blocking.WithWatchdog();
 
         async Task NotifyAndBlockAsync()
         {
