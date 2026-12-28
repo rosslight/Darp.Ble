@@ -17,7 +17,13 @@ public interface IPeripheralDriver
     /// <returns> A task that completes once centrals can discover the service </returns>
     Task AddServiceAsync(GattServiceDefinition service, CancellationToken cancellationToken);
 
-    /// <summary> Sends a notification to a central, without an answer </summary>
+    /// <summary> Sends a notification to a central that turned them on, without an answer </summary>
+    /// <remarks>
+    /// The core calls it only for a characteristic the driver reported with <see cref="IGattServerSink.OnSubscriptionChanged"/>
+    /// as on. When the driver reports it as off, the core cancels the notifications that still wait before the report
+    /// returns. One that was just on its way to the driver still arrives, with a token that is cancelled already, and must
+    /// not be sent. So a driver that answers the central's write after the report sends none behind the answer
+    /// </remarks>
     /// <param name="central"> The connection of the central </param>
     /// <param name="characteristic"> The characteristic, as added </param>
     /// <param name="value"> The value; the driver takes what it needs before the task completes. At most the central's

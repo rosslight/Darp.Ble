@@ -47,13 +47,13 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     public Task AddServiceAsync(GattServiceDefinition service, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _database.Add(service);
+        int lastHandle = _database.Add(service);
         HciHostCentralLink[] links;
         lock (_lock)
             links = [.. _links.Values.Where(link => link.IsAnnounced)];
         // Centrals that asked for it learn that the database changed
         foreach (HciHostCentralLink link in links)
-            link.IndicateServiceChanged();
+            link.IndicateServiceChanged(lastHandle);
         return Task.CompletedTask;
     }
 

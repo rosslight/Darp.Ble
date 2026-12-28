@@ -120,7 +120,8 @@ internal sealed class AttributeDatabase
     /// <summary> Appends a service after the existing ones </summary>
     /// <exception cref="InvalidOperationException"> The service is the GATT service, which the adapter serves itself </exception>
     /// <exception cref="NotSupportedException"> A characteristic has an extended properties descriptor </exception>
-    public void Add(GattServiceDefinition service)
+    /// <returns> The last handle of the added service </returns>
+    public int Add(GattServiceDefinition service)
     {
         if (ServiceChangedHandle is not null && service.Uuid == BleUuid.FromUInt16(0x1801))
             throw new InvalidOperationException(
@@ -164,6 +165,7 @@ internal sealed class AttributeDatabase
                 throw new InvalidOperationException("The services need more handles than ATT has");
             Volatile.Write(ref _attributes, [.. attributes]);
             _hash = null;
+            return attributes.Count;
         }
     }
 

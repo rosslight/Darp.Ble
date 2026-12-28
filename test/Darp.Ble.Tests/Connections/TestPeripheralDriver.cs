@@ -60,6 +60,9 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
     /// <summary> Whether a held notification goes on when it is cancelled, like a call into the operating system </summary>
     public bool IgnoresCancellation { get; init; }
 
+    /// <summary> Runs when the core hands a notification over, before anything else happens to it </summary>
+    public Action<ICentralConnectionDriver, CancellationToken>? OnNotify { get; set; }
+
     public async ValueTask NotifyAsync(
         ICentralConnectionDriver central,
         GattCharacteristicDefinition characteristic,
@@ -67,6 +70,7 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
         CancellationToken cancellationToken
     )
     {
+        OnNotify?.Invoke(central, cancellationToken);
         TaskCompletionSource? hold;
         lock (_lock)
             _holds.TryGetValue(central, out hold);

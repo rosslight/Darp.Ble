@@ -339,26 +339,36 @@ public sealed class BlePeripheral
         ConnectedCentral[] recipients;
         lock (_lock)
             recipients = [.. _centrals.Values];
+        // Of all before the first is notified: a central that turns them off and on meanwhile must not get the old value
+        var subscriptions = new CancellationToken[recipients.Length];
+        for (var i = 0; i < recipients.Length; i++)
+            subscriptions[i] = recipients[i].SubscriptionOf(characteristic);
         // Every central starts before any is awaited, so a slow one delays nobody
-        Task[] sends =
-        [
-            .. recipients
-                .Where(central => central.IsSubscribed(characteristic))
-                .Select(central => NotifyOneAsync(central, characteristic, value, cancellationToken)),
-        ];
+        var sends = new Task[recipients.Length];
+        for (var i = 0; i < recipients.Length; i++)
+        {
+            ConnectedCentral central = recipients[i];
+            sends[i] = subscriptions[i].CanBeCanceled
+                ? SkipFailureAsync(
+                    central,
+                    central.NotifyAsync(characteristic, value, subscriptions[i], cancellationToken),
+                    cancellationToken
+                )
+                : Task.CompletedTask;
+        }
         await Task.WhenAll(sends).ConfigureAwait(false);
     }
 
-    private async Task NotifyOneAsync(
+    /// <summary> Waits for the notification of one central; its failure is logged, only the caller's cancellation is thrown </summary>
+    private async Task SkipFailureAsync(
         ConnectedCentral central,
-        GattCharacteristicDefinition characteristic,
-        ReadOnlyMemory<byte> value,
+        ValueTask notifying,
         CancellationToken cancellationToken
     )
     {
         try
         {
-            await central.NotifyAsync(characteristic, value, cancellationToken).ConfigureAwait(false);
+            await notifying.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

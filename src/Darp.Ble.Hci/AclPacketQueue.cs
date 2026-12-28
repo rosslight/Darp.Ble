@@ -204,6 +204,8 @@ internal sealed class AclPacketQueue : IDisposable
                 handedOff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 pending = new Frame(this, frame, length, isAnswer, onHandOff, handedOff);
                 link.Enqueue(pending);
+                // Under the lock, so no other thread can send the frame after its token was cancelled
+                pending.RemoveOnCancellation(cancellationToken, released);
             }
         }
         if (pending is null || handedOff is null)
@@ -212,30 +214,6 @@ internal sealed class AclPacketQueue : IDisposable
             return ValueTask.CompletedTask;
         }
         Pump();
-        // A token cancelled meanwhile runs the callback right here
-        CancellationTokenRegistration registration = cancellationToken.UnsafeRegister(
-            static (state, token) => (state as Frame)?.Cancel(token),
-            pending
-        );
-        CancellationTokenRegistration releasedRegistration = released.UnsafeRegister(
-            static (state, token) => (state as Frame)?.Cancel(token),
-            pending
-        );
-        bool waiting;
-        lock (_lock)
-        {
-            waiting = !pending.IsHandedOff && pending.Node.List is not null;
-            if (waiting)
-            {
-                pending.Registration = registration;
-                pending.ReleasedRegistration = releasedRegistration;
-            }
-        }
-        if (!waiting)
-        {
-            registration.Unregister();
-            releasedRegistration.Unregister();
-        }
         return new ValueTask(handedOff.Task);
     }
 
@@ -507,7 +485,11 @@ internal sealed class AclPacketQueue : IDisposable
             {
                 int index = (_nextLink + i) % _links.Count;
                 Link link = _links[index];
-                if ((answers ? link.Answers : link.Frames).Count == 0)
+                LinkedList<Frame> frames = answers ? link.Answers : link.Frames;
+                // The frame's token may be cancelled while another thread is still about to run the callback that removes it
+                while (frames.First is { Value.IsCancelled: true } cancelled)
+                    cancelled.Value.Cancel();
+                if (frames.Count == 0)
                     continue;
                 _nextLink = (index + 1) % _links.Count;
                 return link;
@@ -525,8 +507,7 @@ internal sealed class AclPacketQueue : IDisposable
                 return false;
             list.Remove(frame.Node);
             // Both tokens may live much longer than the frame, e.g. the connection's
-            frame.Registration.Unregister();
-            frame.ReleasedRegistration.Unregister();
+            frame.StopWatchingTokens();
         }
         ArrayPool<byte>.Shared.Return(frame.Bytes);
         return true;
@@ -647,6 +628,8 @@ internal sealed class AclPacketQueue : IDisposable
         private readonly AclPacketQueue _queue;
         private readonly Action? _onHandOff;
         private readonly TaskCompletionSource? _handedOff;
+        private CancellationTokenRegistration _registration;
+        private CancellationTokenRegistration _releasedRegistration;
 
         public Frame(
             AclPacketQueue queue,
@@ -680,29 +663,55 @@ internal sealed class AclPacketQueue : IDisposable
         /// <summary> Set under the queue's lock when its link went down while it was half sent </summary>
         public bool IsDropped { get; set; }
 
-        public CancellationTokenRegistration Registration { get; set; }
-
-        public CancellationTokenRegistration ReleasedRegistration { get; set; }
+        public bool IsCancelled =>
+            _registration.Token.IsCancellationRequested || _releasedRegistration.Token.IsCancellationRequested;
 
         public void MarkHandedOff() => IsHandedOff = true;
+
+        /// <summary> Under the queue's lock, once the frame is queued: a cancelled token removes it while it waits </summary>
+        public void RemoveOnCancellation(CancellationToken cancellationToken, CancellationToken released)
+        {
+            _registration = cancellationToken.UnsafeRegister(
+                static (state, token) => (state as Frame)?.Cancel(token),
+                this
+            );
+            _releasedRegistration = released.UnsafeRegister(
+                static (state, token) => (state as Frame)?.Cancel(token),
+                this
+            );
+            // A source that is cancelled and disposed while the frame registers drops the registration without a word
+            if (cancellationToken.IsCancellationRequested)
+                Cancel(cancellationToken);
+            // A token cancelled meanwhile removed the frame right here
+            if (Node.List is null)
+                StopWatchingTokens();
+        }
+
+        public void StopWatchingTokens()
+        {
+            _registration.Unregister();
+            _releasedRegistration.Unregister();
+        }
 
         /// <summary> Outside the queue's lock: tells the caller its frame is on its way </summary>
         public void CompleteHandOff()
         {
             _onHandOff?.Invoke();
-            Registration.Unregister();
-            ReleasedRegistration.Unregister();
+            StopWatchingTokens();
             _handedOff?.TrySetResult();
         }
 
         public void Fail(Exception reason)
         {
-            Registration.Unregister();
-            ReleasedRegistration.Unregister();
+            StopWatchingTokens();
             _handedOff?.TrySetException(reason);
         }
 
-        public void Cancel(CancellationToken cancellationToken)
+        /// <summary> Removes the waiting frame whose token is cancelled </summary>
+        public void Cancel() =>
+            Cancel(_registration.Token.IsCancellationRequested ? _registration.Token : _releasedRegistration.Token);
+
+        private void Cancel(CancellationToken cancellationToken)
         {
             if (_queue.TryRemove(this))
                 _handedOff?.TrySetCanceled(cancellationToken);

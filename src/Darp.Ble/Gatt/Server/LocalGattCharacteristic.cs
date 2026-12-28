@@ -69,7 +69,11 @@ public sealed class LocalGattCharacteristic : IHostedAttribute
         return descriptors;
     }
 
-    /// <summary> Sends a notification to a central </summary>
+    /// <summary> Sends a notification to a central that turned notifications on </summary>
+    /// <remarks>
+    /// Completes without sending when the central has notifications off, also when it turns them off while the value still
+    /// waits. Such a value is not sent later either, when the central turns them on again
+    /// </remarks>
     /// <param name="central"> A central connected to the adapter that hosts the characteristic </param>
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted the notification, only the wait ends </param>
@@ -91,6 +95,7 @@ public sealed class LocalGattCharacteristic : IHostedAttribute
     }
 
     /// <summary> Notifies every central that turned notifications on, each independently </summary>
+    /// <remarks> A central that turns them off while the value still waits is skipped, as with <see cref="NotifyAsync"/> </remarks>
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
     /// <returns> A task that completes once the backend accepted the notification for every central; a central whose
