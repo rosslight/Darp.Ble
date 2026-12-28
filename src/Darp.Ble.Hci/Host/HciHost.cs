@@ -50,10 +50,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // for the controller's next report. After a reset there is room for one
     private bool _hasRoom = true;
 
-    // Counts the reports, so a command the transport refused gives its room back only if no report came since
+    // Counts the reports, so a command that was not sent after all gives its room back only if no report came since
     private int _roomReports;
 
-    // Completes with the next report
+    // Completes once the room of the next report is noted
     private TaskCompletionSource _nextReport = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // The commands the controller still has to answer: the one in flight and those that timed out, with the time their

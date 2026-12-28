@@ -640,11 +640,9 @@ public sealed class CommandFlowTests
         {
             if (!isRetrying)
                 return;
-            if (entry.Message.Contains("RANDOM_ADDRESS_COMMAND", StringComparison.Ordinal))
-            {
-                if (!isRefusedByTransport && sending.TrySetResult())
-                    Fail();
-            }
+            bool isCommand = entry.Message.Contains("RANDOM_ADDRESS_COMMAND", StringComparison.Ordinal);
+            if (isCommand && !isRefusedByTransport && sending.TrySetResult())
+                FailAfter(failSending);
             else if (entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal) && answering.TrySetResult())
             {
                 goOnAnswering.Wait(Watchdog, CancellationToken.None);
@@ -659,7 +657,7 @@ public sealed class CommandFlowTests
             controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ =>
             {
                 sending.TrySetResult();
-                Fail();
+                FailAfter(failSending);
                 return [];
             });
         }
@@ -668,9 +666,8 @@ public sealed class CommandFlowTests
         Task retry = Task.Run(() => SetRandomAddressAsync(device, 2), Token);
         await sending.Task.WaitAsync(Watchdog, Token);
         // The earlier command's answer, Command Disallowed
-        Task answer = controller.PushAsync(
-            HciMessage.CommandCompleteEventToHost(hasAnswerRoom ? "0105200C" : "0005200C")
-        );
+        string lateAnswer = hasAnswerRoom ? "0105200C" : "0005200C";
+        Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost(lateAnswer));
         await answering.Task.WaitAsync(Watchdog, Token);
         failSending.Set();
         await Should.ThrowAsync<Exception>(retry.WaitAsync(Watchdog, Token));
@@ -690,12 +687,12 @@ public sealed class CommandFlowTests
         sentWhileAnswering.ShouldBe(0);
         if (!hasAnswerRoom)
             sentAfterwards.ShouldBe(0);
+    }
 
-        void Fail()
-        {
-            failSending.Wait(Watchdog, CancellationToken.None);
-            throw new InvalidOperationException("Sending failed");
-        }
+    private static void FailAfter(ManualResetEventSlim mayFail)
+    {
+        mayFail.Wait(Watchdog, CancellationToken.None);
+        throw new InvalidOperationException("Sending failed");
     }
 
     /// <summary> The controller reported room before the answer, and the sender goes on before the host is done with it </summary>
