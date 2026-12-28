@@ -32,6 +32,9 @@ internal sealed class EarlyAclData(TimeProvider timeProvider, ILogger? logger)
     // In the order they arrived
     private readonly Queue<(HciAclPacket Packet, long ReceivedAt)> _packets = [];
 
+    // Reach no link, and are not logged yet
+    private readonly Queue<HciAclPacket> _dropped = [];
+
     // When the last link on a handle ended
     private readonly Dictionary<ushort, long> _linkEnds = [];
 
@@ -43,11 +46,22 @@ internal sealed class EarlyAclData(TimeProvider timeProvider, ILogger? logger)
             || (_linkEnds.TryGetValue(packet.ConnectionHandle, out long endedAt) && !IsOver(endedAt))
         )
         {
-            LogDropped(packet);
+            Drop(packet);
             return;
         }
-        _logger?.LogAclPacketBeforeConnection(packet.ConnectionHandle);
+        // Before the log, as the app's logger takes time that would not count
         _packets.Enqueue((packet, _timeProvider.GetTimestamp()));
+        _logger?.LogAclPacketBeforeConnection(packet.ConnectionHandle);
+    }
+
+    /// <summary> Drops a packet, which <see cref="LogDropped"/> logs </summary>
+    public void Drop(HciAclPacket packet) => _dropped.Enqueue(packet);
+
+    /// <summary> Drops all packets, as their links are gone </summary>
+    public void DropAll()
+    {
+        while (_packets.TryDequeue(out (HciAclPacket Packet, long ReceivedAt) next))
+            Drop(next.Packet);
     }
 
     /// <summary> Drops the packets whose link did not come up in time; called with every packet, so without a timer </summary>
@@ -56,7 +70,7 @@ internal sealed class EarlyAclData(TimeProvider timeProvider, ILogger? logger)
         while (_packets.TryPeek(out (HciAclPacket Packet, long ReceivedAt) oldest) && IsOver(oldest.ReceivedAt))
         {
             _packets.Dequeue();
-            LogDropped(oldest.Packet);
+            Drop(oldest.Packet);
         }
     }
 
@@ -81,15 +95,21 @@ internal sealed class EarlyAclData(TimeProvider timeProvider, ILogger? logger)
     {
         _linkEnds[connectionHandle] = _timeProvider.GetTimestamp();
         foreach (HciAclPacket packet in Take(connectionHandle))
-            LogDropped(packet);
+            Drop(packet);
     }
 
-    /// <summary> Logs a packet that reaches no link </summary>
-    public void LogDropped(HciAclPacket packet)
+    /// <summary>
+    /// Logs the packets that were dropped. Comes once a received packet was handled: the app's logger takes time, in which
+    /// a command may go that the received packet would have held back
+    /// </summary>
+    public void LogDropped()
     {
-        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+        while (_dropped.TryDequeue(out HciAclPacket packet))
         {
-            _logger?.LogAclPacketWithoutConnection(packet.ConnectionHandle);
+            using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+            {
+                _logger?.LogAclPacketWithoutConnection(packet.ConnectionHandle);
+            }
         }
     }
 
