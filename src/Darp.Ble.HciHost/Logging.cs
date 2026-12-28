@@ -1,4 +1,3 @@
-using Darp.Ble.HciHost.Gap;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.HciHost;
@@ -38,18 +37,6 @@ internal static partial class Logging
     );
 
     [LoggerMessage(
-        EventId = 2112,
-        EventName = "LeftoverAdvertisingSetStays",
-        Level = LogLevel.Warning,
-        Message = "Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise"
-    )]
-    public static partial void LogLeftoverAdvertisingSetStays(
-        this ILogger logger,
-        byte advertisingHandle,
-        Exception exception
-    );
-
-    [LoggerMessage(
         EventId = 2120,
         EventName = "StalledLink",
         Level = LogLevel.Warning,
@@ -64,17 +51,4 @@ internal static partial class Logging
         Message = "The stalled link 0x{ConnectionHandle:X3} could not be taken down and still holds buffers in the controller"
     )]
     public static partial void LogStalledLinkStaysUp(this ILogger logger, ushort connectionHandle, Exception exception);
-
-    [LoggerMessage(
-        EventId = 2135,
-        EventName = "AdvertisingSettingNotPutBack",
-        Level = LogLevel.Warning,
-        Message = "Advertising set {AdvertisingHandle} did not take a new {Setting}, and the earlier one could not be put back; until it starts again, what it advertises with is unknown"
-    )]
-    public static partial void LogAdvertisingSettingNotPutBack(
-        this ILogger logger,
-        byte advertisingHandle,
-        HciHostAdvertisingSetDriver.Setting setting,
-        Exception exception
-    );
 }

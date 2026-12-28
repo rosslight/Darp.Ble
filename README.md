@@ -135,7 +135,7 @@ The [examples](https://github.com/rosslight/Darp.Ble/tree/main/examples) are sin
 ### Scan
 
 `adapter.Observer.ScanAsync()` scans while you enumerate it. Every call has its own queue, so a slow loop only delays itself, and all scans of an adapter share one radio scan.
-Ending the loop, cancelling the token, or disposing the adapter ends the scan; a radio that cannot stop is only logged. The radio settings belong to the observer and apply to every scan. Settings the radio does not take while it scans throw, and the scans go on with the earlier ones.
+Ending the loop, cancelling the token, or disposing the adapter ends the scan; a radio that cannot stop is only logged. The radio settings belong to the observer and apply to every scan. Settings the radio does not take while it scans throw and end every scan; the next one runs with the earlier settings.
 
 ```csharp
 await adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active });
@@ -149,7 +149,8 @@ A queue holds 10,000 advertisements and drops the oldest when full. `ScanAsync(n
 ### Advertise
 
 `adapter.Broadcaster.StartAdvertisingAsync(data, interval)` starts an advertising set right away; `CreateAdvertisingSetAsync(parameters, data)` creates one to start later. Disposing the set stops advertising and only logs when that fails; `StopAsync` throws.
-The data can change while the set advertises. `SetAdvertisingParametersAndRestartAsync` restarts it with other parameters, and a change that is refused leaves it advertising as before. Stop the set to change its address.
+The data can change while the set advertises. `SetAdvertisingParametersAndRestartAsync` restarts it with other parameters; stop the set to change its address.
+A change that is refused throws, and nothing is put back: after refused parameters the set is off until `StartAsync`, and after refused data it may advertise without any.
 
 ```csharp
 await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertisingAsync(

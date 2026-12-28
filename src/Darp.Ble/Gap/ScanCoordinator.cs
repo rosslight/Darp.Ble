@@ -43,16 +43,12 @@ internal sealed class ScanCoordinator(
     // Guards the fields below; Parameters is written under it too, while the app may read it at any time
     private readonly SemaphoreSlim _commands = new(1, 1);
 
-    // Once a start was attempted, the radio counts as scanning until a stop succeeded. A start stops first while it
-    // is set, so the driver never starts twice, even after a failed run or a failed stop
+    // Whether the driver accepted a start, and no stop since; a start that failed leaves the radio off. A start stops
+    // first while it is set, so the driver never starts twice, even after a failed run or a failed stop
     private bool _radioMayScan;
 
     // Overlapping connects each hold a pause; the radio scans again only once the last one resumed
     private int _pauses;
-
-    // The settings the paused scans ran with, or null when nothing scanned. The scans go on with them when the radio
-    // does not take the ones the app set during the pause
-    private BleScanParameters? _pausedParameters;
 
     public BleScanParameters Parameters { get; private set; } = new();
 
@@ -127,7 +123,6 @@ internal sealed class ScanCoordinator(
         await _commands.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            BleScanParameters previous = Parameters;
             bool isScanning;
             lock (_lock)
             {
@@ -140,7 +135,7 @@ internal sealed class ScanCoordinator(
                 Parameters = parameters;
                 return;
             }
-            _logger.LogScanReconfigured(previous, parameters);
+            _logger.LogScanReconfigured(Parameters, parameters);
             bool goesOn;
             try
             {
@@ -148,7 +143,7 @@ internal sealed class ScanCoordinator(
             }
             catch (Exception e)
             {
-                await GoOnWithAsync(previous, refused: parameters, e).ConfigureAwait(false);
+                FailListeners(e);
                 throw;
             }
             if (goesOn)
@@ -171,8 +166,6 @@ internal sealed class ScanCoordinator(
             lock (_lock)
             {
                 run = _pauses == 0 ? _run : null;
-                if (_pauses == 0)
-                    _pausedParameters = run is null ? null : Parameters;
                 // Reports of the stopped run are ignored from here on
                 _run = null;
             }
@@ -217,11 +210,6 @@ internal sealed class ScanCoordinator(
             try
             {
                 await StartRadioAsync(Parameters, run, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception e) when (_pausedParameters is { } previous && previous != Parameters)
-            {
-                await GoOnWithAsync(previous, refused: Parameters, e).ConfigureAwait(false);
-                return;
             }
             catch (Exception e)
             {
@@ -303,8 +291,8 @@ internal sealed class ScanCoordinator(
 
     private async Task StartRadioAsync(BleScanParameters parameters, RadioRun run, CancellationToken cancellationToken)
     {
-        _radioMayScan = true;
         await _driver.StartScanAsync(parameters, run, cancellationToken).ConfigureAwait(false);
+        _radioMayScan = true;
     }
 
     /// <summary> Restarts the radio with other settings for the running scans; only called under <see cref="_commands"/> </summary>
@@ -325,35 +313,6 @@ internal sealed class ScanCoordinator(
             await StartRadioAsync(parameters, run, CancellationToken.None).ConfigureAwait(false);
         Parameters = parameters;
         return isScanning;
-    }
-
-    /// <summary> The radio did not take new settings: the scans go on with the earlier ones, or end with the error when that fails too </summary>
-    private async Task GoOnWithAsync(BleScanParameters previous, BleScanParameters refused, Exception refusal)
-    {
-        Parameters = previous;
-        bool goesOn;
-        try
-        {
-            goesOn = await RestartRadioAsync(previous).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            lock (_lock)
-                _run = null;
-            FailListeners(e);
-            // The scans end with the second failure, so the log says why they had to restart
-            _logger.LogScanFailed(refusal);
-            return;
-        }
-        if (goesOn)
-        {
-            _logger.LogScanStarted(previous.ScanType);
-            _logger.LogScanSettingsRefused(refused, previous, refusal);
-        }
-        else
-        {
-            _logger.LogScanFailed(refusal);
-        }
     }
 
     /// <summary> Stops the radio if it may still scan; only called under <see cref="_commands"/> </summary>
@@ -422,6 +381,7 @@ internal sealed class ScanCoordinator(
         ItemQueue<IGapAdvertisement>[] listeners;
         lock (_lock)
         {
+            _run = null;
             listeners = _listeners;
             _listeners = [];
         }

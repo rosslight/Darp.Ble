@@ -115,82 +115,30 @@ public sealed class BleBroadcasterTests
         _driver.Sets[0].Calls.ShouldBe(["parameters"]);
     }
 
-    [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenItCannotGoOnAsBeforeEither_LeavesTheSetStopped()
+    [Theory]
+    [InlineData("parameters", false)]
+    [InlineData("start", true)]
+    public async Task SetAdvertisingParametersAndRestartAsync_WhenItIsRefused_LeavesTheSetStoppedWithWhatTheBackendTook(
+        string refused,
+        bool hasNewParameters
+    )
     {
-        var loggerFactory = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await OpenAsync(loggerFactory: loggerFactory);
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        _driver.Failing.Add("start");
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
-        );
-        _driver.Failing.Clear();
+        await using BleAdapter adapter = await OpenAsync();
+        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
         await set.StartAsync(Token);
-
-        // Starting with the earlier parameters fails too
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters", "stop", "start"]);
-        set.Parameters.MinPrimaryAdvertisingInterval.ShouldBe(TimeSpan.FromSeconds(1));
-        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1205).ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsBeforeTheStartFails_LeavesTheSetStopped()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        AdvertisingParameters earlier = set.Parameters;
-        TestAdvertisingSetDriver driver = _driver.Sets[0];
-        _driver.Failing.Add("start");
-        driver.OnStarting = () =>
-        {
-            driver.Sink.OnStoppedByConnection();
-            // Starting it again would work, but the connection stopped the set
-            driver.OnStarting = () => _driver.Failing.Clear();
-        };
+        _driver.Failing.Add(refused);
 
         await Should.ThrowAsync<InvalidOperationException>(() =>
             set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
         );
 
-        driver.Calls.ShouldBe(["start", "stop", "parameters", "stop", "parameters"]);
-        set.Parameters.ShouldBe(earlier);
-    }
-
-    [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenACentralConnectsWhileTheChangeIsUndone_LeavesTheSetStopped()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        TestAdvertisingSetDriver driver = _driver.Sets[0];
-        _driver.Failing.Add("start");
-        // The stop after the start that failed
-        driver.OnStarting = () =>
-            driver.OnStopping = () =>
-            {
-                driver.Sink.OnStoppedByConnection();
-                driver.OnStarting = null;
-                _driver.Failing.Clear();
-            };
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
-        );
-
-        driver.Calls.Count(call => call is "start").ShouldBe(1);
+        _driver.Failing.Clear();
+        set.Parameters.ShouldBe(hasNewParameters ? Fast : Slow);
+        // Only starts a set again that advertised
+        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
+        _driver.Sets[0].Calls.Count(call => call is "start").ShouldBe(1);
+        await set.StartAsync(Token);
+        _driver.Sets[0].Calls[^1].ShouldBe("start");
     }
 
     [Theory]
@@ -209,12 +157,12 @@ public sealed class BleBroadcasterTests
         using var cancellation = new CancellationTokenSource();
         Task changing = set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token);
         await cancellation.CancelAsync();
-        // Advertising as before, which does not end either
+        // The caller cannot end it once it began
         changing.IsCompleted.ShouldBeFalse();
 
         await (closesAdapter ? adapter.DisposeAsync() : set.DisposeAsync()).AsTask().WithWatchdog();
 
-        await Should.ThrowAsync<OperationCanceledException>(changing.WithWatchdog());
+        await Should.ThrowAsync<ObjectDisposedException>(changing.WithWatchdog());
         _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
     }
 
@@ -234,12 +182,8 @@ public sealed class BleBroadcasterTests
         var starts = 0;
         _driver.Sets[0].OnStarting = () => Interlocked.Increment(ref starts);
         _driver.Sets[0].StartHangs = true;
-        using var cancellation = new CancellationTokenSource();
         Task app = Task.Run(ChangeAndCloseAsync, Token);
         await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 1);
-        await cancellation.CancelAsync();
-        // Advertising as before, which does not end either
-        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 2);
 
         await Task.Run(CloseAsync, Token).WithWatchdog();
 
@@ -252,31 +196,11 @@ public sealed class BleBroadcasterTests
         {
             try
             {
-                await set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token).ConfigureAwait(false);
+                await set.SetAdvertisingParametersAndRestartAsync(Fast, Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             await CloseAsync().ConfigureAwait(false);
         }
-    }
-
-    [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_WhenTheEarlierParametersAreRefusedToo_ShowsTheNewOnes()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        _driver.Failing.Add("start");
-        _driver.Sets[0].OnStarting = () => _driver.Failing.Add("parameters");
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(Fast, Token)
-        );
-
-        set.Parameters.ShouldBe(Fast);
-        _driver.Failing.Clear();
     }
 
     [Fact]
@@ -527,39 +451,6 @@ public sealed class BleBroadcasterTests
         observer.HoldStop.SetResult();
         await disposing;
         (await scanning).ShouldBeFalse();
-    }
-
-    /// <summary> Nothing else would start the set again. A cancellation that nobody asked for is a failure like any other </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ASetThatCouldNotGoOnAfterAChange_IsStartedAgain_OnceTheBackendAllowsIt(bool isCancellation)
-    {
-        var time = new FakeTimeProvider();
-        await using BleAdapter adapter = await OpenAsync(timeProvider: time);
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            autoRestart: true,
-            cancellationToken: Token
-        );
-        var starts = 0;
-        // The start of the change, the one that puts the set back, and two restarts
-        _driver.Sets[0].OnStarting = () =>
-        {
-            if (Interlocked.Increment(ref starts) <= 4)
-                throw isCancellation ? new OperationCanceledException() : new BleException("The controller is busy");
-        };
-
-        await Should.ThrowAsync<Exception>(() => set.SetAdvertisingParametersAndRestartAsync(Fast, Token));
-        await Watchdog.UntilAsync(
-            () => Volatile.Read(ref starts) is 5,
-            step: () => time.Advance(TimeSpan.FromSeconds(0.5))
-        );
-        // Runs after the restart
-        await set.SetAdvertisingDataAsync(AdvertisingData.Empty, Token);
-
-        _driver.Sets[0].Calls[^2..].ShouldBe(["start", "data"]);
     }
 
     /// <summary> A set that advertised until a stop failed; the next stop works </summary>

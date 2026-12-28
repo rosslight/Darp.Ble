@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Darp.Ble.HciHost.Gap;
 
 /// <summary> Creates advertising sets on the controller's advertising handles </summary>
-internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAsyncDisposable
+internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDisposable
 {
     // One command carries at most 251 bytes; longer data would need fragments, which no app uses
     private const int MaxDataPerCommand = 251;
@@ -26,12 +26,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     private readonly Lock _lock = new();
     private readonly int _numberOfSets;
 
-    // The sets the controller may hold, by handle. A handle is free once the controller removed its set
+    // The sets of the app, by handle. Assumes that the controller stops and removes a set when asked. One it keeps is not
+    // tracked: the next set takes over its handle, and while the old one advertises the controller refuses to create that
     private readonly Dictionary<byte, HciHostAdvertisingSetDriver> _sets = [];
-
-    // Those of the sets above the app is done with, but the controller did not remove. They may still advertise, so
-    // removing them is tried again before the next set is created and when the adapter closes
-    private readonly List<HciHostAdvertisingSetDriver> _leftovers = [];
 
     public HciHostBroadcasterDriver(
         HciDevice device,
@@ -58,10 +55,10 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         CancellationToken cancellationToken
     )
     {
-        HciHostAdvertisingSetDriver.CheckLength(data, _maxDataLength, nameof(data));
+        BleEventType type = parameters.Type;
+        HciHostAdvertisingSetDriver.CheckLength(data, type, _maxDataLength, nameof(data));
         if (scanResponseData is not null)
-            HciHostAdvertisingSetDriver.CheckLength(scanResponseData, _maxDataLength, nameof(scanResponseData));
-        await RemoveLeftoversAsync(cancellationToken).ConfigureAwait(false);
+            HciHostAdvertisingSetDriver.CheckLength(scanResponseData, type, _maxDataLength, nameof(scanResponseData));
         HciHostAdvertisingSetDriver set = AddSet(sink);
         try
         {
@@ -98,54 +95,16 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 handle++;
             if (handle >= _numberOfSets)
                 throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
-            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, RemoveAsync, _logger);
+            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, FreeHandle);
             _sets[handle] = set;
             return set;
         }
     }
 
-    /// <summary> Removes a set the app is done with; while the controller may still hold it, it keeps its handle </summary>
-    private async Task RemoveAsync(HciHostAdvertisingSetDriver set, CancellationToken cancellationToken)
+    private void FreeHandle(byte handle)
     {
-        try
-        {
-            await set.RemoveFromControllerAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            lock (_lock)
-                _leftovers.Add(set);
-            throw;
-        }
         lock (_lock)
-            _sets.Remove(set.Handle);
-    }
-
-    /// <summary> Tries again to remove the sets the controller did not remove; a failure is only logged </summary>
-    private async Task RemoveLeftoversAsync(CancellationToken cancellationToken)
-    {
-        HciHostAdvertisingSetDriver[] leftovers;
-        lock (_lock)
-        {
-            // Taken, so creating another set meanwhile does not remove them too
-            leftovers = [.. _leftovers];
-            _leftovers.Clear();
-        }
-        foreach (HciHostAdvertisingSetDriver set in leftovers)
-        {
-            try
-            {
-                await RemoveAsync(set, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The caller gave up; the set stays a leftover
-            }
-            catch (Exception e)
-            {
-                _logger.LogLeftoverAdvertisingSetStays(set.Handle, e);
-            }
-        }
+            _sets.Remove(handle);
     }
 
     [MessageSink]
@@ -171,16 +130,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set.OnTransportFailed(args.Exception);
     }
 
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
-        try
-        {
-            await RemoveLeftoversAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            _device.Host.TransportFailed -= OnTransportFailed;
-            _subscription.Dispose();
-        }
+        _device.Host.TransportFailed -= OnTransportFailed;
+        _subscription.Dispose();
     }
 }

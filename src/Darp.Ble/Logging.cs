@@ -96,19 +96,6 @@ internal static partial class Logging
     public static partial void LogScanStopFailed(this ILogger logger, Exception exception);
 
     [LoggerMessage(
-        EventId = 1106,
-        EventName = "ScanSettingsRefused",
-        Level = LogLevel.Warning,
-        Message = "The scan settings could not change to {Refused}; the scans go on with {Current}"
-    )]
-    public static partial void LogScanSettingsRefused(
-        this ILogger logger,
-        BleScanParameters refused,
-        BleScanParameters current,
-        Exception exception
-    );
-
-    [LoggerMessage(
         EventId = 1200,
         EventName = "AdvertisingStarted",
         Level = LogLevel.Debug,
@@ -155,14 +142,6 @@ internal static partial class Logging
         BleAddress address,
         Exception exception
     );
-
-    [LoggerMessage(
-        EventId = 1205,
-        EventName = "AdvertisingNotResumed",
-        Level = LogLevel.Warning,
-        Message = "The parameters of advertising set {Address} could not change, and the set could not go on with the earlier ones"
-    )]
-    public static partial void LogAdvertisingNotResumed(this ILogger logger, BleAddress address, Exception exception);
 
     [LoggerMessage(
         EventId = 1300,
