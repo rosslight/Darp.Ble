@@ -19,6 +19,9 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> How many disposals of each connection fail </summary>
     public int FailingDisposals { get; init; }
 
+    /// <summary> When set, disposing each connection waits until the test completes it </summary>
+    public TaskCompletionSource? HoldDispose { get; init; }
+
     /// <summary> Runs once the link is up, before the core gets the connection </summary>
     public Action? OnConnected { get; init; }
 
@@ -52,7 +55,11 @@ internal sealed class TestCentralDriver : ICentralDriver
         {
             throw new OperationCanceledException("Not taken back", NotTakenBack, cancellationToken);
         }
-        var connection = new TestConnectionDriver(sink) { FailingDisposals = FailingDisposals };
+        var connection = new TestConnectionDriver(sink)
+        {
+            FailingDisposals = FailingDisposals,
+            HoldDispose = HoldDispose,
+        };
         _connected.TrySetResult(connection);
         OnConnected?.Invoke();
         return connection;

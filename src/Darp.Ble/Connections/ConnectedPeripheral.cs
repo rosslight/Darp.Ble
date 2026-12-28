@@ -16,7 +16,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     private readonly IConnectionDriver _driver;
     private readonly ILogger _logger;
 
-    // Completes when the link is down: at once when the driver reports it lost, else once the driver took it down
+    // Completes when the connection ended for the app: at once when the driver reports the link lost, else once the driver
+    // took the link down or failed to
     private readonly TaskCompletionSource<DisconnectInfo> _disconnected = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -156,8 +157,11 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     internal async Task CloseAsync()
     {
         await TakeDownAsync().ConfigureAwait(false);
-        await _takeDown.CloseAsync().ConfigureAwait(false);
+        await GiveUpAsync().ConfigureAwait(false);
     }
+
+    /// <summary> Leaves a link that stayed up as it is: its driver is not called any more, also when the link goes down later </summary>
+    internal Task GiveUpAsync() => _takeDown.CloseAsync();
 
     /// <summary> Whether the link is down and the driver was released </summary>
     internal bool IsReleased => _takeDown.IsDone;
@@ -306,6 +310,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown)
     {
         bool isFirst;
+        Task<Exception?> attempt;
         lock (_lock)
         {
             isFirst = _ending is null;
@@ -313,12 +318,12 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             // Together with the end: whoever sees that the connection ended must not take a link down that is down already
             if (!takeLinkDown)
                 _takeDown.MarkReportedDown();
+            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app
+            attempt = _takeDown.RunAsync();
         }
+        // Only the link is left: one that stayed up is asked to end again, or it went down by itself
         if (!isFirst)
-        {
-            // A link that stayed up may be asked to end again, or it went down by itself
-            return _takeDown.RunAsync();
-        }
+            return attempt;
         // A lost link is down already: code that catches the failures below sees the end everywhere
         var steps = new DisposalSteps();
         if (!takeLinkDown)
@@ -332,7 +337,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         foreach (NotificationChannel channel in channels)
             channel.End(info);
         _endedForApp.SetResult(info);
-        Task<Exception?> attempt = _takeDown.RunAsync();
         steps.ThrowIfAnyFailed();
         return attempt;
     }
@@ -361,7 +365,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         }
     }
 
-    /// <summary> The link is down: the connection no longer counts as open and leaves the central's connections </summary>
+    /// <summary> The link is down, or the driver failed to take it down: the connection no longer counts as open and leaves the central's connections </summary>
     private void OnLinkDown(DisconnectInfo info)
     {
         bool counted;

@@ -216,7 +216,7 @@ public sealed class BleCentral
         {
             Exception? takeDownFailure = await connection.TakeDownAsync().ConfigureAwait(false);
             if (takeDownFailure is not null)
-                AddStayingUp(connection);
+                await KeepStayingUpAsync(connection).ConfigureAwait(false);
             // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly
             if (e is BleException failure)
             {
@@ -243,15 +243,21 @@ public sealed class BleCentral
         return connection;
     }
 
-    /// <summary> Nobody got the connection, but its link is still up: closing the adapter tries again to end it </summary>
-    private void AddStayingUp(ConnectedPeripheral connection)
+    /// <summary> Nobody got the connection, but its link is still up: closing the adapter tries again to end it, unless it closes already </summary>
+    private Task KeepStayingUpAsync(ConnectedPeripheral connection)
     {
         lock (_lock)
         {
-            // The link may have gone down meanwhile; the connection was removed then
-            if (!connection.IsReleased)
-                _connections.Add(connection);
+            if (!_closing.IsCancellationRequested)
+            {
+                // The link may have gone down meanwhile; the connection was removed then
+                if (!connection.IsReleased)
+                    _connections.Add(connection);
+                return Task.CompletedTask;
+            }
         }
+        // Disposal may have looked at the connections already, so the attempt that failed was the last
+        return connection.GiveUpAsync();
     }
 
     internal void Remove(ConnectedPeripheral connection)

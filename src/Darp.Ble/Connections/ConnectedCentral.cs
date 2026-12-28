@@ -22,13 +22,17 @@ public sealed class ConnectedCentral
     private readonly TimeProvider _timeProvider;
     private readonly DiagnosticsSettings _diagnostics;
 
-    // Completes when the link is down. Its handlers may still be returning then, so a handler can await it
+    // Completes when the link is down or the driver failed to take it down. Its handlers may still be returning then, so a
+    // handler can await it
     private readonly TaskCompletionSource<DisconnectInfo> _disconnected = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
     // Takes the link down through the driver
     private readonly LinkTakeDown _takeDown;
+
+    // Completes once no handler or notification starts any more and the ones running were cancelled; the link goes down only then
+    private readonly TaskCompletionSource _endedForApp = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // Completes after _disconnected did, the handlers returned and the states were disposed; adapter disposal waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -423,6 +427,7 @@ public sealed class ConnectedCentral
     internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown)
     {
         bool isFirst;
+        Task<Exception?> attempt;
         lock (_lock)
         {
             isFirst = _ending is null;
@@ -430,12 +435,12 @@ public sealed class ConnectedCentral
             // Together with the end: whoever sees that the connection ended must not take a link down that is down already
             if (!takeLinkDown)
                 _takeDown.MarkReportedDown();
+            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app
+            attempt = _takeDown.RunAsync();
         }
+        // Only the link is left: one that stayed up is asked to end again, or it went down by itself
         if (!isFirst)
-        {
-            // A link that stayed up may be asked to end again, or it went down by itself
-            return _takeDown.RunAsync();
-        }
+            return attempt;
         // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
         // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification
         // before that, when it notices the lost link first. Only the callbacks run later, on another thread
@@ -449,7 +454,7 @@ public sealed class ConnectedCentral
             SlowHandlerWarning,
             Timeout.InfiniteTimeSpan
         );
-        Task<Exception?> attempt = _takeDown.RunAsync();
+        _endedForApp.SetResult();
         // Off the caller's thread: the driver reports a disconnect from its own loop
         _ = Task.Run(() => TeardownAsync(info, attempt, handlersReturned, slowHandlers));
         return attempt;
@@ -507,6 +512,7 @@ public sealed class ConnectedCentral
 
     private async Task TakeLinkDownAsync(LinkTakeDown takeDown)
     {
+        await _endedForApp.Task.ConfigureAwait(false);
         if (takeDown.IsReportedDown)
             return;
         try

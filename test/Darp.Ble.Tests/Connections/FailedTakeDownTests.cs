@@ -176,16 +176,104 @@ public sealed class FailedTakeDownTests
         using var cancel = new CancellationTokenSource();
         var central = new TestCentralDriver { FailingDisposals = 1, OnConnected = cancel.Cancel };
         await using BleAdapter adapter = await OpenAsync(central);
-        await Should.ThrowAsync<OperationCanceledException>(
+        Exception? cancelled = await Record.ExceptionAsync(() =>
             adapter
                 .Central.ConnectAsync(new BleAddress(BleAddressType.Public, (UInt48)1), cancellationToken: cancel.Token)
                 .WithWatchdog()
         );
+        cancelled.ShouldBeAssignableTo<OperationCanceledException>();
+        // There is no connection the app could disconnect again
+        cancelled?.InnerException.ShouldBeOfType<BleException>().IsTransient.ShouldBeFalse();
         adapter.Central.Connections.ShouldBeEmpty();
 
         await adapter.DisposeAsync().AsTask().WithWatchdog();
 
         (await central.Connection).DisposeCount.ShouldBe(2);
+    }
+
+    /// <summary> The disconnect that failed ran while the adapter closed, so it was the last one </summary>
+    [Fact]
+    public async Task ALinkThatStaysUpWhileTheAdapterCloses_IsNotTouchedAfterwards()
+    {
+        using var cancel = new CancellationTokenSource();
+        var hold = new TaskCompletionSource();
+        var central = new TestCentralDriver
+        {
+            FailingDisposals = 1,
+            HoldDispose = hold,
+            OnConnected = cancel.Cancel,
+        };
+        BleAdapter adapter = await OpenAsync(central);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            new BleAddress(BleAddressType.Public, (UInt48)1),
+            cancellationToken: cancel.Token
+        );
+        TestConnectionDriver driver = await central.Connection;
+        await Watchdog.UntilAsync(() => driver.DisposeCount == 1);
+        Task closing = adapter.DisposeAsync().AsTask();
+        hold.SetResult();
+        await Should.ThrowAsync<OperationCanceledException>(connecting.WithWatchdog());
+        await closing.WithWatchdog();
+
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+
+        // Another disposal would start on another thread
+        await Task.Delay(50, Token);
+        driver.DisposeCount.ShouldBe(1);
+    }
+
+    /// <summary> Calls at the same time share one attempt, also when the second comes while the first still ends the connection </summary>
+    [Fact]
+    public async Task DisconnectingACentralWhileAnotherCallEndsIt_SharesItsAttempt()
+    {
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = 1 };
+        var time = new CallbackTimeProvider();
+        await using BleAdapter adapter = await HostAsync(peripheral, time);
+        peripheral.ConnectSubscribed(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task? second = null;
+        int early = 0;
+        time.OnCreateTimer = () =>
+        {
+            if (second is not null)
+                return;
+            second = central.DisconnectAsync(Token);
+            // Long enough for an attempt that does not wait for the first call to fail
+            Thread.Sleep(100);
+            early = peripheral.DisconnectCount;
+        };
+
+        await Should.ThrowAsync<BleException>(central.DisconnectAsync(Token).WithWatchdog());
+
+        await Should.ThrowAsync<BleException>(second.ShouldNotBeNull().WithWatchdog());
+        // The link goes down only after the first call cancelled what runs on it
+        early.ShouldBe(0);
+        peripheral.DisconnectCount.ShouldBe(1);
+    }
+
+    /// <summary> The adapter lets go of a connection then, so it must hear of it, but only once the link is down </summary>
+    [Fact]
+    public async Task TakingALinkDown_TellsOnceWhenItIsDown()
+    {
+        int attempts = 0;
+        int done = 0;
+        var takeDown = new LinkTakeDown(
+            attempt =>
+            {
+                if (++attempts == 1)
+                    attempt.Fail(new IOException("The link stays up"));
+                return Task.CompletedTask;
+            },
+            onDone: () => done++
+        );
+
+        (await takeDown.RunAsync().WithWatchdog()).ShouldNotBeNull();
+        done.ShouldBe(0);
+
+        (await takeDown.RunAsync().WithWatchdog()).ShouldBeNull();
+        done.ShouldBe(1);
+        (await takeDown.RunAsync().WithWatchdog()).ShouldBeNull();
+        done.ShouldBe(1);
     }
 
     /// <summary> Opens an adapter that is connected in the given role to a peer whose link stays up at first </summary>

@@ -38,6 +38,9 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    // Set by the first disposal; the ones after a failure share it
+    private Task? _listeningEnded;
+
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
     public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink, ILogger logger)
     {
@@ -337,7 +340,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
             Client.End(new BleException("The connection was released"));
             _assemblerSubscription.Dispose();
             // Waits by itself: a link that stayed up may go down later without another disposal
-            _ = StopListeningOnceDownAsync();
+            _listeningEnded ??= StopListeningOnceDownAsync();
         }
     }
 

@@ -185,6 +185,31 @@ public sealed class CancelledConnectTests
         await Should.ThrowAsync<ObjectDisposedException>(connecting.WaitAsync(Watchdog, Token));
     }
 
+    /// <summary> The app never got the connection, so only closing the adapter can end its link </summary>
+    [Fact]
+    public async Task ClosingTheAdapter_TriesOnceMoreToEndALinkThatCameUpWhileCancelling()
+    {
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ => [Cancelled, LinkUp]);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await ConnectAndCancelAsync(adapter, controller, new FakeTimeProvider());
+        controller.StartRecording();
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+
+        controller.IsClosed.ShouldBeFalse();
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(Handle, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
+        await closing.WaitAsync(Watchdog, Token);
+        controller.Commands.ShouldBe([HciOpCode.HCI_Disconnect]);
+    }
+
     private static async Task<OperationCanceledException> ConnectAndCancelAsync(
         BleAdapter adapter,
         FakeController controller,
