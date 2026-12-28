@@ -295,8 +295,7 @@ public sealed class CentralTests
         );
 
         Task disposing = connection.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-        time.Run(HciSettings.Default.CommandTimeout);
+        await HciAdapter.TimeOutAsync(disposing, time);
 
         await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
         await disposing.WithWatchdog();

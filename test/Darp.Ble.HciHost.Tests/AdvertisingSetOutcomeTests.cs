@@ -13,7 +13,6 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class AdvertisingSetOutcomeTests
 {
     private const int LeftoverWarning = 2112;
-    private const string Restart = "Change the parameters and restart";
 
     private static readonly AdvertisingData Data = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x06 });
 
@@ -23,17 +22,14 @@ public sealed class AdvertisingSetOutcomeTests
     {
         ["Stop"] = set => set.StopAsync(Token),
         ["Change the parameters"] = set => set.SetAdvertisingParametersAsync(new AdvertisingParameters(), Token),
-        [Restart] = set => set.SetAdvertisingParametersAndRestartAsync(new AdvertisingParameters(), Token),
         ["Change the address"] = set => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token),
         ["Dispose"] = set => set.DisposeAsync().AsTask(),
     };
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary> What an app may do with a set after its start or stop failed </summary>
+    /// <summary> What an app may do with a set after its stop failed </summary>
     public static TheoryData<string> Operations => [.. OperationsByName.Keys];
-
-    public static TheoryData<string> OperationsWithoutRestart => [.. OperationsByName.Keys.Except([Restart])];
 
     [Fact]
     public async Task ASetTheControllerDoesNotRemove_KeepsItsHandle_UntilALaterCreationRemovesIt()
@@ -94,7 +90,7 @@ public sealed class AdvertisingSetOutcomeTests
     }
 
     [Theory]
-    [MemberData(nameof(OperationsWithoutRestart))]
+    [MemberData(nameof(Operations))]
     public async Task AfterAStopThatFailed_TheNextOperationTakesTheSetOffTheAir(string operation)
     {
         await using var controller = new FakeController();
@@ -125,13 +121,6 @@ public sealed class AdvertisingSetOutcomeTests
         await set.DisposeAsync();
 
         controller.Commands.ShouldBe([FakeAdvertisingSets.Remove]);
-    }
-
-    /// <summary> Lets the wait for the lost answer time out </summary>
-    private static async Task TimeOutAsync(Task operation, FakeTimeProvider time)
-    {
-        await HciAdapter.TimeOutAsync(operation, time);
-        await operation.WithWatchdog();
     }
 
     private static Task<AdvertisingSet> CreateAsync(BleAdapter adapter) =>

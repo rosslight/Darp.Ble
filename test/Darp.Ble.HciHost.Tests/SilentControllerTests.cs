@@ -223,13 +223,13 @@ public sealed class SilentControllerTests
         await using HciDevice device = await HciDevices.OpenAsync(transport, _time);
         controller.StartRecording();
         transport.BeforeReceive = () => _time.Advance(TimeSpan.FromMinutes(10));
-        controller.Answer(Address, _ =>
-        {
-            _time.Run(Timeout - Step);
-            return [HciMessage.CommandCompleteEventToHost("01052000")];
-        });
+        controller.Hold(Address);
+        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
+        _time.Run(Timeout - Step);
 
-        (await HciDevices.SetAddressAsync(device).WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
         device.Host.Session.Failure.ShouldBeNull();
     }
 
@@ -241,13 +241,13 @@ public sealed class SilentControllerTests
         await using HciDevice device = await HciDevices.OpenAsync(transport, _time);
         controller.StartRecording();
         transport.BeforeReceive = () => _time.Advance(TimeSpan.FromMilliseconds(900));
-        controller.Answer(Address, _ =>
-        {
-            _time.Run(Timeout - Step);
-            return [HciMessage.CommandCompleteEventToHost("01052000")];
-        });
+        controller.Hold(Address);
+        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
+        _time.Run(Timeout - Step);
 
-        (await HciDevices.SetAddressAsync(device).WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
     }
 
     /// <summary> The assumption: a process that is stopped for longer than the timeout can lose an adapter that is fine </summary>
@@ -274,18 +274,16 @@ public sealed class SilentControllerTests
             _time.Advance(TimeSpan.FromMinutes(10));
             isBusy = true;
         };
-        controller.Answer(Address, _ =>
-        {
-            _time.Run(Timeout - Step);
-            // More packets than fit into the allowance
-            return
-            [
-                .. Enumerable.Repeat(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0), 21),
-                HciMessage.CommandCompleteEventToHost("01052000"),
-            ];
-        });
+        controller.Hold(Address);
+        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
+        _time.Run(Timeout - Step);
 
-        (await HciDevices.SetAddressAsync(device).WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
+        // More packets than fit into the allowance
+        for (var i = 0; i < 21; i++)
+            _ = controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
         // The allowance is over after 500 ms, i.e. ten packets; the session ended there
         seen.ShouldBe(10);
     }

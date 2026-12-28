@@ -17,8 +17,8 @@ using Shouldly;
 namespace Darp.Ble.HciHost.Tests;
 
 /// <summary>
-/// The controller reports a link as up on a handle the host still has a link for: the same link again, or a new one because
-/// the end of the old link got lost
+/// The controller reports a link as up on a handle the host still has a link for: it is a new one, and the end of the old
+/// link got lost
 /// </summary>
 public sealed class KnownHandleTests
 {

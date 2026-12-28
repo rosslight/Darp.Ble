@@ -154,8 +154,7 @@ public sealed class FlowControlTests
         ValueTask waiting = characteristic.WriteWithoutResponseAsync(new byte[] { 4 }, Token);
 
         Task disposing = connection.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-        time.Run(TimeSpan.FromSeconds(6));
+        await HciAdapter.TimeOutAsync(disposing, time);
 
         await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask().WithWatchdog());
         await disposing.WithWatchdog();
