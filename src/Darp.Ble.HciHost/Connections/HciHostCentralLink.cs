@@ -35,6 +35,9 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     // Set while the central has indications of Service Changed on; cancelled once it turns them off
     private CancellationTokenSource? _serviceChangedOn;
 
+    // The last handle when the central turned them on: it can already see the services up to there
+    private int _lastHandleWhenOn;
+
     // The request of the central whose answer did not go to the transport yet
     private Transaction? _request;
 
@@ -179,8 +182,11 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
                 _serviceChangedOn = null;
                 _changedWhileIndicating = false;
             }
-            else
-                _serviceChangedOn ??= new CancellationTokenSource();
+            else if (_serviceChangedOn is null)
+            {
+                _serviceChangedOn = new CancellationTokenSource();
+                _lastHandleWhenOn = _database.Attributes.Count;
+            }
         }
         return true;
     }
@@ -201,15 +207,19 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     /// indicated once it came. Once the central turns the indications off, changes from before are not indicated any more.
     /// A central that does not confirm within the ATT timeout gets no more indications, and its link is taken down
     /// </summary>
-    public void IndicateServiceChanged()
+    /// <param name="lastHandle"> The last handle of the added service </param>
+    public void IndicateServiceChanged(int lastHandle)
     {
         Transaction? next;
         CancellationToken turnedOff;
         lock (_lock)
         {
+            // Meanwhile the central may have turned them off and on, with the service already there
+            if (_serviceChangedOn is null || lastHandle <= _lastHandleWhenOn)
+                return;
             if (_indication is not null)
             {
-                _changedWhileIndicating = _serviceChangedOn is not null;
+                _changedWhileIndicating = true;
                 return;
             }
             next = StartIndication(out turnedOff);

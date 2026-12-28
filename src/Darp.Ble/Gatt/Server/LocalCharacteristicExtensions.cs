@@ -30,6 +30,10 @@ public static class LocalCharacteristicExtensions
     }
 
     /// <summary> Encodes the value and notifies one central </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="central"> A central connected to the adapter that hosts the characteristic </param>
     /// <param name="value"> The value </param>
@@ -45,6 +49,10 @@ public static class LocalCharacteristicExtensions
     ) => NotifyCoreAsync(characteristic, characteristic?.Declaration, central, value, cancellationToken);
 
     /// <summary> Encodes the value and notifies one central </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="central"> A central connected to the adapter that hosts the characteristic </param>
     /// <param name="value"> The value </param>
@@ -63,6 +71,10 @@ public static class LocalCharacteristicExtensions
         NotifyCoreAsync(characteristic, characteristic?.Declaration, central, value, cancellationToken);
 
     /// <summary> Encodes the value and notifies one central </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="central"> A central connected to the adapter that hosts the characteristic </param>
     /// <param name="value"> The value </param>
@@ -95,6 +107,10 @@ public static class LocalCharacteristicExtensions
     }
 
     /// <summary> Encodes the value and notifies every central that turned notifications on, each independently </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="value"> The value </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
@@ -108,6 +124,10 @@ public static class LocalCharacteristicExtensions
     ) => NotifyAllCoreAsync(characteristic, characteristic?.Declaration, value, cancellationToken);
 
     /// <summary> Encodes the value and notifies every central that turned notifications on, each independently </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="value"> The value </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
@@ -124,6 +144,10 @@ public static class LocalCharacteristicExtensions
         NotifyAllCoreAsync(characteristic, characteristic?.Declaration, value, cancellationToken);
 
     /// <summary> Encodes the value and notifies every central that turned notifications on, each independently </summary>
+    /// <remarks>
+    /// Whether notifications are on is decided once the value is encoded. A central that turns them off and on again during
+    /// the encoding can get the value
+    /// </remarks>
     /// <param name="characteristic"> The characteristic </param>
     /// <param name="value"> The value </param>
     /// <param name="cancellationToken"> Cancels waiting to send; once the backend accepted a notification, only the wait ends </param>
