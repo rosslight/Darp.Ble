@@ -49,9 +49,7 @@ public sealed class BleAdapterInfo
             activity.SetTag(Telemetry.BackendTag, Backend);
         try
         {
-            BleAdapter adapter = await OpenCoreAsync(cancellationToken).ConfigureAwait(false);
-            Telemetry.Finish(activity, Telemetry.Success);
-            return adapter;
+            return await OpenCoreAsync(activity, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -60,7 +58,7 @@ public sealed class BleAdapterInfo
         }
     }
 
-    private async Task<BleAdapter> OpenCoreAsync(CancellationToken cancellationToken)
+    private async Task<BleAdapter> OpenCoreAsync(Activity? activity, CancellationToken cancellationToken)
     {
         IBleAdapterDriver driver;
         try
@@ -78,6 +76,8 @@ public sealed class BleAdapterInfo
         {
             var adapter = new BleAdapter(Backend, Name, driver, _options, _context.TimeProvider, _logger);
             _logger.LogAdapterOpened(Backend, Name);
+            // While the driver is still this method's to release
+            Telemetry.Finish(activity, Telemetry.Success);
             return adapter;
         }
         catch

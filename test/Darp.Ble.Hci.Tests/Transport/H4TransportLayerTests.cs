@@ -14,33 +14,60 @@ namespace Darp.Ble.Hci.Tests.Transport;
 /// <summary> What the host has to learn about, as nothing else tells that no answer will come: failures and packets not taken </summary>
 public sealed class H4TransportLayerTests
 {
-    private const string H4TransportWithError = nameof(H4TransportWithError);
-    private const string PacketReceivingUnknownPacket = nameof(PacketReceivingUnknownPacket);
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(10);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(new byte[] { }, H4TransportWithError, typeof(EndOfStreamException))]
-    [InlineData(new byte[] { 0xFF, 0x01 }, H4TransportWithError, typeof(InvalidH4PacketTypeException))]
-    [InlineData(new byte[] { 0xFF, 0x01 }, PacketReceivingUnknownPacket, typeof(InvalidH4PacketTypeException))]
-    public async Task AFailure_ReachesTheHostAndClosesThePort_WhenTheLoggerThrows(
-        byte[] received,
-        string failingEvent,
-        Type cause
-    )
+    [InlineData(new byte[] { }, typeof(EndOfStreamException))]
+    [InlineData(new byte[] { 0xFF, 0x01 }, typeof(InvalidH4PacketTypeException))]
+    public async Task AFailure_ReachesTheHostAndClosesThePort(byte[] received, Type cause)
     {
-        using RecordingLoggerFactory loggerFactory = FailingLogger(failingEvent);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var transport = new H4TransportLayer(
             new ClosingStream(new MemoryStream(received), () => closed.TrySetResult()),
-            loggerFactory.CreateLogger<H4TransportLayer>()
+            null
         );
 
         Exception failure = await StartAndFailAsync(transport);
         await closed.Task.WaitAsync(Watchdog, Token);
 
         failure.ShouldBeOfType(cause);
+    }
+
+    [Fact]
+    public async Task AFailure_ReachesTheHost_BeforeItIsLogged()
+    {
+        var isReported = false;
+        var logged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loggerFactory = new RecordingLoggerFactory(onLog: _ => logged.TrySetResult(isReported));
+        await using var transport = new H4TransportLayer(
+            new MemoryStream([0xFF, 0x01]),
+            loggerFactory.CreateLogger<H4TransportLayer>()
+        );
+
+        await transport.InitializeAsync(_ => { }, _ => isReported = true, Token);
+
+        (await logged.Task.WaitAsync(Watchdog, Token)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task AStreamThatDoesNotClose_HasItsReadCancelled_BeforeThatIsLogged()
+    {
+        await using var stream = new UnclosableStream();
+        var logged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "H4StreamCloseFailed")
+                logged.TrySetResult(stream.IsReadCancelled);
+        });
+        var transport = new H4TransportLayer(stream, loggerFactory.CreateLogger<H4TransportLayer>());
+        await transport.InitializeAsync(_ => { }, _ => { }, Token);
+        await stream.Reading.WaitAsync(Watchdog, Token);
+
+        await transport.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
+
+        (await logged.Task.WaitAsync(Watchdog, Token)).ShouldBeTrue();
     }
 
     [Fact]
@@ -145,20 +172,12 @@ public sealed class H4TransportLayerTests
         reports.ShouldBe(0);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ASerialPortWhoseDeviceGoesAway_IsReported(bool loggerThrows)
+    [Fact]
+    public async Task ASerialPortWhoseDeviceGoesAway_IsReported()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pseudo terminals that are serial ports");
-        using RecordingLoggerFactory loggerFactory = loggerThrows
-            ? FailingLogger(H4TransportWithError)
-            : new RecordingLoggerFactory();
         using var terminal = new PseudoTerminal();
-        await using var transport = new H4TransportLayer(
-            SerialHciPort.Open(terminal.PortName),
-            loggerFactory.CreateLogger<H4TransportLayer>()
-        );
+        await using var transport = new H4TransportLayer(SerialHciPort.Open(terminal.PortName), null);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(_ => received.TrySetResult(), _ => failed.TrySetResult(), Token);
@@ -269,19 +288,43 @@ public sealed class H4TransportLayerTests
         ArrayPool<byte>.Shared.Return(second);
     }
 
-    /// <summary> Throws when the transport logs the event </summary>
-    private static RecordingLoggerFactory FailingLogger(string failingEvent) =>
-        new(onLog: entry =>
-        {
-            if (string.Equals(entry.EventId.Name, failingEvent, StringComparison.Ordinal))
-                throw new InvalidOperationException("Logging failed");
-        });
-
     private static async Task<Exception> StartAndFailAsync(H4TransportLayer transport)
     {
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(_ => { }, exception => failed.TrySetResult(exception), Token);
         return await failed.Task.WaitAsync(Watchdog, Token);
+    }
+
+    /// <summary> Fails to close, so only the token of the read ends it </summary>
+    private sealed class UnclosableStream : MemoryStream
+    {
+        private readonly TaskCompletionSource _reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private CancellationToken _readToken;
+        private bool _isDisposed;
+
+        public Task Reading => _reading.Task;
+
+        public bool IsReadCancelled => _readToken.IsCancellationRequested;
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _readToken = cancellationToken;
+            _reading.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            // The test disposes it too
+            if (_isDisposed)
+                return ValueTask.CompletedTask;
+            _isDisposed = true;
+            return ValueTask.FromException(new IOException("The port does not close"));
+        }
     }
 
     /// <summary> Fails every write, and delivers a packet while it is closed. It is closed once that packet was handled </summary>

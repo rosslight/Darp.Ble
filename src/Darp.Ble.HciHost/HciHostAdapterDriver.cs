@@ -104,7 +104,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         }
         finally
         {
-            // Also when the app's logger throws, or links and the transport would stay open
+            // Also when that failed, or links and the transport would stay open
             try
             {
                 // After the sets are removed, so a link that comes up meanwhile is taken down too

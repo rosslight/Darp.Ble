@@ -93,7 +93,6 @@ public sealed class BleCentral
         ArgumentNullException.ThrowIfNull(address);
         parameters ??= new BleConnectionParameters();
         parameters.Validate(nameof(parameters));
-        _attempts.Enter(typeof(BleCentral));
         // Ends when ConnectAsync returns; the MTU exchange is a request inside it
         using Activity? activity = Telemetry.Source.StartActivity("Connect", ActivityKind.Client);
         if (activity is { IsAllDataRequested: true })
@@ -101,6 +100,8 @@ public sealed class BleCentral
             activity.SetTag(Telemetry.BackendTag, Adapter.Backend);
             activity.SetTag(Telemetry.AddressTag, Telemetry.Text(_diagnostics.Peer(address)));
         }
+        // Right before the try that ends it: closing waits for the attempt
+        _attempts.Enter(typeof(BleCentral));
         try
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
@@ -172,19 +173,14 @@ public sealed class BleCentral
         {
             driver = await _driver.ConnectAsync(address, parameters, events, cancellationToken).ConfigureAwait(false);
         }
-        catch (BleConnectException e)
-        {
-            _logger.LogConnectFailed(peer, e.Kind, _diagnostics.Exception(e));
-            throw;
-        }
-        catch (OperationCanceledException e) when (e.InnerException is BleException cleanup)
-        {
-            _logger.LogConnectionCleanupFailed(peer, _diagnostics.Exception(cleanup));
-            throw;
-        }
-        finally
+        catch (Exception e)
         {
             await _observer.ResumeAsync().ConfigureAwait(false);
+            if (e is BleConnectException failed)
+                _logger.LogConnectFailed(peer, failed.Kind, _diagnostics.Exception(failed));
+            else if (e is OperationCanceledException { InnerException: BleException cleanup })
+                _logger.LogConnectionCleanupFailed(peer, _diagnostics.Exception(cleanup));
+            throw;
         }
         // Until the caller gets it, this method owns the connection
         var connection = new ConnectedPeripheral(
@@ -200,6 +196,7 @@ public sealed class BleCentral
         events.Attach(connection);
         try
         {
+            await _observer.ResumeAsync().ConfigureAwait(false);
             await connection.ExchangeMtuAsync(cancellationToken).ConfigureAwait(false);
             lock (_lock)
             {
@@ -283,17 +280,12 @@ public sealed class BleCentral
         ConnectedPeripheral[] connections;
         lock (_lock)
             connections = [.. _connections];
-        var steps = new DisposalSteps();
         // At once: the link to a peripheral that is out of range ends only after its supervision timeout, and an attempt
         // may take as long
-        await steps
-            .RunAllAsync(
-                connections
-                    .Select<ConnectedPeripheral, Func<Task>>(connection => connection.CloseAsync)
-                    .Append(_attempts.CloseAndWaitAsync)
+        await Task.WhenAll(
+                connections.Select(connection => connection.CloseAsync()).Append(_attempts.CloseAndWaitAsync())
             )
             .ConfigureAwait(false);
         _closing.Dispose();
-        steps.ThrowIfAnyFailed();
     }
 }

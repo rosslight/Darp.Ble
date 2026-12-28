@@ -3,7 +3,7 @@ using System.Runtime.ExceptionServices;
 namespace Darp.Ble;
 
 /// <summary> Runs every step of a disposal, also after one failed, and then reports what failed </summary>
-/// <remarks> A step logs what a backend could not undo itself; what still fails here is unexpected, e.g. the app's logger </remarks>
+/// <remarks> A step logs what a backend could not undo itself; what still fails here is unexpected </remarks>
 internal sealed class DisposalSteps
 {
     // Guards the list: steps that run at the same time fail on any thread

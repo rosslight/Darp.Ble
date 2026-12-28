@@ -109,11 +109,9 @@ public sealed class BleManagerTests
     [Fact]
     public async Task OpenAsync_WhenTheAdapterCannotBeCreated_AwaitsDisposingTheOpenedDriver()
     {
-        var driver = new TestAdapterDriver { HoldDisposal = true };
-        var manager = new BleManager(
-            builder => builder.AddBackend(new TestBackend(driver)),
-            new RecordingLoggerFactory(throwOnLog: true)
-        );
+        // A central without an observer, which the core rejects
+        var driver = new TestAdapterDriver { Central = new TestCentralDriver(), HoldDisposal = true };
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)));
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
 
         Task<BleAdapter> opening = adapters[0].OpenAsync(Token);
@@ -193,108 +191,31 @@ public sealed class BleManagerTests
     }
 
     [Fact]
-    public async Task DisposeAsync_WhenClosingOneRoleThrowsUnexpectedly_StillClosesTheOthersAndThrowsIt()
+    public async Task DisposeAsync_WhenTheBackendFailsToEndTheRoles_StillEndsConnectionsRequestsAndSets()
     {
-        // The app's logger fails for the scan only
-        var loggerFactory = new RecordingLoggerFactory(onLog: ThrowFor("ScanStopped", "ScanStopFailed"));
         (BleAdapter adapter, TestAdapterDriver driver, TestBroadcasterDriver broadcaster) = await OpenBusyAsync(
-            loggerFactory
+            new RecordingLoggerFactory()
         );
         ConnectedPeripheral connection = adapter.Central.Connections.ShouldHaveSingleItem();
         Task pendingRequest = connection.DiscoverServicesAsync(Token);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-
-        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
-            adapter.DisposeAsync().AsTask().WithWatchdog()
-        );
-
-        exception.Message.ShouldBe("Logging ScanStopFailed failed");
-        broadcaster.Sets.ShouldHaveSingleItem().Calls.ShouldBe(["start", "stop", "dispose"]);
-        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
-        await Should.ThrowAsync<BleDisconnectedException>(() => pendingRequest.WithWatchdog());
-        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
-        driver.DisposeCount.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task DisposeAsync_WhenClosingSeveralRolesThrowsUnexpectedly_ThrowsThemTogether_AndReleasesTheSet()
-    {
-        var loggerFactory = new RecordingLoggerFactory(
-            onLog: ThrowFor("ScanStopped", "ScanStopFailed", "AdvertisingCleanupFailed")
-        );
-        (BleAdapter adapter, TestAdapterDriver driver, TestBroadcasterDriver broadcaster) = await OpenBusyAsync(
-            loggerFactory
-        );
         AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(
             new AdvertisingParameters(),
             cancellationToken: Token
         );
         await set.StartAsync(Token);
-        // Two failures for each of the two sets
+        driver.Observer.ShouldBeOfType<Scanning.TestObserverDriver>().StopFailure = new BleException("Still scans");
         broadcaster.Failing.UnionWith(["stop", "dispose"]);
 
-        AggregateException exception = await Should.ThrowAsync<AggregateException>(() =>
-            adapter.DisposeAsync().AsTask().WithWatchdog()
-        );
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
 
-        exception
-            .Flatten()
-            .InnerExceptions.Select(failure => failure.Message)
-            .ShouldBe(
-                ["Logging ScanStopFailed failed", .. Enumerable.Repeat("Logging AdvertisingCleanupFailed failed", 4)],
-                ignoreOrder: true
-            );
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        await Should.ThrowAsync<BleDisconnectedException>(() => pendingRequest.WithWatchdog());
+        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
         // Later calls see the disposed set instead of waiting for its disposal forever
         await Should.ThrowAsync<ObjectDisposedException>(() => set.StartAsync(Token).WithWatchdog());
         driver.DisposeCount.ShouldBe(1);
     }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DisposeAsync_WhenTheAppsLoggerAlwaysThrows_StillEndsEverythingAndReleasesTheDriver(bool linkLost)
-    {
-        var broken = false;
-        var loggerFactory = new RecordingLoggerFactory(onLog: _ =>
-        {
-            if (Volatile.Read(ref broken))
-                throw new InvalidOperationException("Logging failed");
-        });
-        (BleAdapter adapter, TestAdapterDriver driver, TestBroadcasterDriver broadcaster) = await OpenBusyAsync(
-            loggerFactory
-        );
-        ConnectedPeripheral connection = adapter.Central.Connections.ShouldHaveSingleItem();
-        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        TestConnectionDriver link = await driver.Central.ShouldBeOfType<TestCentralDriver>().Connection;
-        AdvertisingSet restarting = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            autoRestart: true,
-            cancellationToken: Token
-        );
-
-        Volatile.Write(ref broken, true);
-        // A central connects through the set, which then waits for it to leave
-        Should.Throw<InvalidOperationException>(() => broadcaster.Sets[1].Sink.OnStoppedByConnection());
-        if (linkLost)
-        {
-            Should.Throw<InvalidOperationException>(() =>
-                link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost))
-            );
-        }
-        await Should.ThrowAsync<AggregateException>(() => adapter.DisposeAsync().AsTask().WithWatchdog());
-
-        await connection.Disconnected.WithWatchdog();
-        await central.Disconnected.WithWatchdog();
-        driver.DisposeCount.ShouldBe(1);
-    }
-
-    private static Action<RecordingLoggerFactory.Entry> ThrowFor(params string[] events) =>
-        entry =>
-        {
-            if (events.Contains(entry.EventId.Name, StringComparer.Ordinal))
-                throw new InvalidOperationException($"Logging {entry.EventId.Name} failed");
-        };
 
     /// <summary> Opens an adapter that scans, advertises, and has a connection in both roles </summary>
     private static async Task<(BleAdapter, TestAdapterDriver, TestBroadcasterDriver)> OpenBusyAsync(

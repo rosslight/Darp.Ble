@@ -374,37 +374,9 @@ public sealed class ConnectedCentral
             {
                 throw Ended();
             }
-            // One span per handler run, after its turn; the handler's own spans nest inside
-            using Activity? activity = Telemetry.Source.StartActivity("Handle {Operation} {Uuid}", ActivityKind.Server);
-            if (activity is { IsAllDataRequested: true })
-            {
-                activity.SetTag(Telemetry.OperationTag, operation);
-                activity.SetTag(Telemetry.UuidTag, Telemetry.Text(uuid));
-                activity.SetTag(Telemetry.AddressTag, Telemetry.Text(Peer));
-            }
             try
             {
-                // Off the driver's thread: a handler may block before its first await
-                T result = await Task.Run(() => InvokeAsync(handler, lifetime), lifetime).ConfigureAwait(false);
-                Telemetry.Finish(activity, Telemetry.Success);
-                return result;
-            }
-            catch (GattException e) when (e.AttStatus is not null)
-            {
-                Telemetry.Finish(activity, Telemetry.AttError, e, _diagnostics);
-                throw;
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-            {
-                // The connection ends; there is nobody to answer
-                Telemetry.Finish(activity, Telemetry.Cancelled);
-                throw Ended();
-            }
-            catch (Exception e)
-            {
-                _logger.LogHandlerFailed(Peer, _diagnostics.Exception(e));
-                Telemetry.Finish(activity, Telemetry.Error, e, _diagnostics);
-                throw new GattException(GattProtocolStatus.UnlikelyError, "The handler failed", e);
+                return await RunWithTurnAsync(operation, uuid, handler, lifetime).ConfigureAwait(false);
             }
             finally
             {
@@ -414,6 +386,47 @@ public sealed class ConnectedCentral
         finally
         {
             _handlers.Exit();
+        }
+    }
+
+    private async Task<T> RunWithTurnAsync<T>(
+        string operation,
+        BleUuid uuid,
+        Func<CancellationToken, ValueTask<T>> handler,
+        CancellationToken lifetime
+    )
+    {
+        // One span per handler run, after its turn; the handler's own spans nest inside
+        using Activity? activity = Telemetry.Source.StartActivity("Handle {Operation} {Uuid}", ActivityKind.Server);
+        if (activity is { IsAllDataRequested: true })
+        {
+            activity.SetTag(Telemetry.OperationTag, operation);
+            activity.SetTag(Telemetry.UuidTag, Telemetry.Text(uuid));
+            activity.SetTag(Telemetry.AddressTag, Telemetry.Text(Peer));
+        }
+        try
+        {
+            // Off the driver's thread: a handler may block before its first await
+            T result = await Task.Run(() => InvokeAsync(handler, lifetime), lifetime).ConfigureAwait(false);
+            Telemetry.Finish(activity, Telemetry.Success);
+            return result;
+        }
+        catch (GattException e) when (e.AttStatus is not null)
+        {
+            Telemetry.Finish(activity, Telemetry.AttError, e, _diagnostics);
+            throw;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            // The connection ends; there is nobody to answer
+            Telemetry.Finish(activity, Telemetry.Cancelled);
+            throw Ended();
+        }
+        catch (Exception e)
+        {
+            _logger.LogHandlerFailed(Peer, _diagnostics.Exception(e));
+            Telemetry.Finish(activity, Telemetry.Error, e, _diagnostics);
+            throw new GattException(GattProtocolStatus.UnlikelyError, "The handler failed", e);
         }
     }
 
