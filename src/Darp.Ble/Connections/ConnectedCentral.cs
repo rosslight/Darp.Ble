@@ -16,38 +16,16 @@ namespace Darp.Ble.Connections;
 public sealed class ConnectedCentral
 {
     private readonly BlePeripheral _peripheral;
-    private readonly IPeripheralDriver _driver;
     private readonly ICentralConnectionDriver _connection;
     private readonly ILogger _logger;
     private readonly TimeProvider _timeProvider;
     private readonly DiagnosticsSettings _diagnostics;
 
-    // Completes when the link is down or the driver failed to take it down. Its handlers may still be returning then, so a
-    // handler can await it
-    private readonly TaskCompletionSource<DisconnectInfo> _disconnected = new(
-        TaskCreationOptions.RunContinuationsAsynchronously
-    );
+    // Owns the end of the link, and the lock that guards the subscriptions and the write commands
+    private readonly LinkLifetime _link;
 
-    // Takes the link down through the driver
-    private readonly LinkTakeDown _takeDown;
-
-    // Completes once no handler or notification starts any more and the ones running were cancelled; the link goes down only then
-    private readonly TaskCompletionSource _endedForApp = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    // Completes after _disconnected did, the handlers returned and the states were disposed; adapter disposal waits for it
+    // Completes once the handlers returned and the states were disposed; adapter disposal waits for it
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    // Guards _ending, _counted, _subscriptions and the write commands: the driver's thread ends the connection while the app uses it
-    private readonly Lock _lock = new();
-
-    // Why the connection ends, once it started ending; the first reason wins
-    private DisconnectInfo? _ending;
-
-    // The first attempt to take the link down
-    private Task<Exception?>? _firstAttempt;
-
-    // Whether this connection counts in darp.ble.connection.count; set when the peripheral takes it in
-    private bool _counted;
 
     // The characteristics this central turned notifications on for, each with the lifetime of its notifications: cancelled
     // once the central turns them off, or by _notificationLifetime. None is added once the connection ends
@@ -78,7 +56,6 @@ public sealed class ConnectedCentral
 
     internal ConnectedCentral(
         BlePeripheral peripheral,
-        IPeripheralDriver driver,
         ICentralConnectionDriver connection,
         TimeProvider timeProvider,
         DiagnosticsSettings diagnostics,
@@ -86,14 +63,13 @@ public sealed class ConnectedCentral
     )
     {
         _peripheral = peripheral;
-        _driver = driver;
         _connection = connection;
         _timeProvider = timeProvider;
         _logger = logger;
         Address = connection.Address;
         Peer = diagnostics.Peer(connection.Address);
         _diagnostics = diagnostics;
-        _takeDown = new LinkTakeDown(TakeLinkDownAsync, onDone: RemoveOnceReleased, () => peripheral.Adapter.IsClosing);
+        _link = new Link(this, connection, peripheral.Adapter.Backend, diagnostics, logger);
     }
 
     /// <summary> The address of the central </summary>
@@ -106,25 +82,21 @@ public sealed class ConnectedCentral
     /// </remarks>
     public int MaxNotificationLength => AttPayload.MaxLength(_connection.Mtu);
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended; also when the backend could not take the link down, which <see cref="DisconnectAsync"/> reports </summary>
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended. While the backend cannot take the link down, which <see cref="DisconnectAsync"/> reports, it waits: until the link goes down after all, or is given up as the adapter closes </summary>
     /// <remarks>
+    /// After a failed disconnect it may never complete while the adapter is open, so limit the wait.
     /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned.
     /// So a handler of this central can await it
     /// </remarks>
-    public Task<DisconnectInfo> Disconnected => _disconnected.Task;
+    public Task<DisconnectInfo> Disconnected => _link.Disconnected;
 
     /// <summary> Ends the connection. Calling it meanwhile waits for the same end; once the link is down, it does nothing </summary>
     /// <remarks> Does not wait for the handlers, so a handler of this central can await it </remarks>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its link is down </returns>
-    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time; not for a central that connected while the adapter closed </exception>
-    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
-    {
-        Exception? takeDownFailure = await TakeDownAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await _disconnected.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (takeDownFailure is { } failure)
-            throw BleException.TakeDownFailed(failure, canTryAgain: !_takeDown.IsClosed);
-    }
+    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
+    public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
+        _link.DisconnectAsync(cancellationToken);
 
     /// <summary>
     /// Ends the connection as its adapter closes and waits for its notifications too, so the driver can be released. The
@@ -132,38 +104,27 @@ public sealed class ConnectedCentral
     /// </summary>
     internal async Task CloseAsync()
     {
-        await TakeDownAsync().ConfigureAwait(false);
-        await _takeDown.CloseAsync().ConfigureAwait(false);
-        await _disconnected.Task.ConfigureAwait(false);
-        await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
+        try
+        {
+            await _link.CloseAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
+        }
     }
 
-    /// <summary> Ends the connection and takes its link down; tries again when that failed before </summary>
-    /// <returns> Why the link could not be taken down; null once it is down </returns>
-    private Task<Exception?> TakeDownAsync() =>
-        End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
+    /// <summary> The end of the link </summary>
+    internal LinkLifetime Lifetime => _link;
 
-    /// <summary> Whether <see cref="Disconnected"/> completed and no notification is with the driver any more; handlers may still run </summary>
-    internal bool IsOffDriver => _disconnected.Task.IsCompleted && _notifications.IsDrained;
+    /// <summary> Whether the link is over and no notification is with the driver any more; handlers may still run </summary>
+    internal bool IsOffDriver => _link.IsOver && _notifications.IsDrained;
 
-    /// <summary> Completes after <see cref="Disconnected"/>, once the handlers returned and the states were disposed </summary>
+    /// <summary> Completes once the connection ended, the handlers returned and the states were disposed </summary>
     internal Task Released => _released.Task;
 
     /// <summary> The address as logs and spans may show it </summary>
     internal object Peer { get; }
-
-    /// <summary> The peripheral took the connection in; it counts as open until it ends </summary>
-    internal void CountOpen()
-    {
-        lock (_lock)
-        {
-            // A connection that already started ending is never counted, so its teardown has nothing to take back
-            if (_ending is not null)
-                return;
-            _counted = true;
-        }
-        Telemetry.Connections.Add(1, Tags());
-    }
 
     /// <summary> The peripheral role this central is connected to </summary>
     internal BlePeripheral Peripheral => _peripheral;
@@ -212,7 +173,7 @@ public sealed class ConnectedCentral
             await _notifyTurn.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                await _driver.NotifyAsync(_connection, characteristic, value, token).ConfigureAwait(false);
+                await _connection.NotifyAsync(characteristic, value, token).ConfigureAwait(false);
             }
             finally
             {
@@ -287,9 +248,9 @@ public sealed class ConnectedCentral
 
     private void AddSubscription(GattCharacteristicDefinition characteristic)
     {
-        lock (_lock)
+        lock (_link.Lock)
         {
-            if (_ending is null && !_subscriptions.ContainsKey(characteristic))
+            if (_link.Ending is null && !_subscriptions.ContainsKey(characteristic))
                 _subscriptions.Add(
                     characteristic,
                     CancellationTokenSource.CreateLinkedTokenSource(_notificationLifetime.Token)
@@ -300,7 +261,7 @@ public sealed class ConnectedCentral
     // Also while the connection ends: its end cancels them on another thread, maybe only after the write is answered
     private CancellationTokenSource? TakeSubscription(GattCharacteristicDefinition characteristic)
     {
-        lock (_lock)
+        lock (_link.Lock)
             return _subscriptions.Remove(characteristic, out CancellationTokenSource? source) ? source : null;
     }
 
@@ -311,8 +272,9 @@ public sealed class ConnectedCentral
     internal CancellationToken SubscriptionOf(GattCharacteristicDefinition characteristic)
     {
         // The token is read under the lock too: the source is disposed once it left the dictionary
-        lock (_lock)
-            return _ending is null && _subscriptions.TryGetValue(characteristic, out CancellationTokenSource? source)
+        lock (_link.Lock)
+            return
+                _link.Ending is null && _subscriptions.TryGetValue(characteristic, out CancellationTokenSource? source)
                 ? source.Token
                 : CancellationToken.None;
     }
@@ -322,7 +284,7 @@ public sealed class ConnectedCentral
     internal bool TryAdmitWriteCommand()
     {
         bool isFirstDrop;
-        lock (_lock)
+        lock (_link.Lock)
         {
             if (_writeCommands < MaxWriteCommands)
             {
@@ -349,7 +311,7 @@ public sealed class ConnectedCentral
     /// <summary> The handler of an admitted write without response returned </summary>
     internal void ReleaseWriteCommand()
     {
-        lock (_lock)
+        lock (_link.Lock)
             _writeCommands--;
     }
 
@@ -436,36 +398,46 @@ public sealed class ConnectedCentral
         return await handler(lifetime).ConfigureAwait(false);
     }
 
-    /// <summary> Ends the connection exactly once; the first reason wins. Afterwards only a link that stayed up is left to end </summary>
-    /// <param name="info"> Why it ended </param>
-    /// <param name="takeLinkDown"> Whether the driver still has to take the link down; not when it reported the end </param>
-    /// <returns> Why the link could not be taken down; null once it is down </returns>
-    internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown)
+    /// <summary>
+    /// What ends with the link: handlers, notifications and the app's states. There is nothing to release with it: a handler
+    /// that ignores its cancellation delays only the release of its state
+    /// </summary>
+    private sealed class Link(
+        ConnectedCentral central,
+        ICentralConnectionDriver driver,
+        string backend,
+        DiagnosticsSettings diagnostics,
+        ILogger logger
+    ) : LinkLifetime(driver, backend, "peripheral", central.Peer, diagnostics, logger)
     {
-        bool isFirst;
-        Task<Exception?> attempt;
-        lock (_lock)
-        {
-            isFirst = _ending is null;
-            _ending ??= info;
-            // Together with the end: whoever sees that the connection ended must not take a link down that is down already
-            if (!takeLinkDown)
-                _takeDown.MarkReportedDown();
-            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app.
-            // Until the first who asked got its answer, nobody starts another
-            bool sharesFirst = takeLinkDown && !_disconnected.Task.IsCompleted && !_takeDown.IsReportedDown;
-            attempt = sharesFirst && _firstAttempt is { } first ? first : _takeDown.RunAsync();
-            _firstAttempt ??= attempt;
-        }
-        // Only the link is left: one that stayed up is asked to end again, or it went down by itself
-        if (!isFirst)
-            return attempt;
+        private readonly ConnectedCentral _central = central;
+
+        protected override void Stop(DisconnectInfo info) => _central.Stop();
+
+        // Also when the driver did not report the end, as the app asked for it
+        protected override void OnDisconnected() => _central._peripheral.Adapter.OnCentralLeft();
+
+        protected override void LogDisconnected(DisconnectInfo info) =>
+            _central._logger.LogCentralDisconnected(_central.Peer, info.Reason);
+
+        protected override void Forget() => _ = _central.ForgetAsync();
+    }
+
+    /// <summary> The peripheral keeps the central until its handlers returned too </summary>
+    private async Task ForgetAsync()
+    {
+        await Released.ConfigureAwait(false);
+        _peripheral.Remove(_connection);
+    }
+
+    private void Stop()
+    {
         // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
         // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification
         // before that, when it notices the lost link first. Only the callbacks run later, on another thread
         Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
         _notifications.Close();
-        _ = CancelAsync(_notificationLifetime);
+        Task notificationsEnded = Task.WhenAll(CancelAsync(_notificationLifetime), _notifications.CloseAndWaitAsync());
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
@@ -473,46 +445,25 @@ public sealed class ConnectedCentral
             SlowHandlerWarning,
             Timeout.InfiniteTimeSpan
         );
-        _endedForApp.SetResult();
         // Off the caller's thread: the driver reports a disconnect from its own loop
-        _ = Task.Run(() => TeardownAsync(info, attempt, handlersReturned, slowHandlers));
-        return attempt;
+        _ = Task.Run(() => ReleaseAsync(handlersReturned, notificationsEnded, slowHandlers));
     }
 
-    private async Task TeardownAsync(DisconnectInfo info, Task attempt, Task handlersReturned, ITimer slowHandlers)
+    /// <summary> Waits for the app's code, which never delays the end of the link </summary>
+    private async Task ReleaseAsync(Task handlersReturned, Task notificationsEnded, ITimer slowHandlers)
     {
-        // Every step runs, also when the app's logger throws: disposal and the app wait for the end of this connection
+        // Every step runs: disposal waits for the end of this connection
         var steps = new DisposalSteps();
-        // The app's code never delays the end of the link: a handler that ignores its cancellation or blocks in reaction to
-        // it delays only the release of this connection's state. The connection ends for the app also when the link stays up
-        await steps.RunAsync(() => attempt).ConfigureAwait(false);
-        bool counted;
-        lock (_lock)
-            counted = _counted;
-        if (counted)
-            Telemetry.Connections.Add(-1, Tags());
-        steps.Run(() => _logger.LogCentralDisconnected(Peer, info.Reason));
-        // Before the handlers returned: a handler that awaits the end of its own central must not wait for itself
-        _disconnected.TrySetResult(info);
-
         await steps.RunAsync(() => handlersReturned).ConfigureAwait(false);
         await steps.RunAsync(() => slowHandlers.DisposeAsync().AsTask()).ConfigureAwait(false);
-        await steps.RunAsync(_notifications.CloseAndWaitAsync).ConfigureAwait(false);
+        await steps.RunAsync(() => notificationsEnded).ConfigureAwait(false);
         await steps.RunAsync(DisposeStatesAsync).ConfigureAwait(false);
         _lifetime.Dispose();
         _notificationLifetime.Dispose();
         _handlerTurn.Dispose();
         _notifyTurn.Dispose();
         _released.TrySetResult();
-        RemoveOnceReleased();
         steps.ThrowIfAnyFailed();
-    }
-
-    /// <summary> The peripheral keeps the central until its handlers returned and its link is down, whichever is last </summary>
-    private void RemoveOnceReleased()
-    {
-        if (_released.Task.IsCompleted && _takeDown.IsDone)
-            _peripheral.Remove(_connection);
     }
 
     private async Task CancelAsync(CancellationTokenSource lifetime)
@@ -529,40 +480,14 @@ public sealed class ConnectedCentral
         }
     }
 
-    private async Task TakeLinkDownAsync(LinkTakeDown takeDown)
-    {
-        await _endedForApp.Task.ConfigureAwait(false);
-        if (takeDown.IsReportedDown)
-            return;
-        try
-        {
-            await _driver.DisconnectAsync(_connection, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            // The connection is over either way; DisconnectAsync reports the failure
-            takeDown.Fail(e);
-            _logger.LogConnectionCleanupFailed(Peer, _diagnostics.Exception(e));
-        }
-    }
-
     /// <summary> The connection ends: the request gets no answer, as the link is going down </summary>
     private OperationCanceledException Ended() => new("The connection of the central ended", _lifetime.Token);
 
-    private bool IsEnding
-    {
-        get
-        {
-            lock (_lock)
-                return _ending is not null;
-        }
-    }
+    private bool IsEnding => _link.Ending is not null;
 
     private BleDisconnectedException DisconnectedError(Exception? innerException)
     {
-        DisconnectInfo info;
-        lock (_lock)
-            info = _ending ?? throw new InvalidOperationException("The connection did not end");
+        DisconnectInfo info = _link.Ending ?? throw new InvalidOperationException("The connection did not end");
         return new BleDisconnectedException(info, innerException);
     }
 
@@ -606,7 +531,4 @@ public sealed class ConnectedCentral
         if (!handlersReturned.IsCompleted)
             _logger.LogSlowHandlers(Peer, SlowHandlerWarning);
     }
-
-    private TagList Tags() =>
-        new() { { Telemetry.BackendTag, _peripheral.Adapter.Backend }, { Telemetry.RoleTag, "peripheral" } };
 }

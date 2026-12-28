@@ -20,6 +20,18 @@ public sealed class AutoRestartTests
     private readonly FakeTimeProvider _time = new();
 
     [Fact]
+    public async Task ACentralTheHostDisconnects_RestartsTheSet_AlsoWhenTheBackendReportsNothing()
+    {
+        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
+        await using BleAdapter owned = adapter;
+        await using ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        await central.DisconnectAsync(Token).WithWatchdog();
+        await connection.Disconnected.WithWatchdog();
+        (await NextAdvertisementAsync(adapter)).Address.ShouldBe(set.RandomAddress);
+    }
+
+    [Fact]
     public async Task WithAutoRestart_TheSetAdvertisesAgain_AfterTheCentralDisconnected()
     {
         (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);

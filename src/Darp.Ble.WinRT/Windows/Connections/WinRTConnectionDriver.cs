@@ -32,9 +32,6 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
     private bool _accessGranted;
     private int _ended;
 
-    // Whether the session was told to let the link go, which it refuses once it is closed
-    private bool _isLetGo;
-
     public WinRTConnectionDriver(BluetoothLEDevice device, GattSession session, IConnectionSink sink)
     {
         _device = device;
@@ -198,24 +195,39 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
             _sink.OnDisconnected(new DisconnectInfo(reason));
     }
 
-    /// <summary> Releases this app's part without waiting for the physical link; after a failure, another call goes on with it </summary>
+    /// <summary> Nothing to wait for: the disposal that follows releases the session, which lets go of the link. A call that is with Windows already ends when Windows answers it </summary>
+    public Task DisconnectAsync() => Task.CompletedTask;
+
+    /// <summary> Releases this app's part without waiting for the physical link. It runs once, so every step runs, whatever failed before: a session, device or service that is left would keep the link </summary>
+    /// <exception cref="AggregateException"> Steps that failed </exception>
     public ValueTask DisposeAsync()
     {
         Interlocked.Exchange(ref _ended, 1);
-        _device.ConnectionStatusChanged -= OnConnectionStatusChanged;
-        _session.SessionStatusChanged -= OnSessionStatusChanged;
-        _session.MaxPduSizeChanged -= OnMaxPduSizeChanged;
+        List<Exception> failures = [];
+        Run(() => _device.ConnectionStatusChanged -= OnConnectionStatusChanged);
+        Run(() => _session.SessionStatusChanged -= OnSessionStatusChanged);
+        Run(() => _session.MaxPduSizeChanged -= OnMaxPduSizeChanged);
         foreach (WinRTRemoteCharacteristic characteristic in _characteristics.End())
-            characteristic.Detach();
+            Run(characteristic.Detach);
         foreach (WinRTRemoteService service in _services.End())
-            service.Dispose();
-        if (!_isLetGo)
+            Run(service.Dispose);
+        Run(() => _session.MaintainConnection = false);
+        Run(_session.Dispose);
+        Run(_device.Dispose);
+        return failures.Count == 0
+            ? ValueTask.CompletedTask
+            : throw new AggregateException("Windows did not release all of the connection", failures);
+
+        void Run(Action step)
         {
-            _isLetGo = true;
-            _session.MaintainConnection = false;
+            try
+            {
+                step();
+            }
+            catch (Exception e)
+            {
+                failures.Add(e);
+            }
         }
-        _session.Dispose();
-        _device.Dispose();
-        return ValueTask.CompletedTask;
     }
 }

@@ -43,6 +43,8 @@ Span names are message templates; values are only in tags. A cancelled operation
 | `darp.ble.queue.dropped` | counter | {item} | backend, queue |
 | `darp.ble.connection.count` | up-down counter | {connection} | backend, role |
 
+A connection counts until its link is down and its backend released it, or it was given up as its adapter closed. One that could not be disconnected still counts, and its end (1303, 1401) is logged only then.
+
 ## Log events (category `Darp.Ble`)
 
 | Id | Name | Level | Message |

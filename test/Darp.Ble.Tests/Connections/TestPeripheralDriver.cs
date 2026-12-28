@@ -39,7 +39,7 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
     /// <summary> Connects a central and turns its notifications of the added characteristic on </summary>
     public TestCentralConnection ConnectSubscribed(byte address)
     {
-        var central = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)address));
+        var central = new TestCentralConnection(this, new BleAddress(BleAddressType.Public, (UInt48)address));
         Sink.OnCentralConnected(central);
         Sink.OnSubscriptionChanged(central, AddedCharacteristic, enabled: true);
         return central;
@@ -96,7 +96,7 @@ internal sealed class TestPeripheralDriver : IPeripheralDriver
 
     public int DisconnectCount { get; private set; }
 
-    public async Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken)
+    public async Task DisconnectAsync(ICentralConnectionDriver central)
     {
         bool fails = DisconnectCount < FailingDisconnects;
         DisconnectCount++;

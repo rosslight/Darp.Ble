@@ -16,19 +16,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     private readonly IConnectionDriver _driver;
     private readonly ILogger _logger;
 
-    // Completes when the connection ended for the app: at once when the driver reports the link lost, else once the driver
-    // took the link down or failed to
-    private readonly TaskCompletionSource<DisconnectInfo> _disconnected = new(
-        TaskCreationOptions.RunContinuationsAsynchronously
-    );
-
-    // Takes the link down by disposing the driver; disposal of the connection and its adapter waits for it
-    private readonly LinkTakeDown _takeDown;
-
-    // Completes once the requests failed and the streams ended; the link goes down only then
-    private readonly TaskCompletionSource<DisconnectInfo> _endedForApp = new(
-        TaskCreationOptions.RunContinuationsAsynchronously
-    );
+    // Owns the end of the link, and the lock that guards the fields below
+    private readonly LinkLifetime _link;
 
     private readonly RequestQueue _requests;
 
@@ -39,22 +28,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     // Set by the MTU exchange before the connection is handed out; grows when the backend reports a larger MTU
     private int _maxWritePayloadLength;
 
-    // Guards the fields below: the driver's thread delivers notifications and ends the connection while the app uses it
-    private readonly Lock _lock = new();
+    // Guarded by the link's lock: the driver's thread delivers notifications and ends the connection while the app uses it
     private readonly Dictionary<IRemoteCharacteristicDriver, NotificationChannel> _notifications = [];
     private readonly Dictionary<(IRemoteCharacteristicDriver, Type), object> _helpers = [];
-
-    // Why the connection ends, once it started ending; the first reason wins
-    private DisconnectInfo? _ending;
-
-    // The first attempt to take the link down
-    private Task<Exception?>? _firstAttempt;
-
-    // Whether this connection counts in darp.ble.connection.count; set when it is handed out
-    private bool _counted;
-
-    // Whether the end was logged and counted: taking the link down again must not repeat it
-    private bool _isEndReported;
 
     internal ConnectedPeripheral(
         BleCentral central,
@@ -75,18 +51,14 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         _central = central;
         _driver = driver;
         _logger = logger;
-        _takeDown = new LinkTakeDown(
-            TeardownAsync,
-            onDone: () => _central.Remove(this),
-            () => central.Adapter.IsClosing
-        );
-        // An ATT timeout leaves the link up; the driver's disposal takes it down
+        _link = new Link(this, driver, backend, diagnostics, logger);
+        // An ATT timeout leaves the link up; the driver has to take it down
         _requests = new RequestQueue(
             address,
             backend,
             diagnostics,
             timeProvider,
-            info => _ = End(info, takeLinkDown: true),
+            info => _ = _link.EndAsync(info),
             logger
         );
         Address = address;
@@ -140,41 +112,28 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended; also when the backend could not take the link down, which <see cref="DisconnectAsync"/> reports </summary>
-    /// <remarks> On a lost link it completes before the requests fail and the streams end; otherwise after them, once the link was taken down </remarks>
-    public Task<DisconnectInfo> Disconnected => _disconnected.Task;
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended. While the backend cannot take the link down, it waits: until the link goes down after all, or is given up as the adapter closes </summary>
+    /// <remarks>
+    /// So it may never complete while the adapter is open: after a <see cref="DisconnectAsync"/> that failed, and without an error
+    /// here after an ATT timeout or a <see cref="DisposeAsync"/> that could not take the link down. Limit the wait, or call
+    /// <see cref="DisconnectAsync"/> once a request failed with <see cref="BleDisconnectedException"/>: it completes with the
+    /// link down, or says why not. On a lost link it completes before the requests fail and the streams end; otherwise after them
+    /// </remarks>
+    public Task<DisconnectInfo> Disconnected => _link.Disconnected;
 
     /// <summary> Ends the connection. Calling it meanwhile waits for the same end; once the link is down, it does nothing </summary>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its backend released it </returns>
-    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
-    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
-    {
-        if (await TakeDownAsync().WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure)
-            throw BleException.TakeDownFailed(failure, canTryAgain: !_takeDown.IsClosed);
-    }
+    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. Requests and streams ended all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
+    public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
+        _link.DisconnectAsync(cancellationToken);
 
     /// <summary> Ends the connection like <see cref="DisconnectAsync"/>, but only logs when the backend could not take the link down. After a <see cref="DisconnectAsync"/> that failed, it tries again too </summary>
-    /// <returns> A task that completes once the connection ended and its backend released it </returns>
-    public ValueTask DisposeAsync() => new(TakeDownAsync());
+    /// <returns> A task that completes once the link is down and its backend released it, or once the backend could not take it down. The link is then kept, for another call or until the adapter closes </returns>
+    public ValueTask DisposeAsync() => new(_link.EndAsync(new DisconnectInfo(DisconnectReason.LocalRequest)));
 
-    /// <summary> Ends the connection and takes its link down; tries again when that failed before </summary>
-    /// <returns> Why the link could not be taken down; null once it is down </returns>
-    internal Task<Exception?> TakeDownAsync() =>
-        End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true);
-
-    /// <summary> Ends the connection as its adapter closes. The link gets one last try when it stayed up </summary>
-    internal async Task CloseAsync()
-    {
-        await TakeDownAsync().ConfigureAwait(false);
-        await GiveUpAsync().ConfigureAwait(false);
-    }
-
-    /// <summary> Leaves a link that stayed up as it is: its driver is not called any more, also when the link goes down later </summary>
-    internal Task GiveUpAsync() => _takeDown.CloseAsync();
-
-    /// <summary> Whether the link is down and the driver was released </summary>
-    internal bool IsReleased => _takeDown.IsDone;
+    /// <summary> The end of the link </summary>
+    internal LinkLifetime Lifetime => _link;
 
     /// <summary> Rejects a value one write cannot carry; long writes would need prepared writes, which are left out </summary>
     internal void EnsureFitsOneWrite(ReadOnlyMemory<byte> value) =>
@@ -221,7 +180,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     internal T GetOrAddHelper<T>(IRemoteCharacteristicDriver characteristic, Func<T> create)
         where T : class
     {
-        lock (_lock)
+        lock (_link.Lock)
         {
             if (!_helpers.TryGetValue((characteristic, typeof(T)), out object? helper))
             {
@@ -239,10 +198,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     internal NotificationChannel GetNotifications(IRemoteCharacteristicDriver characteristic)
     {
         NotificationChannel? channel;
-        DisconnectInfo? ending;
-        lock (_lock)
+        lock (_link.Lock)
         {
-            ending = _ending;
             if (!_notifications.TryGetValue(characteristic, out channel))
             {
                 channel = new NotificationChannel(characteristic, Backend);
@@ -250,7 +207,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             }
         }
         // A channel created after the end ends at once, so its streams end like all others
-        if (ending is not null)
+        if (_link.Ending is { } ending)
             channel.End(ending);
         return channel;
     }
@@ -258,36 +215,10 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     internal void OnNotification(IRemoteCharacteristicDriver characteristic, ReadOnlySpan<byte> value)
     {
         NotificationChannel? channel;
-        lock (_lock)
+        lock (_link.Lock)
             _notifications.TryGetValue(characteristic, out channel);
         // Without a channel nobody subscribed: dropped
         channel?.Deliver(value);
-    }
-
-    /// <summary> The connection is handed out; it counts as open until it ends. Called under the central's lock </summary>
-    internal void CountOpen()
-    {
-        lock (_lock)
-        {
-            // A connection that already started ending is never counted, so its teardown has nothing to take back
-            if (_ending is not null)
-                return;
-            _counted = true;
-        }
-        Telemetry.Connections.Add(1, Tags());
-    }
-
-    private System.Diagnostics.TagList Tags() =>
-        new() { { Telemetry.BackendTag, Backend }, { Telemetry.RoleTag, "central" } };
-
-    /// <summary> Why the connection ends, once it started ending </summary>
-    internal DisconnectInfo? Ending
-    {
-        get
-        {
-            lock (_lock)
-                return _ending;
-        }
     }
 
     /// <summary> Agrees on the MTU, as the connection's first request; before the connection is handed out </summary>
@@ -309,85 +240,49 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// <summary> Keeps the larger MTU: an MTU never shrinks, and the exchange and a change may arrive in either order </summary>
     private void GrowMtu(int mtu)
     {
-        lock (_lock)
+        lock (_link.Lock)
             _maxWritePayloadLength = Math.Max(_maxWritePayloadLength, AttPayload.MaxLength(mtu));
     }
 
-    /// <summary> Ends the connection exactly once; the first reason wins. Afterwards only a link that stayed up is left to end </summary>
-    /// <param name="info"> Why it ended </param>
-    /// <param name="takeLinkDown"> Whether the driver still has to take the link down; not when it reported the end </param>
-    /// <param name="tryAgain"> Whether a link that stayed up is asked to end again; otherwise the first attempt is the answer </param>
-    /// <returns> Why the link could not be taken down; null once it is down </returns>
-    internal Task<Exception?> End(DisconnectInfo info, bool takeLinkDown, bool tryAgain = true)
+    /// <summary> What ends with the link: requests, notification streams and the driver </summary>
+    private sealed class Link(
+        ConnectedPeripheral connection,
+        IConnectionDriver driver,
+        string backend,
+        DiagnosticsSettings diagnostics,
+        ILogger logger
+    ) : LinkLifetime(driver, backend, "central", connection._peer, diagnostics, logger)
     {
-        bool isFirst;
-        Task<Exception?> attempt;
-        lock (_lock)
-        {
-            isFirst = _ending is null;
-            _ending ??= info;
-            // Together with the end: whoever sees that the connection ended must not take a link down that is down already
-            if (!takeLinkDown)
-                _takeDown.MarkReportedDown();
-            // Also together: whoever disconnects from now on shares this attempt. It waits until the connection ended for the app
-            attempt = _firstAttempt is { } first && !tryAgain ? first : _takeDown.RunAsync();
-            _firstAttempt ??= attempt;
-        }
-        // Only the link is left: one that stayed up is asked to end again, or it went down by itself
-        if (!isFirst)
-            return attempt;
-        // A lost link is down already: code that catches the failures below sees the end everywhere
-        if (!takeLinkDown)
-            _disconnected.TrySetResult(info);
-        // Streams first, so none sees an enable that this end cancels. They deliver what they queued, then end
-        NotificationChannel[] channels;
-        lock (_lock)
-            channels = [.. _notifications.Values];
-        foreach (NotificationChannel channel in channels)
-            channel.End(info);
-        // Requests fail with this end from now on; the ones running end with the driver
-        _requests.Close(info);
-        _endedForApp.SetResult(info);
-        return attempt;
-    }
+        private readonly ConnectedPeripheral _connection = connection;
 
-    /// <summary> Runs again when the link stayed up; then only the driver has something left to do </summary>
-    private async Task TeardownAsync(LinkTakeDown takeDown)
-    {
-        DisconnectInfo info = await _endedForApp.Task.ConfigureAwait(false);
-        Exception? failure = null;
-        try
+        protected override void Stop(DisconnectInfo info)
         {
-            await _requests.WhenHandOffsEnded.ConfigureAwait(false);
-            await _driver.DisposeAsync().ConfigureAwait(false);
+            // Streams first, so none sees an enable that this end cancels. They deliver what they queued, then end
+            NotificationChannel[] channels;
+            lock (Lock)
+                channels = [.. _connection._notifications.Values];
+            foreach (NotificationChannel channel in channels)
+                channel.End(info);
+            // Requests fail with this end from now on; the ones running end with the driver
+            _connection._requests.Close(info);
         }
-        catch (Exception e)
-        {
-            // The connection is over either way; DisconnectAsync reports the failure unless the link was down already
-            takeDown.Fail(e);
-            failure = e;
-        }
-        await _requests.DrainAsync().ConfigureAwait(false);
-        // The connection ends for the app also when the link stays up
-        _disconnected.TrySetResult(info);
-        if (failure is not null)
-            _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(failure));
-        ReportEnd(info);
-    }
 
-    /// <summary> The connection no longer counts as open. Reported once, after everybody who waits for the end learned of it, and before disposal goes on </summary>
-    private void ReportEnd(DisconnectInfo info)
-    {
-        bool counted;
-        lock (_lock)
+        protected override async Task ReleaseAsync()
         {
-            if (_isEndReported)
-                return;
-            _isEndReported = true;
-            counted = _counted;
+            await _connection._requests.WhenHandOffsEnded.ConfigureAwait(false);
+            try
+            {
+                await _connection._driver.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await _connection._requests.DrainAsync().ConfigureAwait(false);
+            }
         }
-        if (counted)
-            Telemetry.Connections.Add(-1, Tags());
-        _logger.LogDisconnected(_peer, info.Reason);
+
+        protected override void LogDisconnected(DisconnectInfo info) =>
+            _connection._logger.LogDisconnected(_connection._peer, info.Reason);
+
+        protected override void Forget() => _connection._central.Remove(_connection);
     }
 }

@@ -297,9 +297,18 @@ public sealed class CentralTests
         // The command timeout after the link's supervision timeout of 720 ms
         time.Advance(TimeSpan.FromSeconds(5.72));
 
-        await Should.ThrowAsync<BleDisconnectedException>(read);
+        // The disconnect ends the requests itself; one that goes on would only keep the connection from closing
+        await Should.ThrowAsync<BleDisconnectedException>(read.WaitAsync(TimeSpan.FromSeconds(5), Token));
         await disposing;
+        // The link may still be up, until the adapter goes
+        connection.Disconnected.IsCompleted.ShouldBeFalse();
+        Task closing = adapter.DisposeAsync().AsTask();
+        await Darp.Ble.Testing.Watchdog.UntilAsync(
+            () => connection.Disconnected.IsCompleted,
+            () => time.Advance(TimeSpan.FromSeconds(6))
+        );
         (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        await closing;
     }
 
     [Fact]

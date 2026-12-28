@@ -260,24 +260,30 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
     {
         try
         {
-            await link.DisposeAsync().ConfigureAwait(false);
+            await link.DisconnectAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
             AddStayingUp(link);
             // Nobody else learns of it, and closing the adapter goes on
             _logger.LogUnownedLinkStaysUp(link.ConnectionHandle, e);
+            return;
         }
+        link.Release();
     }
 
-    /// <summary> Closing the adapter tries again to take the link down; the ones that went down since are left out </summary>
+    /// <summary> Keeps the link until closing the adapter tries again to take it down, or gives it up </summary>
     private void AddStayingUp(HciHostConnectionDriver link)
     {
+        HciHostConnectionDriver[] wentDown;
         lock (_lock)
         {
-            _stayingUp.RemoveAll(stayingUp => stayingUp.IsDown);
+            wentDown = [.. _stayingUp.Where(stayingUp => stayingUp.IsDown)];
+            _stayingUp.RemoveAll(wentDown.Contains);
             _stayingUp.Add(link);
         }
+        foreach (HciHostConnectionDriver down in wentDown)
+            down.Release();
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
@@ -427,8 +433,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         }
         try
         {
-            await raced.DisposeAsync().ConfigureAwait(false);
-            return null;
+            await raced.DisconnectAsync().ConfigureAwait(false);
         }
         catch (BleException e)
         {
@@ -436,6 +441,8 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
             AddStayingUp(raced);
             return e;
         }
+        raced.Release();
+        return null;
     }
 
     /// <summary> Waits until the links nobody waits for are down; once the transport is closed, they would stay up </summary>
@@ -451,6 +458,12 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
                 break;
             await Task.WhenAll(takeDowns).ConfigureAwait(false);
         }
+        // Given up: the last attempts are over
+        HciHostConnectionDriver[] stayingUp;
+        lock (_lock)
+            stayingUp = [.. _stayingUp];
+        foreach (HciHostConnectionDriver link in stayingUp)
+            link.Release();
         _device.Host.TransportFailed -= OnTransportFailed;
         _subscription.Dispose();
     }

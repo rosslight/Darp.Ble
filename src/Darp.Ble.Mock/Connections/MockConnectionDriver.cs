@@ -25,9 +25,12 @@ internal sealed class MockConnectionDriver(MockLink link) : IConnectionDriver
             .. _link.PeripheralDriver.Services.Where(service => service.IsPrimary).Select(_link.GetService),
         ]);
 
-    public ValueTask DisposeAsync()
+    public Task DisconnectAsync()
     {
         _link.DisconnectFromCentral();
-        return ValueTask.CompletedTask;
+        return Task.CompletedTask;
     }
+
+    // The link holds nothing once it is down
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

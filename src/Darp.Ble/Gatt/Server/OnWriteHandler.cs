@@ -11,7 +11,9 @@ namespace Darp.Ble.Gatt;
 /// handlers; further ones are dropped, which is logged once per connection and counted in <c>darp.ble.queue.dropped</c>.
 /// The writes of a central are handled in the order the backend reports them. When they arrive in quick
 /// succession, Windows regularly reports a write without response only after the read or write right behind it; a
-/// central whose writes depend on their order writes with response
+/// central whose writes depend on their order writes with response.
+/// A callback registered on the token may run after the handler returned. It must return without waiting for the adapter to
+/// close, which waits for it
 /// </remarks>
 /// <param name="central"> The central that writes </param>
 /// <param name="value"> The written value; a copy the handler may keep </param>
@@ -32,7 +34,9 @@ public delegate ValueTask<GattProtocolStatus> OnWriteHandler(
 /// handlers; further ones are dropped, which is logged once per connection and counted in <c>darp.ble.queue.dropped</c>.
 /// The writes of a central are handled in the order the backend reports them. When they arrive in quick
 /// succession, Windows regularly reports a write without response only after the read or write right behind it; a
-/// central whose writes depend on their order writes with response
+/// central whose writes depend on their order writes with response.
+/// A callback registered on the token may run after the handler returned. It must return without waiting for the adapter to
+/// close, which waits for it
 /// </remarks>
 /// <param name="central"> The central that writes </param>
 /// <param name="value"> The written value, decoded by the declaration </param>

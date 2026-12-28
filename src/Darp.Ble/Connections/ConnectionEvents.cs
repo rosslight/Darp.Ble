@@ -18,7 +18,7 @@ internal sealed class ConnectionEvents : IConnectionSink
             if (connection is null)
                 _earlyDisconnect ??= info;
         }
-        _ = connection?.End(info, takeLinkDown: false);
+        connection?.Lifetime.ReportDown(info);
     }
 
     /// <summary> A notification before the connection object exists has no stream and is dropped </summary>
@@ -48,6 +48,6 @@ internal sealed class ConnectionEvents : IConnectionSink
             earlyDisconnect = _earlyDisconnect;
         }
         if (earlyDisconnect is not null)
-            _ = connection.End(earlyDisconnect, takeLinkDown: false);
+            connection.Lifetime.ReportDown(earlyDisconnect);
     }
 }

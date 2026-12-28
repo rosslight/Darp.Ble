@@ -103,18 +103,18 @@ public sealed class PeripheralTests
     {
         var driver = new TestPeripheralDriver();
         await using BleAdapter adapter = await OpenTestAsync(driver);
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(1)));
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(2)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(1)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(2)));
         await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
             .Peripheral.WatchCentralsAsync(Token)
             .GetAsyncEnumerator(Token);
         (await centrals.MoveNextAsync()).ShouldBeTrue();
         ConnectedCentral first = centrals.Current;
 
-        var left = new TestCentralConnection(Address(3));
+        var left = new TestCentralConnection(driver, Address(3));
         driver.Sink.OnCentralConnected(left);
         driver.Sink.OnCentralDisconnected(left, new DisconnectInfo(DisconnectReason.RemoteRequest));
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(4)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(4)));
 
         List<ConnectedCentral> yielded = [first];
         while (yielded.Count < 4 && await centrals.MoveNextAsync().AsTask().WithWatchdog())
@@ -128,13 +128,13 @@ public sealed class PeripheralTests
     {
         var driver = new TestPeripheralDriver();
         await using BleAdapter adapter = await OpenTestAsync(driver);
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(1)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(1)));
         ConnectedCentral first = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(2)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(2)));
         // Gone for good, so the next central may take its place in the peripheral's books
         await first.DisconnectAsync(Token);
         await first.Released.WithWatchdog();
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(3)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(3)));
 
         await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
             .Peripheral.WatchCentralsAsync(Token)
@@ -152,7 +152,7 @@ public sealed class PeripheralTests
     {
         var driver = new TestPeripheralDriver();
         BleAdapter adapter = await OpenTestAsync(driver);
-        driver.Sink.OnCentralConnected(new TestCentralConnection(Address(1)));
+        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(1)));
         await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
             .Peripheral.WatchCentralsAsync(Token)
             .GetAsyncEnumerator(Token);

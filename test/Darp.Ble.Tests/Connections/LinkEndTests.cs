@@ -82,6 +82,55 @@ public sealed class LinkEndTests
         await Should.ThrowAsync<BleDisconnectedException>(reading.WithWatchdog());
     }
 
+    /// <summary> Whoever sees its request fail finds the driver still whole </summary>
+    [Fact]
+    public async Task ADisconnect_StopsTheRequests_BeforeTheDriverTakesTheLinkDown()
+    {
+        var central = new TestCentralDriver();
+        await using BleAdapter adapter = await OpenAsync(central);
+        ConnectedPeripheral connection = await ConnectAsync(adapter);
+        TestConnectionDriver driver = await central.Connection;
+        Task running = connection.DiscoverServicesAsync(Token);
+        PendingRequest request = await driver.NextRequestAsync(Token);
+        var disconnects = 0;
+        request.Request.HandOffToken.Register(() =>
+        {
+            // Long enough for a disconnect that does not wait
+            Thread.Sleep(100);
+            disconnects = driver.DisconnectCount;
+        });
+
+        await connection.DisconnectAsync(Token).WithWatchdog();
+
+        disconnects.ShouldBe(0);
+        driver.DisconnectCount.ShouldBe(1);
+        await Should.ThrowAsync<BleDisconnectedException>(running.WithWatchdog());
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(5, 1)]
+    public async Task TheDriver_IsReleasedOnce_WhenTheLinkIsDownOrGivenUp(int failures, int retriesBeforeClosing)
+    {
+        var central = new TestCentralDriver { FailingDisconnects = failures };
+        BleAdapter adapter = await OpenAsync(central);
+        ConnectedPeripheral connection = await ConnectAsync(adapter);
+        TestConnectionDriver driver = await central.Connection;
+        await connection.DisposeAsync().AsTask().WithWatchdog();
+        for (var i = 0; i < retriesBeforeClosing; i++)
+            await connection.DisposeAsync().AsTask().WithWatchdog();
+        // The link is up, so the driver still has something to do
+        driver.DisposeCount.ShouldBe(0);
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        driver.DisposeCount.ShouldBe(1);
+        driver.DisconnectCount.ShouldBe(2 + retriesBeforeClosing);
+        connection.Disconnected.IsCompleted.ShouldBeTrue();
+        await connection.DisposeAsync().AsTask().WithWatchdog();
+        driver.DisposeCount.ShouldBe(1);
+    }
+
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter) =>
         adapter.Central.ConnectAsync(BleAddress.NewRandomStaticAddress(), cancellationToken: Token);
 

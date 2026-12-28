@@ -179,7 +179,7 @@ public sealed class HandlerTests
             }
         );
         await adapter.Peripheral.AddServiceAsync(service, Token);
-        var central = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)1));
+        var central = new TestCentralConnection(driver, new BleAddress(BleAddressType.Public, (UInt48)1));
         driver.Sink.OnCentralConnected(central);
 
         for (var write = 0; write < 1_500; write++)

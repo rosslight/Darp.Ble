@@ -27,11 +27,16 @@ internal sealed class TestConnectionDriver : IConnectionDriver
 
     public int DisposeCount { get; private set; }
 
-    /// <summary> When set, disposal ends the running operations, then waits until the test completes it </summary>
+    /// <summary> When set, disposal waits until the test completes it </summary>
     public TaskCompletionSource? HoldDispose { get; set; }
 
-    /// <summary> How many disposals fail because the link cannot be taken down; the ones after them succeed </summary>
-    public int FailingDisposals { get; set; }
+    public int DisconnectCount { get; private set; }
+
+    /// <summary> When set, taking the link down ends the running operations, then waits until the test completes it </summary>
+    public TaskCompletionSource? HoldDisconnect { get; set; }
+
+    /// <summary> How many disconnects fail because the link cannot be taken down; the ones after them succeed </summary>
+    public int FailingDisconnects { get; set; }
 
     /// <summary> When set, a discovery that fails tells the driver that the link is lost, which it reports before the discovery ends </summary>
     public DisconnectInfo? LostLinkOfFailedDiscovery { get; set; }
@@ -78,22 +83,37 @@ internal sealed class TestConnectionDriver : IConnectionDriver
         return pending;
     }
 
-    /// <summary> Ends every operation still running, as a driver does when its link goes </summary>
-    public async ValueTask DisposeAsync()
+    public async Task DisconnectAsync()
     {
-        PendingRequest[] running;
-        bool fails;
-        lock (_running)
-        {
-            fails = DisposeCount < FailingDisposals;
-            DisposeCount++;
-            running = [.. _running];
-        }
-        foreach (PendingRequest pending in running)
-            pending.Fail(new IOException("The link is down"));
-        if (HoldDispose is not null)
-            await HoldDispose.Task.ConfigureAwait(false);
+        bool fails = DisconnectCount < FailingDisconnects;
+        DisconnectCount++;
+        FailRunning();
+        if (HoldDisconnect is not null)
+            await HoldDisconnect.Task.ConfigureAwait(false);
         if (fails)
             throw new IOException("The link stays up");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        DisposeCount++;
+        FailRunning();
+        if (HoldDispose is not null)
+            await HoldDispose.Task.ConfigureAwait(false);
+    }
+
+    /// <summary> Whether what runs goes on when the link ends, like a call into the operating system </summary>
+    public bool KeepsRunning { get; set; }
+
+    /// <summary> Ends every operation still running, as a driver does when its link goes </summary>
+    private void FailRunning()
+    {
+        if (KeepsRunning)
+            return;
+        PendingRequest[] running;
+        lock (_running)
+            running = [.. _running];
+        foreach (PendingRequest pending in running)
+            pending.Fail(new IOException("The link is down"));
     }
 }

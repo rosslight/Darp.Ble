@@ -22,6 +22,61 @@ public sealed class DisconnectTests
 {
     private const ushort Handle = 0x0001;
 
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    internal async Task ALinkThatStayedUpAfterARefusal_IsDisconnectedOnceTheControllerReportsItsEnd(
+        HciLeConnectionRole role
+    )
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Link link = await ConnectAsync(adapter, controller, role);
+        RefuseNextDisconnect(controller);
+        await Should.ThrowAsync<BleException>(link.DisconnectAsync().WaitAsync(Watchdog, Token));
+        link.Disconnected.IsCompleted.ShouldBeFalse();
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
+        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        DisconnectCount(controller).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    internal async Task ADisconnectTheControllerAccepted_WaitsForTheEndOfTheLink(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Link link = await ConnectAsync(adapter, controller, role);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        Task attempt = link.DisconnectAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        link.Disconnected.IsCompleted.ShouldBeFalse();
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
+        await attempt.WaitAsync(Watchdog, Token);
+        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        DisconnectCount(controller).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ALinkGivenUp_MayGoDownWhileTheAdapterStillClosesAnother()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        Link first = await ConnectAsync(adapter, controller, HciLeConnectionRole.Central);
+        Link second = await ConnectAsync(adapter, controller, HciLeConnectionRole.Peripheral, 2);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        Task pending = second.DisconnectAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        RefuseNextDisconnect(controller);
+        Task closing = adapter.DisposeAsync().AsTask();
+        (await first.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        closing.IsCompleted.ShouldBeFalse();
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(2));
+        await Task.WhenAll(pending, closing).WaitAsync(Watchdog, Token);
+    }
+
     // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
 
