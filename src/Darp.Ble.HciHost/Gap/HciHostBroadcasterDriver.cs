@@ -156,6 +156,8 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         HciHostAdvertisingSetDriver? set;
         lock (_lock)
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
+        // Assumes that the controller sends this for every connection through a set, before the link ends: without it the core
+        // takes the set for advertising, and does not start it again
         if (hciEvent.Status is HciCommandStatus.Success)
             set?.OnStoppedByConnection();
         else

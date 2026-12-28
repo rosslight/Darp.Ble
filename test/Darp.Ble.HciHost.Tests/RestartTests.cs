@@ -135,6 +135,28 @@ public sealed class RestartTests
         Sent(controller).ShouldBe("start0");
     }
 
+    /// <summary> Otherwise the tries, and their warnings, would add up with each central that leaves </summary>
+    [Fact]
+    public async Task ARestartThatWaitsToTryAgain_IsReplacedByTheOneAfterTheNextCentral()
+    {
+        var time = new FakeTimeProvider();
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using AdvertisingSet set = await StartSetAsync(adapter);
+        await RefuseTheRestartAsync(controller, logs);
+        await PushAsync(controller, "LD");
+        await Watchdog.UntilAsync(() => Warnings(logs) is 2);
+        // The later restart waits for the clock too
+        await SettleAsync();
+        controller.StartRecording();
+
+        await PassAsync(time, TimeSpan.FromSeconds(5));
+
+        Starts(controller).ShouldBe(1);
+        Warnings(logs).ShouldBe(3);
+    }
+
     [Fact]
     public async Task ARestartThatWaitsToTryAgain_WaitsForACentralThatConnectsMeanwhile()
     {

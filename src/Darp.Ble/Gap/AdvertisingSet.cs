@@ -45,7 +45,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     // Set while the parameters of a set that advertises change. It still counts as advertising while it is stopped for that,
     // so a central that connected through it or an error ends it then too
-    private bool _isRestarting;
+    private bool _isChanging;
 
     // The number of the restart that counts: an earlier one that still waits to try again ends, also once the set is stopped
     private int _lastRestart;
@@ -125,8 +125,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary> Stops advertising; does nothing if the set does not advertise </summary>
-    /// <param name="cancellationToken"> Cancels stopping </param>
+    /// <summary> Stops advertising and ends every automatic restart that waits; the set stays off until <see cref="StartAsync"/> </summary>
+    /// <remarks>
+    /// Works on a set that does not advertise too, and may then still tell the controller to stop. When it fails, the set may
+    /// still advertise, but is not restarted automatically any more
+    /// </remarks>
+    /// <param name="cancellationToken"> Cancels stopping. A stop that still waits for an earlier call changes nothing then; a later one ends the automatic restarts all the same </param>
     /// <returns> A task that completes once the set stopped </returns>
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         RunAsync(
@@ -190,14 +194,14 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 lock (_lock)
                 {
                     wasAdvertising = _isAdvertising;
-                    _isRestarting = wasAdvertising;
+                    _isChanging = wasAdvertising;
                 }
                 try
                 {
                     await StopCoreAsync(cancellationToken).ConfigureAwait(false);
                     await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
                     Parameters = parameters;
-                    if (IsRestarting)
+                    if (IsChanging)
                         await StartCoreAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch when (wasAdvertising)
@@ -208,7 +212,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 finally
                 {
                     lock (_lock)
-                        _isRestarting = false;
+                        _isChanging = false;
                 }
             },
             cancellationToken
@@ -373,9 +377,9 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <returns> Whether the set advertised, or was to advertise again after a change </returns>
     private bool TryEnd()
     {
-        bool ended = _isAdvertising || _isRestarting;
+        bool ended = _isAdvertising || _isChanging;
         _isAdvertising = false;
-        _isRestarting = false;
+        _isChanging = false;
         return ended;
     }
 
@@ -453,12 +457,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
-    private bool IsRestarting
+    private bool IsChanging
     {
         get
         {
             lock (_lock)
-                return _isRestarting;
+                return _isChanging;
         }
     }
 
@@ -509,7 +513,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                 Parameters = previous;
             }
             // Not when a central connected or the backend failed meanwhile, which ends the set as without the change
-            if (IsRestarting)
+            if (IsChanging)
                 await StartCoreAsync(_closing.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }

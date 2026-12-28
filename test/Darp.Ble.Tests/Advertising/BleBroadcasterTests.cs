@@ -529,7 +529,6 @@ public sealed class BleBroadcasterTests
         (await scanning).ShouldBeFalse();
     }
 
-    /// <summary> A set that advertised until a stop failed; the next stop works </summary>
     /// <summary> Nothing else would start the set again. A cancellation that nobody asked for is a failure like any other </summary>
     [Theory]
     [InlineData(false)]
@@ -563,6 +562,7 @@ public sealed class BleBroadcasterTests
         _driver.Sets[0].Calls[^2..].ShouldBe(["start", "data"]);
     }
 
+    /// <summary> A set that advertised until a stop failed; the next stop works </summary>
     private async Task<AdvertisingSet> CreateWithFailedStopAsync(BleAdapter adapter)
     {
         AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
