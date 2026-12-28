@@ -101,7 +101,9 @@ public sealed class ScanPauseTests
         _holdConnect.SetResult();
         await using ConnectedPeripheral connection = await connecting;
 
-        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(_observer.Refusal);
+        (await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog())).ShouldBeSameAs(
+            _observer.Refusal
+        );
         await scan.DisposeAsync();
         adapter.Observer.Parameters.ShouldBe(refused);
         await Should.ThrowAsync<BleException>(async () => await adapter.Observer.ScanAsync(Token).FirstAsync(Token));

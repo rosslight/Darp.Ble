@@ -132,9 +132,8 @@ public sealed class RefusedSettingsTests
         );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         BleScanParameters parameters = adapter.Observer.Parameters;
-        await using IAsyncEnumerator<IGapAdvertisement> running = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
+        // Disposed only at the end, which fails while a read of it runs
+        IAsyncEnumerator<IGapAdvertisement> running = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
         await HearAsync(running, controller);
 
         Exception thrown = await Should.ThrowAsync<Exception>(() =>
@@ -146,6 +145,7 @@ public sealed class RefusedSettingsTests
 
         thrown.ShouldBeOfType(exception);
         (await Should.ThrowAsync<Exception>(() => EndAsync(running).WithWatchdog())).ShouldBeSameAs(thrown);
+        await running.DisposeAsync();
         adapter.Observer.Parameters.ShouldBe(parameters);
         await using IAsyncEnumerator<IGapAdvertisement> later = adapter
             .Observer.ScanAsync(Token)
