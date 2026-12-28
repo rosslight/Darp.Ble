@@ -9,7 +9,7 @@ using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
-/// <summary> What the controller holds after it refused a command of an advertising set, or its answer was lost </summary>
+/// <summary> What the controller holds after it refused a command of an advertising set </summary>
 public sealed class AdvertisingSetOutcomeTests
 {
     private const int LeftoverWarning = 2112;
@@ -108,7 +108,7 @@ public sealed class AdvertisingSetOutcomeTests
     }
 
     [Fact]
-    public async Task ASetTheControllerRefusedToStart_NeedsNoStop()
+    public async Task ASetTheControllerNeitherStartsNorStops_IsRemoved()
     {
         await using var controller = new FakeController();
         var sets = new FakeAdvertisingSets(controller);
@@ -120,7 +120,22 @@ public sealed class AdvertisingSetOutcomeTests
 
         await set.DisposeAsync();
 
-        controller.Commands.ShouldBe([FakeAdvertisingSets.Remove]);
+        controller.Commands.ShouldBe([FakeAdvertisingSets.Enable, FakeAdvertisingSets.Remove]);
+    }
+
+    [Fact]
+    public async Task ASetTheControllerDoesNotKnow_CountsAsRemoved()
+    {
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
+        AdvertisingSet set = await CreateAsync(adapter);
+        sets.Refuse(FakeAdvertisingSets.Remove, HciCommandStatus.UnknownAdvertisingIdentifier);
+
+        await set.DisposeAsync();
+
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "AdvertisingCleanupFailed");
     }
 
     private static Task<AdvertisingSet> CreateAsync(BleAdapter adapter) =>

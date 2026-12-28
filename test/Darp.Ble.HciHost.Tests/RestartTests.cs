@@ -67,14 +67,13 @@ public sealed class RestartTests
         await PassAsync(time, TimeSpan.FromSeconds(4.9));
         controller.Commands.ShouldBeEmpty();
         await PassAsync(time, TimeSpan.FromSeconds(0.1));
-        // The controller accepted the earlier stop, and refused what came since
-        Sent(controller).ShouldBe("start0");
+        Sent(controller).ShouldBe("stop0 start0");
         Warnings(logs).ShouldBe(2);
         AcceptAll(controller);
         await PassAsync(time, TimeSpan.FromSeconds(5));
         await PassAsync(time, TimeSpan.FromMinutes(5));
 
-        Sent(controller).ShouldBe("start0 start0");
+        Sent(controller).ShouldBe("stop0 start0 stop0 start0");
         Warnings(logs).ShouldBe(2);
     }
 
@@ -129,10 +128,10 @@ public sealed class RestartTests
 
         await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
         await SettleAsync();
-        Sent(controller).ShouldBeEmpty();
+        Sent(controller).ShouldBe("stop0");
         await PassAsync(time, TimeSpan.FromSeconds(5));
 
-        Sent(controller).ShouldBe("start0");
+        Sent(controller).ShouldBe("stop0 start0");
     }
 
     /// <summary> Otherwise the tries, and their warnings, would add up with each central that leaves </summary>

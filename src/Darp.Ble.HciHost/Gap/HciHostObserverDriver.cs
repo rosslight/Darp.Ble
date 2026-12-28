@@ -18,10 +18,10 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     private readonly IDisposable _subscription;
     private readonly Lock _lock = new();
     private IScanSink? _sink;
-    private bool _transportFailed;
 
-    // Whether the controller was told to scan and did not refuse. The core starts and stops one at a time
-    private bool _mayScan;
+    // Whether the controller accepted a start, and no stop since. The core starts and stops one at a time, and also asks for
+    // a stop after a start that was refused: a controller that cannot scan would refuse it too, and keep the app from connecting
+    private bool _isScanning;
 
     // The type each address was last heard with, so an address known only by its value can be connected.
     // Bounded: a long scan among devices with changing private addresses hears ever new ones
@@ -62,7 +62,6 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            _mayScan = true;
             await _device
                 .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
                     Enable(enabled: true),
@@ -70,14 +69,12 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            _isScanning = true;
         }
-        catch (Exception e)
+        catch
         {
             lock (_lock)
                 _sink = null;
-            // A refusal. After a cancelled start a stop does no harm, and a lost controller gets none
-            if (e is BleException { NativeCode: not null })
-                _mayScan = false;
             throw;
         }
     }
@@ -86,7 +83,7 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     {
         lock (_lock)
             _sink = null;
-        if (HasTransportFailed || !_mayScan)
+        if (!_isScanning)
             return;
         try
         {
@@ -98,25 +95,11 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                 )
                 .ConfigureAwait(false);
         }
-        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
+        catch (BleException e) when (e.NativeCode is null or (int)HciCommandStatus.CommandDisallowed)
         {
-            // The controller did not scan anymore, which is fine
+            // The controller did not scan anymore, which is fine. Without a status it is lost, and the scan with it
         }
-        catch (BleException) when (HasTransportFailed)
-        {
-            // The transport failed meanwhile, and the scan ended with it
-        }
-        _mayScan = false;
-    }
-
-    /// <summary> Whether the transport failed; without it the controller does not scan either </summary>
-    private bool HasTransportFailed
-    {
-        get
-        {
-            lock (_lock)
-                return _transportFailed;
-        }
+        _isScanning = false;
     }
 
     /// <summary> The type the address was last heard with, if it was heard </summary>
@@ -187,7 +170,6 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         IScanSink? sink;
         lock (_lock)
         {
-            _transportFailed = true;
             sink = _sink;
             _sink = null;
         }

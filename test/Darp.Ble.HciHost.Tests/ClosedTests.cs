@@ -30,8 +30,9 @@ public sealed class ClosedTests
     [Fact]
     public async Task ALoss_IsTold_OnceEverythingEnded()
     {
+        using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
         ConnectedPeripheral peripheral = await HciAdapter.ConnectAsync(adapter, controller);
         await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
             .Peripheral.WatchCentralsAsync(Token)
@@ -58,6 +59,8 @@ public sealed class ClosedTests
         (await peripheral.Disconnected).Reason.ShouldBe(DisconnectReason.TransportLost);
         central.Disconnected.IsCompletedSuccessfully.ShouldBeTrue();
         (await central.Disconnected).Reason.ShouldBe(DisconnectReason.TransportLost);
+        // The set failed and was not stopped by the app
+        logs.Entries.ShouldContain(entry => entry.EventId.Name == "AdvertisingFailed");
         await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
         (await next.WithWatchdog()).ShouldBeFalse();
         await Should.ThrowAsync<BleException>(scan.WithWatchdog());
