@@ -64,11 +64,16 @@ public abstract class HostingScenarios
         await using IHostScenario scenario = await StartAsync(service =>
             service.AddCharacteristic(0xFF01, GattProperty.Read, onRead: async (central, cancellationToken) =>
             {
-                await using CancellationTokenRegistration registration = cancellationToken.Register(
-                    cancelled.SetResult
-                );
                 running.SetResult(central);
-                await Task.Delay(Timeout.Infinite, cancellationToken);
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled.SetResult();
+                    throw;
+                }
                 return [];
             })
         );
