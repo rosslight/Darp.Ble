@@ -29,6 +29,9 @@ internal sealed class FakeController : ITransportLayer
     private Action<Exception>? _onError;
     private Task? _loop;
     private int _recordFrom;
+
+    // Why the transport takes no more packets
+    private Exception? _failure;
     private TaskCompletionSource _sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary> Creates a controller that answers the host's setup and the commands without a connection </summary>
@@ -192,8 +195,13 @@ internal sealed class FakeController : ITransportLayer
     public ValueTask<HciMessage> ReadAclAsync(CancellationToken cancellationToken) =>
         _aclToController.Reader.ReadAsync(cancellationToken);
 
-    /// <summary> Reports a failure of the transport to the host </summary>
-    public void Fail(Exception exception) => _onError?.Invoke(exception);
+    /// <summary> Reports a failure of the transport to the host; like a real one, it takes no packets afterwards </summary>
+    public void Fail(Exception exception)
+    {
+        lock (_lock)
+            _failure ??= exception;
+        _onError?.Invoke(exception);
+    }
 
     /// <summary> A command status event for the given command </summary>
     public static HciMessage CommandStatus(HciOpCode opCode, HciCommandStatus status = HciCommandStatus.Success) =>
@@ -242,8 +250,17 @@ internal sealed class FakeController : ITransportLayer
 
     void ITransportLayer.Enqueue(IHciPacket packet)
     {
-        if (packet.PacketType is HciPacketType.HciAclData && AclFailure is { } failure)
-            throw failure;
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(IsClosed, this);
+            if (_failure is not null)
+                throw new InvalidOperationException("The transport failed and takes no more packets", _failure);
+            if (packet.PacketType is HciPacketType.HciAclData && AclFailure is { } failure)
+            {
+                _failure = failure;
+                throw failure;
+            }
+        }
         // The host may reuse the packet's buffers once Enqueue returned, so the bytes are copied here
         var message = new HciMessage(HciDirection.HostToController, packet.PacketType, packet.ToArrayLittleEndian());
         Func<HciMessage, IEnumerable<HciMessage>>? answer = null;
@@ -355,7 +372,8 @@ internal sealed class FakeController : ITransportLayer
 
     async ValueTask IAsyncDisposable.DisposeAsync()
     {
-        IsClosed = true;
+        lock (_lock)
+            IsClosed = true;
         _toHost.Writer.TryComplete();
         _aclToController.Writer.TryComplete();
         if (_loop is not null)

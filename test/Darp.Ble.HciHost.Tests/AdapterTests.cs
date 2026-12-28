@@ -1,5 +1,6 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Transport;
@@ -256,7 +257,7 @@ public sealed class AdapterTests
             .EnumerateAdaptersAsync(Token);
 
         Task<BleAdapter> opening = adapters[0].OpenAsync(Token);
-        time.Run(TimeSpan.FromSeconds(4.9));
+        time.Run(TimeSpan.FromSeconds(1.9));
         await Task.Delay(50, Token);
         opening.IsCompleted.ShouldBeFalse();
         time.Run(TimeSpan.FromSeconds(0.1));
@@ -290,7 +291,7 @@ public sealed class AdapterTests
         if (isAnswered)
             await controller.PushAsync(HciMessage.CommandCompleteEventToHost("013B200004"));
         else
-            time.Run(TimeSpan.FromSeconds(5));
+            time.Run(HciSettings.Default.CommandTimeout);
 
         (await Should.ThrowAsync<OperationCanceledException>(opening)).CancellationToken.ShouldBe(source.Token);
         controller.IsClosed.ShouldBeTrue();

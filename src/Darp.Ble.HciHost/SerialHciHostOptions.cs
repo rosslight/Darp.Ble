@@ -9,7 +9,7 @@ public sealed class SerialHciHostOptions
     /// <summary> The random address every adapter starts with; a new random static address per adapter when null </summary>
     public BleAddress? RandomAddress { get; set; }
 
-    /// <summary> How long the controller may take to answer a command it got; 5 s by default </summary>
+    /// <summary> How long the controller may take to answer a command it got; 2 s by default </summary>
     /// <remarks>
     /// Has to be more than zero and at most 30 days. A controller that takes longer counts as lost: the adapter is over with
     /// everything on it, see <see cref="BleAdapter.Closed"/>. The wait of a command for its turn does not count.

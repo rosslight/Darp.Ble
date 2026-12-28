@@ -52,7 +52,10 @@ internal readonly record struct CommandOutcome(
             CommandResult.Refused => new HciCommandFailedException(OpCode, Status),
             CommandResult.Cancelled => new OperationCanceledException($"{OpCode} was not sent", cancellationToken),
             CommandResult.LinkDown => new HciException($"{OpCode} was not sent, as its link is down"),
-            CommandResult.SessionOver => new HciException($"{OpCode} was not sent, as the HCI transport is gone", Cause),
+            CommandResult.SessionOver => new HciException(
+                $"{OpCode} was not sent, as the HCI transport is gone",
+                Cause
+            ),
             // The cause is shared by everything that ended with the session, so it is not thrown itself
             CommandResult.Unanswered when Cause is TimeoutException => new TimeoutException(Cause.Message, Cause),
             CommandResult.Unanswered => new HciException($"The HCI transport failed while waiting for {OpCode}", Cause),

@@ -16,11 +16,8 @@ public sealed class BleObserver
     internal BleObserver(BleAdapter adapter, IObserverDriver driver, QueueOptions defaultQueue, ILogger logger)
     {
         Adapter = adapter;
-        _coordinator = new ScanCoordinator(
-            driver,
-            adapter.Backend,
-            logger,
-            () => adapter.NotAdmitted(typeof(BleObserver))
+        _coordinator = new ScanCoordinator(driver, adapter.Backend, logger, () =>
+            adapter.NotAdmitted(typeof(BleObserver))
         );
         _defaultQueue = defaultQueue;
         _logger = logger;

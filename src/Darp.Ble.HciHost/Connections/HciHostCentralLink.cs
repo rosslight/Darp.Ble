@@ -21,6 +21,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     private readonly AttServer _server;
     private readonly TimeProvider _timeProvider;
     private readonly Action<HciHostCentralLink> _onTransactionTimeout;
+
     // Guards the fields below: the read loop serves the central while the app adds services and notifies
     private readonly Lock _lock = new();
 

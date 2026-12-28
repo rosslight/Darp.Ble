@@ -15,9 +15,23 @@ namespace Darp.Ble.Hci;
 /// </summary>
 internal sealed class AclConnection : IDisposable
 {
+    private const HciCommandStatus LlResponseTimeout = (HciCommandStatus)0x22;
+
     private readonly CancellationTokenSource _disconnectSource = new();
     private readonly IDisposable _subscription;
     private bool _isDisposed;
+
+    // Completes once, when the link is down; its owner is told right after, on the same thread
+    private readonly TaskCompletionSource<LinkEnd> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Guards the disconnect: the app and timers ask for it
+    private readonly Lock _endLock = new();
+
+    // The disconnect that runs or ran last. One on its way is shared: the controller may refuse a second one
+    private Task<DisconnectOutcome>? _disconnect;
+
+    // Only written and read while an event is handled: whether the controller accepted a disconnect because the link stalled
+    private bool _isEndingForStall;
 
     /// <summary>
     /// Initializes a new ACL connection for a link that came up; its packets are accepted from now on.
@@ -92,6 +106,18 @@ internal sealed class AclConnection : IDisposable
     /// <summary>Gets the last disconnection reason reported by the controller, if available.</summary>
     public HciCommandStatus? LastDisconnectionReason { get; private set; }
 
+    /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
+    public TimeSpan SupervisionTimeout { get; internal set; }
+
+    /// <summary> How long the end of the link may take: a peer that does not acknowledge the request lets it end only after its supervision timeout </summary>
+    private TimeSpan DisconnectTimeout => SupervisionTimeout + Device.Settings.CommandTimeout;
+
+    /// <summary> Told once on the read loop, or with the end of the session, why the link ended; set by its owner when the link came up </summary>
+    internal Action<LinkEnd>? OnEnded { private get; set; }
+
+    /// <summary> Completes once the link is down </summary>
+    internal Task<LinkEnd> Ended => _ended.Task;
+
     /// <summary>
     /// Raised when the controller completed no packet of this connection for 10 s, or longer if the interval, latency or
     /// supervision timeout of the connection is long, while another connection waits for one of its buffers. They only
@@ -109,9 +135,6 @@ internal sealed class AclConnection : IDisposable
 
     internal void OnStalled() => Stalled?.Invoke(this, EventArgs.Empty);
 
-    /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
-    public TimeSpan SupervisionTimeout { get; internal set; }
-
     internal void OnConnectionUpdateCompleteEvent(HciLeConnectionUpdateCompleteEvent hciEvent)
     {
         if (hciEvent.Status is not HciCommandStatus.Success)
@@ -124,26 +147,6 @@ internal sealed class AclConnection : IDisposable
         SupervisionTimeout = parameters.SupervisionTimeout;
         AclPacketQueue.UpdateLink(Link, parameters);
     }
-
-    private const HciCommandStatus LlResponseTimeout = (HciCommandStatus)0x22;
-
-    // Completes once, when the link is down; its owner is told right after, on the same thread
-    private readonly TaskCompletionSource<LinkEnd> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    // Guards the disconnect: the app and timers ask for it
-    private readonly Lock _endLock = new();
-
-    // The disconnect that runs or ran last. One on its way is shared: the controller may refuse a second one
-    private Task<DisconnectOutcome>? _disconnect;
-
-    // Only written and read while an event is handled: whether the controller accepted a disconnect because the link stalled
-    private bool _isEndingForStall;
-
-    /// <summary> Told once on the read loop, or with the end of the session, why the link ended; set by its owner when the link came up </summary>
-    internal Action<LinkEnd>? OnEnded { private get; set; }
-
-    /// <summary> Completes once the link is down </summary>
-    internal Task<LinkEnd> Ended => _ended.Task;
 
     /// <summary> The link is down; only the host calls this, once </summary>
     internal void End(LinkEnd end)
@@ -165,9 +168,6 @@ internal sealed class AclConnection : IDisposable
             _disconnectSource.Cancel();
         }
     }
-
-    /// <summary> How long the end of the link may take: a peer that does not acknowledge the request lets it end only after its supervision timeout </summary>
-    private TimeSpan DisconnectTimeout => SupervisionTimeout + Device.Settings.CommandTimeout;
 
     /// <summary> Takes the link down and waits until it is. Whoever asks meanwhile shares the same try; after one that failed, the next starts another </summary>
     /// <param name="isStalled"> Whether the reason is that the link blocks others </param>

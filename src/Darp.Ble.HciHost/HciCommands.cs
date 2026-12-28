@@ -40,7 +40,7 @@ internal static class HciCommands
         CancellationToken cancellationToken
     )
     {
-        CommandOutcome outcome = await device.TrySetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
+        CommandOutcome outcome = await device.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
         outcome.ThrowIfFailed("set the random address", cancellationToken);
     }
 

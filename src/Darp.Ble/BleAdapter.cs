@@ -14,7 +14,9 @@ public sealed class BleAdapter : IAsyncDisposable
     private readonly ILogger _logger;
 
     // Why the adapter is over: null when it was disposed. The first reason wins
-    private readonly TaskCompletionSource<BleException?> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<BleException?> _over = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly TaskCompletionSource<BleException?> _closed = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );

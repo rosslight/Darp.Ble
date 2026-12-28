@@ -173,20 +173,11 @@ internal sealed class HciDevice : IAsyncDisposable
         Debug.Assert(isAdded, $"Connection {connection.ConnectionHandle} could not be registered at host!");
     }
 
-    /// <summary>Sets the random device address used by the controller.</summary>
-    /// <param name="randomAddress">The new random address to configure.</param>
-    /// <param name="cancellationToken">Cancels the command while waiting for the controller response.</param>
-    /// <returns>A task that completes when the address has been applied.</returns>
-    /// <exception cref="HciCommandFailedException">The controller rejected the address, e.g. while it scans or connects; <see cref="Address"/> is unchanged.</exception>
-    public async Task SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
-    {
-        CommandOutcome outcome = await TrySetRandomAddressAsync(randomAddress, cancellationToken).ConfigureAwait(false);
-        if (!outcome.IsAccepted)
-            throw outcome.ToException(cancellationToken);
-    }
-
-    /// <summary> Sets the random address; <see cref="Address"/> stays as it is when that fails </summary>
-    internal async Task<CommandOutcome> TrySetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
+    /// <summary> Sets the random address; <see cref="Address"/> stays as it is unless the controller accepts it </summary>
+    /// <param name="randomAddress"> The new address </param>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
+    /// <returns> What became of the command; the controller refuses it, e.g. while it scans or connects </returns>
+    public async Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (!_isInitializing)
@@ -210,8 +201,7 @@ internal sealed class HciDevice : IAsyncDisposable
         IsDisposed = true;
         try
         {
-            Host.StopWatchingLinks();
-            Host.Close();
+            Host.Dispose();
         }
         finally
         {

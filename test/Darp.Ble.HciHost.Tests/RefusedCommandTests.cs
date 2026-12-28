@@ -47,7 +47,7 @@ public sealed class RefusedCommandTests
             device.Host.QueryCommandCompletionAsync<
                 HciLeReadNumberOfSupportedAdvertisingSetsCommand,
                 HciLeReadNumberOfSupportedAdvertisingSetsResult
-            >(Token)
+            >(default, Token)
         );
 
         exception.Status.ShouldBe(HciCommandStatus.CommandDisallowed);
@@ -128,18 +128,21 @@ public sealed class RefusedCommandTests
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
         await device.InitializeAsync(Token);
 
-        HciCommandFailedException exception = await Should.ThrowAsync<HciCommandFailedException>(() =>
-            device.Host.QueryCommandStatusAsync(
+        CommandOutcome outcome = await device
+            .Host.SendCommandAsync(
                 new HciDisconnectCommand
                 {
                     ConnectionHandle = 0x0001,
                     Reason = HciCommandStatus.RemoteUserTerminatedConnection,
                 },
-                cancellationToken: Token
+                link: null,
+                read: null,
+                onAnswered: null,
+                Token
             )
-        );
+            .WithWatchdog();
 
-        exception.Status.ShouldBe(HciCommandStatus.CommandDisallowed);
+        outcome.IsRefusedWith(HciCommandStatus.CommandDisallowed).ShouldBeTrue();
     }
 
     [Theory]

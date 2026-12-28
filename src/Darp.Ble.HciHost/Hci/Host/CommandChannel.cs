@@ -57,7 +57,7 @@ internal sealed class CommandChannel : IDisposable
         _timeout = timeout;
         _session = session;
         _timer = timeProvider.CreateTimer(
-            static state => ((CommandChannel)state!).OnTimer(),
+            static state => (state as CommandChannel)?.OnTimer(),
             this,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan

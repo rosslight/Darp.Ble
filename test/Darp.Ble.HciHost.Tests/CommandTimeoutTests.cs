@@ -38,7 +38,13 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
 
     private async Task<Task<CommandOutcome>> SendAsync()
     {
-        Task<CommandOutcome> sent = _commands.SendAsync(
+        Task<CommandOutcome> sent = SendAsync(_commands);
+        await _controller.WaitForCommandAsync(Address);
+        return sent;
+    }
+
+    private static Task<CommandOutcome> SendAsync(CommandChannel commands) =>
+        commands.SendAsync(
             new HciCommandPacket<HciLeSetRandomAddressCommand>(new HciLeSetRandomAddressCommand(1)),
             link: null,
             read: null,
@@ -46,9 +52,6 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
             log: _ => { },
             Token
         );
-        await _controller.WaitForCommandAsync(Address);
-        return sent;
-    }
 
     [Fact]
     public async Task WithoutAPause_ItIsExactlyTheTimeout()
@@ -130,6 +133,19 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
         AnswerCommand();
 
         (await next.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
+    }
+
+    [Fact]
+    public async Task ATimeoutOfOneMillisecond_IsNotLost()
+    {
+        CommandChannel? channel = null;
+        var session = new HciSession(failure => channel?.End(failure));
+        using var commands = new CommandChannel(_controller, TimeProvider.System, Moment, session);
+        channel = commands;
+
+        Task<CommandOutcome> sent = SendAsync(commands);
+
+        (await sent.WithWatchdog()).Cause.ShouldBeOfType<TimeoutException>();
     }
 
     private void AnswerCommand() =>

@@ -2,10 +2,13 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -153,16 +156,12 @@ public sealed class ClosedTests
         var isReading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heard = new TaskCompletionSource<BleException?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new LocalGattServiceBuilder(0x180F);
-        service.AddCharacteristic(
-            0x2A19,
-            GattProperty.Read,
-            onRead: async (_, _) =>
-            {
-                isReading.TrySetResult();
-                heard.TrySetResult(await adapter.Closed);
-                return [1];
-            }
-        );
+        service.AddCharacteristic(0x2A19, GattProperty.Read, onRead: async (_, _) =>
+        {
+            isReading.TrySetResult();
+            heard.TrySetResult(await adapter.Closed);
+            return [1];
+        });
         await adapter.Peripheral.AddServiceAsync(service, Token);
         var central = new FakeCentral(controller, 1);
         await central.ConnectAsync();
@@ -173,6 +172,66 @@ public sealed class ClosedTests
 
         (await heard.Task.WithWatchdog()).ShouldNotBeNull();
         await adapter.DisposeAsync().AsTask().WithWatchdog();
+    }
+
+    [Fact]
+    public async Task ALossRightBeforeTheDisposal_IsTold()
+    {
+        for (var i = 0; i < 30; i++)
+        {
+            await using var controller = new FakeController();
+            BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+            controller.Fail(new IOException("gone"));
+            await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+            (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task AWatcher_StillYieldsWhatWasQueued_AfterClosed()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
+            .Peripheral.WatchCentralsAsync(Token)
+            .GetAsyncEnumerator(Token);
+        Task<bool> first = centrals.MoveNextAsync().AsTask();
+        await new FakeCentral(controller, 1).ConnectAsync();
+        (await first.WithWatchdog()).ShouldBeTrue();
+        await new FakeCentral(controller, 2).ConnectAsync();
+
+        controller.Fail(new IOException("gone"));
+
+        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
+        (await centrals.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeTrue();
+        centrals.Current.Disconnected.IsCompleted.ShouldBeTrue();
+        (await centrals.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task AWatcherEndsWithTheSession_AndTheTransportStaysForDisposal()
+    {
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        await using IAsyncEnumerator<ConnectedCentral> watcher = adapter
+            .Peripheral.WatchCentralsAsync(Token)
+            .GetAsyncEnumerator(Token);
+        Task<bool> next = watcher.MoveNextAsync().AsTask();
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task sent = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WithWatchdog();
+
+        time.Run(HciSettings.Default.CommandTimeout);
+
+        await Should.ThrowAsync<BleException>(sent.WithWatchdog());
+        await controller.PushAsync(HciAdapter.ConnectionComplete(15, role: HciLeConnectionRole.Peripheral));
+        (await next.WithWatchdog()).ShouldBeFalse();
+        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
+        controller.IsClosed.ShouldBeFalse();
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        controller.IsClosed.ShouldBeTrue();
     }
 
     private static IEnumerable<Func<Task>> Calls(BleAdapter adapter) =>

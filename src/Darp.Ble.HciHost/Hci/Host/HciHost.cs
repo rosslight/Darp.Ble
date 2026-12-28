@@ -98,7 +98,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         try
         {
             // Reset the controller
-            await this.QueryCommandCompletionAsync<HciResetCommand, HciResetResult>(token).ConfigureAwait(false);
+            await QueryCommandCompletionAsync<HciResetCommand, HciResetResult>(default, token).ConfigureAwait(false);
 
             // Read information about the controller
             await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
@@ -111,10 +111,10 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 HciLeReadLocalSupportedFeaturesResult
             >(default, token)
                 .ConfigureAwait(false);
-            HciReadLocalVersionInformationResult version = await this.QueryCommandCompletionAsync<
+            HciReadLocalVersionInformationResult version = await QueryCommandCompletionAsync<
                 HciReadLocalVersionInformationCommand,
                 HciReadLocalVersionInformationResult
-            >(token)
+            >(default, token)
                 .ConfigureAwait(false);
             if (version.HciVersion < CoreVersion.BluetoothCoreSpecification42)
             {
@@ -129,14 +129,14 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 )
                 .ConfigureAwait(false);
 
-            await this.QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
+            await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciSetEventMaskResult>(
                     new HciSetEventMaskCommand((EventMask)0x3dbff807bffb9fff),
                     token
                 )
                 .ConfigureAwait(false);
             // Without LE Remote Connection Parameter Request (bit 5): this host does not answer it, and while it is
             // masked the controller answers the peer's request itself (Core Vol 6 Part B 5.1.7)
-            await this.QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
+            await QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciLeSetEventMaskResult>(
                     new HciLeSetEventMaskCommand((LeEventMask)0x00000007fff7ffdf),
                     token
                 )
@@ -184,14 +184,18 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary> Reads the length and number of the ACL packets the controller can buffer for LE links </summary>
     private async Task<(ushort PacketLength, int PacketCount)> ReadAclBufferSizeAsync(CancellationToken token)
     {
-        var le = await this.QueryCommandCompletionAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+        var le = await QueryCommandCompletionAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+                default,
                 token
             )
             .ConfigureAwait(false);
         if (le is { LeAclDataPacketLength: > 0, TotalNumLeAclDataPackets: > 0 })
             return (le.LeAclDataPacketLength, le.TotalNumLeAclDataPackets);
         // Zero: LE links share the BR/EDR buffers (Core Vol 4 Part E 7.8.2)
-        var shared = await this.QueryCommandCompletionAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(token)
+        var shared = await QueryCommandCompletionAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(
+                default,
+                token
+            )
             .ConfigureAwait(false);
         if (shared is { AclDataPacketLength: > 0, TotalNumAclDataPackets: > 0 })
             return (shared.AclDataPacketLength, shared.TotalNumAclDataPackets);
@@ -208,8 +212,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     {
         try
         {
-            await this.QueryCommandCompletionAsync<TCommand, TResponse>(command, cancellationToken)
-                .ConfigureAwait(false);
+            await QueryCommandCompletionAsync<TCommand, TResponse>(command, cancellationToken).ConfigureAwait(false);
         }
         catch (HciCommandFailedException)
         {
@@ -294,7 +297,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
 
     /// <summary> For the setup, which fails as a whole: sends a command and throws unless the controller accepts it </summary>
     /// <param name="command"> The command to be sent </param>
-    /// <param name="timeout"> Not used; the time an answer may take is <see cref="HciSettings.CommandTimeout"/> </param>
     /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
     /// <typeparam name="TCommand"> The type of the command </typeparam>
     /// <typeparam name="TResponse"> The type of the parameters of the response packet </typeparam>
@@ -302,7 +304,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     public async Task<TResponse> QueryCommandCompletionAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
-    >(TCommand command, TimeSpan? timeout, CancellationToken cancellationToken)
+    >(TCommand command, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TResponse : ICommandStatusResult, IBinaryReadable<TResponse>
     {
@@ -335,7 +337,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         LogEventPacketControllerToHost(answer, packetPayloadBytes);
         // Opcode 0x0000 only reports room
         if (!isExpected && opCode is not 0)
-            _logger?.LogLateCommandAnswer(opCode);
+            _logger?.LogUnexpectedCommandAnswer(opCode);
     }
 
     /// <summary> Whether the host still has the link; the handle may belong to a later link by now </summary>
@@ -478,12 +480,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 link.GoDown();
         }
         List<Exception> failures = [];
-        // A device that was disposed did not fail
-        if (!Device.IsDisposed)
-        {
-            foreach (Delegate owner in TransportFailed?.GetInvocationList() ?? [])
-                Tell(() => ((EventHandler<HciTransportFailedEventArgs>)owner)(this, new HciTransportFailedEventArgs(failure)));
-        }
+        var args = new HciTransportFailedEventArgs(failure);
+        foreach (EventHandler<HciTransportFailedEventArgs> owner in Delegate.EnumerateInvocationList(TransportFailed))
+            Tell(() => owner(this, args));
         foreach (AclConnection link in Device.Connections)
             Tell(() => link.End(new LinkEnd(Reason: null, failure)));
         Tell(() => _leAclPacketQueue?.Close(failure));
@@ -504,12 +503,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             }
         }
     }
-
-    /// <summary> The device closes, so no answer comes any more </summary>
-    internal void Close() => OnTransportFailed(new ObjectDisposedException(nameof(HciDevice)));
-
-    /// <summary> The device is disposed; its links are no longer reported as stalled </summary>
-    internal void StopWatchingLinks() => _leAclPacketQueue?.Dispose();
 
     /// <summary> Whether the event is about a link: before the setup is over, there is none </summary>
     private static bool IsOfALink(HciPacketEvent packet) =>
@@ -689,14 +682,15 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     }
 
     /// <inheritdoc />
-    /// <inheritdoc />
     public IDisposable Subscribe(IMessageSink sink) => _sinks.Subscribe(sink);
 
     private void PublishMessage<T>(in T message)
         where T : allows ref struct => _sinks.Publish(message);
 
+    /// <summary> Ends the session: no answer comes any more, so what was sent and what waits ends at once </summary>
     public void Dispose()
     {
+        OnTransportFailed(new ObjectDisposedException(nameof(HciDevice)));
         _leAclPacketQueue?.Dispose();
         Commands.Dispose();
     }

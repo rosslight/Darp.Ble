@@ -276,11 +276,11 @@ internal static partial class Logging
 
     [LoggerMessage(
         EventId = 2103,
-        EventName = "LateCommandAnswer",
+        EventName = "UnexpectedCommandAnswer",
         Level = LogLevel.Warning,
-        Message = "The controller answered {OpCode} only after the command had timed out; the answer is ignored"
+        Message = "The controller answered {OpCode}, but no such command waits for an answer; the answer is ignored"
     )]
-    public static partial void LogLateCommandAnswer(this ILogger logger, HciOpCode opCode);
+    public static partial void LogUnexpectedCommandAnswer(this ILogger logger, HciOpCode opCode);
 
     [LoggerMessage(
         EventId = 2105,

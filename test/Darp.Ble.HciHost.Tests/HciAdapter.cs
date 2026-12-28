@@ -150,10 +150,10 @@ internal static class HciAdapter
     {
         // In small steps: on a busy machine the host needs a while to handle an answer, in which the next command must not
         // time out
-        for (var i = 0; i < 200 && !operation.IsCompleted; i++)
+        for (var i = 0; i < 500 && !operation.IsCompleted; i++)
         {
             await Task.Delay(20, TestContext.Current.CancellationToken);
-            time.Advance(TimeSpan.FromSeconds(0.5));
+            time.Advance(TimeSpan.FromSeconds(0.2));
         }
     }
 }

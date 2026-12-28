@@ -267,15 +267,12 @@ public sealed class FlowControlTests
         };
         controller.AclFailure = new IOException("The port is gone");
 
-        // Whether it left is not known; what its sender expects from the peer fails with the link
-        await link.SendGattPacketAsync(Command(1), onHandOff: null, Token);
+        for (byte i = 1; i <= 2; i++)
+        {
+            Task sending = link.SendGattPacketAsync(Command(i), onHandOff: null, Token).AsTask();
+            await Should.ThrowAsync<HciException>(sending.WithWatchdog());
+        }
 
-        // Fails instead of waiting for the first write
-        await Should.ThrowAsync<HciException>(() =>
-            link.SendGattPacketAsync(Command(2), onHandOff: null, Token)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5), Token)
-        );
         failures.ShouldBe(1);
     }
 

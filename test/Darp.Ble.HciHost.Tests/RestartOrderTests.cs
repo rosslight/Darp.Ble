@@ -216,49 +216,6 @@ public sealed class RestartOrderTests
         await Watchdog.UntilAsync(() => Sent(controller).Equals("start0 stop0 start0", StringComparison.Ordinal));
     }
 
-    /// <summary> The controller started the set all the same, as a central connected through it </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AStartWithoutAnAnswer_IsFollowedByARestart_OnceTheCentralLeft(bool isRestart)
-    {
-        var time = new FakeTimeProvider();
-        using var logs = new RecordingLoggerFactory();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
-        await using AdvertisingSet set = await StartSetAsync(adapter);
-        using var unplug = new Unplug(controller);
-        if (!isRestart)
-            await set.StopAsync(Token);
-        controller.Answer(Enable, command => IsStart(command) ? [] : [Accepted]);
-        controller.StartRecording();
-        Task starting = isRestart ? PushAsync(controller, "L0D") : set.StartAsync(Token);
-        await controller.WaitForCommandAsync(Enable, isRestart ? 2 : 1).WithWatchdog();
-
-        await PushAsync(controller, "L0");
-        if (isRestart)
-        {
-            await Watchdog.UntilAsync(
-                () => logs.Entries.Any(entry => entry.EventId.Id is 1202),
-                step: () => time.Advance(TimeSpan.FromSeconds(0.1))
-            );
-        }
-        else
-        {
-            await HciAdapter.TimeOutAsync(starting, time);
-            await Should.ThrowAsync<BleException>(starting);
-        }
-        AcceptAll(controller);
-        // The answer arrives after all
-        await controller.PushAsync(Accepted);
-        controller.StartRecording();
-        await PushAsync(controller, "D");
-
-        await Watchdog.UntilAsync(() => Starts(controller) is 1);
-        await SettleAsync();
-        Sent(controller).ShouldBe("stop0 start0");
-    }
-
     /// <summary> The app's logger holds up the reports about an earlier run until the next start was sent </summary>
     [Theory]
     [InlineData("L0D", "CentralConnected", true)]

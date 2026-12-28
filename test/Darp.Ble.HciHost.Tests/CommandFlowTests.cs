@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
@@ -21,6 +22,9 @@ public sealed class CommandFlowTests
 {
     // Fails a test that would otherwise wait for a timeout of the fake clock, which never comes
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan Timeout = HciSettings.Default.CommandTimeout;
+    private static readonly TimeSpan Moment = TimeSpan.FromSeconds(0.1);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -64,11 +68,11 @@ public sealed class CommandFlowTests
         untilSent = TimeSpan.FromSeconds(1);
         Task first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
-        time.Run(TimeSpan.FromSeconds(4.9));
+        time.Run(Timeout - Moment);
 
-        // 4.9 seconds after the command was sent, 5.9 after its turn came
+        // The command was sent a second after its turn came
         device.Host.Over.IsCompleted.ShouldBeFalse();
-        time.Run(TimeSpan.FromSeconds(0.1));
+        time.Run(Moment);
         await Should.ThrowAsync<TimeoutException>(first.WaitAsync(Watchdog, Token));
     }
 
@@ -81,7 +85,7 @@ public sealed class CommandFlowTests
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
 
         Task waiting = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
-        time.Run(TimeSpan.FromSeconds(5));
+        time.Run(Timeout);
 
         await Should.ThrowAsync<BleException>(waiting.WithWatchdog());
         controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Random_Address);
@@ -263,11 +267,67 @@ public sealed class CommandFlowTests
         await SetEventMaskAsync(device).WaitAsync(Watchdog, Token);
     }
 
+    [Fact]
+    public async Task AnAnswer_IsHandledBeforeTheNextEvent_HoweverLateTheCallerGoesOn()
+    {
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, new FakeTimeProvider());
+        var order = new List<string>();
+        using IDisposable subscription = device.Host.Subscribe(new UpListener(_ => order.Add("event")));
+        controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ =>
+            [HciMessage.CommandCompleteEventToHost("01052000"), HciAdapter.ConnectionComplete(1)]
+        );
+
+        CommandOutcome outcome = await HciDevices
+            .SetAddressAsync(device, _ => order.Add("answer"), Token)
+            .WithWatchdog();
+        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.None));
+
+        outcome.Result.ShouldBe(CommandResult.Accepted);
+        order.ShouldBe(["answer", "event"]);
+    }
+
+    [Fact]
+    public async Task ACancelledCommand_IsNotSent_AndASentOneTellsItsOutcome()
+    {
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, new FakeTimeProvider());
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        using var cancelled = new CancellationTokenSource();
+        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device, cancellationToken: cancelled.Token);
+        Task<CommandOutcome> waiting = HciDevices.SetAddressAsync(device, cancellationToken: cancelled.Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await cancelled.CancelAsync();
+
+        (await waiting.WithWatchdog()).Result.ShouldBe(CommandResult.Cancelled);
+        sent.IsCompleted.ShouldBeFalse();
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("0105200C"));
+
+        CommandOutcome outcome = await sent.WithWatchdog();
+        outcome.IsRefusedWith(HciCommandStatus.CommandDisallowed).ShouldBeTrue();
+        controller.Commands.ShouldBe([HciOpCode.HCI_LE_Set_Random_Address]);
+    }
+
+    [Fact]
+    public async Task ALinkReportedDuringTheSetup_IsIgnored()
+    {
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_LE_Set_Event_Mask);
+        Task<HciDevice> opening = HciDevices.OpenAsync(controller, new FakeTimeProvider());
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Event_Mask);
+
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01012000"));
+
+        await using HciDevice device = await opening.WithWatchdog();
+        device.TryGetConnection(1, out _).ShouldBeFalse();
+    }
+
     private static Task<HciSetEventMaskResult> SetEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, timeout: null, Token);
+        device.Host.QueryCommandCompletionAsync<SetEventMask, HciSetEventMaskResult>(default, Token);
 
     private static Task<HciLeSetEventMaskResult> SetLeEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciLeSetEventMaskResult>(default, timeout: null, Token);
+        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciLeSetEventMaskResult>(default, Token);
 
     private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
         HciDevice device,
@@ -275,7 +335,6 @@ public sealed class CommandFlowTests
     ) =>
         device.Host.QueryCommandCompletionAsync<SetRandomAddress, HciLeSetRandomAddressResult>(
             new SetRandomAddress(address),
-            timeout: null,
             Token
         );
 

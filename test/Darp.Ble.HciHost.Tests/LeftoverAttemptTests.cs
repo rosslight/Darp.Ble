@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
@@ -30,10 +31,7 @@ public sealed class LeftoverAttemptTests
 
     /// <summary> What the controller answers to the attempt and to its cancellation in time, and what it sends once the attempt failed </summary>
     public static IEnumerable<ITheoryDataRow> LateLinks =>
-        new TheoryData<HciMessage[], HciMessage[], HciMessage[]>()
-        {
-            { [Accepted], [Cancelled], [LateLink] },
-        };
+        new TheoryData<HciMessage[], HciMessage[], HciMessage[]>() { { [Accepted], [Cancelled], [LateLink] } };
 
     [Theory]
     [MemberData(nameof(LateLinks))]
@@ -129,7 +127,7 @@ public sealed class LeftoverAttemptTests
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
 
-        time.Run(TimeSpan.FromSeconds(5));
+        time.Run(HciSettings.Default.CommandTimeout);
 
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(
             connecting.WaitAsync(Watchdog, Token)
@@ -300,6 +298,28 @@ public sealed class LeftoverAttemptTests
             lock (unobserved)
                 unobserved.Add(text);
         }
+    }
+
+    [Fact]
+    public async Task ARefusedConnect_IsBusy_AndTheNextOneWorks_WhenItOvertookTheEndOfTheLastLink()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, new FakeTimeProvider());
+        ConnectedPeripheral first = await HciAdapter.ConnectAsync(adapter, controller);
+        controller.Answer(Connect, _ =>
+            [FakeController.CommandStatus(Connect, HciCommandStatus.ConnectionAlreadyExists)]
+        );
+
+        BleConnectException refused = await Should.ThrowAsync<BleConnectException>(
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WithWatchdog()
+        );
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(1));
+        controller.Answer(Connect, _ => [FakeController.CommandStatus(Connect)]);
+        controller.StartRecording();
+        await HciAdapter.ConnectAsync(adapter, controller);
+
+        refused.Kind.ShouldBe(BleConnectErrorKind.Busy);
+        first.Disconnected.IsCompleted.ShouldBeTrue();
     }
 
     // On its own, so nothing on the test's stack keeps the attempt alive

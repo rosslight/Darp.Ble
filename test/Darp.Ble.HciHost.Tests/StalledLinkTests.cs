@@ -278,7 +278,7 @@ public sealed class StalledLinkTests
         device.Host.Dispose();
         _time.Run(StallTimeout);
 
-        waiting.IsCompleted.ShouldBeFalse();
+        await Should.ThrowAsync<HciException>(waiting.WithWatchdog());
         reports.ShouldBe(0);
     }
 

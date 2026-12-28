@@ -579,7 +579,7 @@ public sealed class KnownHandleTests
 
     /// <summary> Asks the controller to connect to <see cref="HciAdapter.Peer"/> </summary>
     private static Task SendConnectAsync(HciDevice device) =>
-        device.Host.QueryCommandStatusAsync(
+        device.Host.SendCommandAsync(
             new HciLeExtendedCreateConnectionV1Command
             {
                 InitiatorFilterPolicy = 0x00,
@@ -596,7 +596,10 @@ public sealed class KnownHandleTests
                 MinCeLength = 0,
                 MaxCeLength = 0,
             },
-            cancellationToken: Token
+            link: null,
+            read: null,
+            onAnswered: null,
+            Token
         );
 
     private static Task<AdvertisingSet> StartSetAsync(BleAdapter adapter, bool autoRestart) =>

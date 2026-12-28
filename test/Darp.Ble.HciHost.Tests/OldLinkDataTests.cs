@@ -205,13 +205,14 @@ public sealed class OldLinkDataTests
             LinkEnd.Lost => controller.PushAsync(
                 HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral)
             ),
-            _ => DisconnectAsync(device),
+            _ => old.DisconnectAsync(),
         };
 
         // Whether the exception reaches the caller depends on how the link ended
         await Record.ExceptionAsync(() => ending);
         await Should.ThrowAsync<HciException>(() => waiting.WithWatchdog());
-        Volatile.Read(ref isArmed).ShouldBe(0);
+        // The log comes last
+        await Watchdog.UntilAsync(() => Volatile.Read(ref isArmed) == 0);
         reason.ShouldBe(
             end is LinkEnd.Reported
                 ? HciCommandStatus.RemoteUserTerminatedConnection
@@ -267,16 +268,6 @@ public sealed class OldLinkDataTests
             await NotifyAsync(connection);
         return NotifyAsync(connection);
     }
-
-    private static Task DisconnectAsync(HciDevice device) =>
-        device.Host.QueryCommandStatusAsync(
-            new HciDisconnectCommand
-            {
-                ConnectionHandle = Handle,
-                Reason = HciCommandStatus.RemoteUserTerminatedConnection,
-            },
-            cancellationToken: Token
-        );
 
     private static Task NotifyAsync(AclConnection connection) =>
         connection
