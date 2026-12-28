@@ -15,32 +15,6 @@
   {
     Direction: HostToController,
     Type: HciCommand,
-    OpCode: HCI_Read_Local_Supported_Commands,
-    PduBytes: 01021000
-  },
-  {
-    Direction: ControllerToHost,
-    Type: HciEvent,
-    EventCode: HCI_Command_Complete,
-    CommandOpCode: HCI_Read_Local_Supported_Commands,
-    PduBytes: 040E44010210002000800000C000000000E40000002822000000000000040000F7FFFF7F00000030C07FFEFFE38007000400000040000000000000000000000000000000000000
-  },
-  {
-    Direction: HostToController,
-    Type: HciCommand,
-    OpCode: HCI_LE_Read_Local_Supported_Features,
-    PduBytes: 01032000
-  },
-  {
-    Direction: ControllerToHost,
-    Type: HciEvent,
-    EventCode: HCI_Command_Complete,
-    CommandOpCode: HCI_LE_Read_Local_Supported_Features,
-    PduBytes: 040E0C01032000FD59000000000000
-  },
-  {
-    Direction: HostToController,
-    Type: HciCommand,
     OpCode: HCI_Read_Local_Version_Information,
     PduBytes: 01011000
   },
@@ -50,19 +24,6 @@
     EventCode: HCI_Command_Complete,
     CommandOpCode: HCI_Read_Local_Version_Information,
     PduBytes: 040E0C010110000D02110D59000211
-  },
-  {
-    Direction: HostToController,
-    Type: HciCommand,
-    OpCode: HCI_Read_Local_Supported_Features,
-    PduBytes: 01031000
-  },
-  {
-    Direction: ControllerToHost,
-    Type: HciEvent,
-    EventCode: HCI_Command_Complete,
-    CommandOpCode: HCI_Read_Local_Supported_Features,
-    PduBytes: 040E0C010310000000000060000000
   },
   {
     Direction: HostToController,
@@ -102,19 +63,6 @@
     EventCode: HCI_Command_Complete,
     CommandOpCode: HCI_LE_Read_Buffer_Size_V1,
     PduBytes: 040E0701022000FB0003
-  },
-  {
-    Direction: HostToController,
-    Type: HciCommand,
-    OpCode: HCI_LE_Read_Suggested_Default_Data_Length,
-    PduBytes: 01232000
-  },
-  {
-    Direction: ControllerToHost,
-    Type: HciEvent,
-    EventCode: HCI_Command_Complete,
-    CommandOpCode: HCI_LE_Read_Suggested_Default_Data_Length,
-    PduBytes: 040E08012320001B004801
   },
   {
     Direction: HostToController,

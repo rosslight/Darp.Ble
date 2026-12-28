@@ -26,12 +26,6 @@ internal enum HciOpCode : ushort
     /// <summary> The <see cref="HciReadLocalVersionInformationCommand"/> </summary>
     HCI_Read_Local_Version_Information = 0x0001 | (HciOpCodeGroupField.Informational << 10),
 
-    /// <summary> The <see cref="HciReadLocalSupportedCommandsCommand"/> </summary>
-    HCI_Read_Local_Supported_Commands = 0x0002 | (HciOpCodeGroupField.Informational << 10),
-
-    /// <summary> The <see cref="HciReadLocalSupportedFeaturesCommand"/> </summary>
-    HCI_Read_Local_Supported_Features = 0x0003 | (HciOpCodeGroupField.Informational << 10),
-
     /// <summary> The <see cref="HciReadBufferSizeCommand"/> </summary>
     HCI_Read_Buffer_Size = 0x0005 | (HciOpCodeGroupField.Informational << 10),
 
@@ -42,14 +36,8 @@ internal enum HciOpCode : ushort
     /// <summary> The <see cref="HciLeReadBufferSizeCommandV1"/> </summary>
     HCI_LE_Read_Buffer_Size_V1 = 0x0002 | (HciOpCodeGroupField.LeController << 10),
 
-    /// <summary> The <see cref="HciLeReadLocalSupportedFeaturesCommand"/> </summary>
-    HCI_LE_Read_Local_Supported_Features = 0x0003 | (HciOpCodeGroupField.LeController << 10),
-
     /// <summary> The <see cref="HciLeSetRandomAddressCommand"/> </summary>
     HCI_LE_Set_Random_Address = 0x0005 | (HciOpCodeGroupField.LeController << 10),
-
-    /// <summary> The <see cref="HciLeReadSuggestedDefaultDataLengthCommand"/> </summary>
-    HCI_LE_Read_Suggested_Default_Data_Length = 0x0023 | (HciOpCodeGroupField.LeController << 10),
 
     /// <summary> The <see cref="HciLeWriteSuggestedDefaultDataLengthCommand"/> </summary>
     HCI_LE_Write_Suggested_Default_Data_Length = 0x0024 | (HciOpCodeGroupField.LeController << 10),
