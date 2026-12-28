@@ -14,7 +14,10 @@ internal sealed class TestCentralDriver : ICentralDriver
     private int _connectCount;
 
     /// <summary> When set, connecting waits until the test completes it </summary>
-    public TaskCompletionSource? HoldConnect { get; init; }
+    public TaskCompletionSource? HoldConnect { get; set; }
+
+    /// <summary> Runs when a connect is cancelled, on the thread that cancels it </summary>
+    public Action? OnConnectCancelled { get; set; }
 
     /// <summary> How many disposals of each connection fail </summary>
     public int FailingDisposals { get; init; }
@@ -44,12 +47,16 @@ internal sealed class TestCentralDriver : ICentralDriver
         CancellationToken cancellationToken
     )
     {
+        Task held = HoldConnect?.Task.WaitAsync(cancellationToken) ?? Task.CompletedTask;
+        // Callbacks run last to first, so this one runs before the wait ends
+        await using CancellationTokenRegistration registration = cancellationToken.Register(() =>
+            OnConnectCancelled?.Invoke()
+        );
         Interlocked.Increment(ref _connectCount);
         Connecting.TrySetResult();
         try
         {
-            if (HoldConnect is not null)
-                await HoldConnect.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await held.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (NotTakenBack is not null)
         {

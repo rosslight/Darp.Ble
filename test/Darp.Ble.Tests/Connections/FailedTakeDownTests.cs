@@ -241,8 +241,10 @@ public sealed class FailedTakeDownTests
         );
         await ConnectAsync(adapter);
         Task closing = adapter.DisposeAsync().AsTask();
-        peripheral.Sink.OnCentralConnected(new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)2)));
-        ConnectedCentral late = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        var peer = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)2));
+        peripheral.Sink.OnCentralConnected(peer);
+        // It may have ended for the app already
+        ConnectedCentral late = adapter.Peripheral.Find(peer).ShouldNotBeNull();
         await late.Released.WithWatchdog();
         hold.SetResult();
         await closing.WithWatchdog();
@@ -251,6 +253,67 @@ public sealed class FailedTakeDownTests
 
         givenUp.IsTransient.ShouldBeFalse();
         peripheral.DisconnectCount.ShouldBe(1);
+    }
+
+    /// <summary> Closing is still busy with the connect it cancelled when the disconnect fails </summary>
+    [Fact]
+    public async Task ADisconnectThatFailsBeforeClosingGetsToItsPeripheral_IsNotRepeated()
+    {
+        var central = new TestCentralDriver { FailingDisposals = 5 };
+        BleAdapter adapter = await OpenAsync(central);
+        ConnectedPeripheral connection = await ConnectAsync(adapter);
+        TestConnectionDriver driver = await central.Connection;
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.HoldDispose = hold;
+        central.HoldConnect = new TaskCompletionSource();
+        Task connecting = ConnectAsync(adapter);
+        await Watchdog.UntilAsync(() => central.ConnectCount == 2);
+        Task disconnecting = connection.DisconnectAsync(Token);
+        await Watchdog.UntilAsync(() => driver.DisposeCount == 1);
+        var failedBefore = false;
+        central.OnConnectCancelled = () =>
+        {
+            hold.SetResult();
+            failedBefore = ((IAsyncResult)disconnecting).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+        };
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        failedBefore.ShouldBeTrue();
+        BleException givenUp = await Should.ThrowAsync<BleException>(disconnecting.WithWatchdog());
+        givenUp.IsTransient.ShouldBeFalse();
+        await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
+        driver.DisposeCount.ShouldBe(1);
+    }
+
+    /// <summary> Closing is still busy with another central when the disconnect fails </summary>
+    [Fact]
+    public async Task ADisconnectThatFailsBeforeClosingGetsToItsCentral_IsNotRepeated()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = 5, HoldDisconnect = hold };
+        var time = new CallbackTimeProvider();
+        BleAdapter adapter = await HostAsync(peripheral, time);
+        peripheral.ConnectSubscribed(1);
+        peripheral.ConnectSubscribed(2);
+        // Closing gets to the first one before
+        ConnectedCentral second = adapter.Peripheral.ConnectedCentrals[1];
+        Task disconnecting = second.DisconnectAsync(Token);
+        await Watchdog.UntilAsync(() => peripheral.DisconnectCount == 1);
+        var failedBefore = false;
+        time.OnCreateTimer = () =>
+        {
+            hold.TrySetResult();
+            failedBefore = ((IAsyncResult)disconnecting).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+        };
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        failedBefore.ShouldBeTrue();
+        BleException givenUp = await Should.ThrowAsync<BleException>(disconnecting.WithWatchdog());
+        givenUp.IsTransient.ShouldBeFalse();
+        // Once for each central
+        peripheral.DisconnectCount.ShouldBe(2);
     }
 
     /// <summary> Calls at the same time share one attempt, also when the second comes while the first still ends the connection </summary>
@@ -342,7 +405,8 @@ public sealed class FailedTakeDownTests
                     attempt.Fail(new IOException("The link stays up"));
                 return Task.CompletedTask;
             },
-            onDone: () => done++
+            onDone: () => done++,
+            isClosing: () => false
         );
 
         (await takeDown.RunAsync().WithWatchdog()).ShouldNotBeNull();

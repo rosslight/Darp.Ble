@@ -72,7 +72,11 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         _central = central;
         _driver = driver;
         _logger = logger;
-        _takeDown = new LinkTakeDown(TeardownAsync, onDone: () => _central.Remove(this));
+        _takeDown = new LinkTakeDown(
+            TeardownAsync,
+            onDone: () => _central.Remove(this),
+            () => central.Adapter.IsClosing
+        );
         // An ATT timeout leaves the link up; the driver's disposal takes it down
         _requests = new RequestQueue(
             address,

@@ -93,7 +93,7 @@ public sealed class ConnectedCentral
         Address = connection.Address;
         Peer = diagnostics.Peer(connection.Address);
         _diagnostics = diagnostics;
-        _takeDown = new LinkTakeDown(TakeLinkDownAsync, onDone: RemoveOnceReleased);
+        _takeDown = new LinkTakeDown(TakeLinkDownAsync, onDone: RemoveOnceReleased, () => peripheral.Adapter.IsClosing);
     }
 
     /// <summary> The address of the central </summary>
@@ -137,9 +137,6 @@ public sealed class ConnectedCentral
         await _disconnected.Task.ConfigureAwait(false);
         await _notifications.CloseAndWaitAsync().ConfigureAwait(false);
     }
-
-    /// <summary> Leaves only one try to take the link down, as closing the adapter does not wait for another. Call it before the connection ends </summary>
-    internal void AllowOneTry() => _ = _takeDown.CloseAsync();
 
     /// <summary> Ends the connection and takes its link down; tries again when that failed before </summary>
     /// <returns> Why the link could not be taken down; null once it is down </returns>

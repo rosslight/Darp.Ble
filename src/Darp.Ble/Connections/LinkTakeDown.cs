@@ -2,12 +2,13 @@ namespace Darp.Ble.Connections;
 
 /// <summary>
 /// Takes the link of an ended connection down. One attempt runs at a time and everyone who asks meanwhile shares it; after
-/// one that failed, the next who asks starts another, until the adapter closed
+/// one that failed, the next who asks starts another, unless it failed while the adapter closed
 /// </summary>
 internal sealed class LinkTakeDown
 {
     private readonly Func<LinkTakeDown, Task> _attempt;
     private readonly Action _onDone;
+    private readonly Func<bool> _isClosing;
 
     // Guards the fields below: the app asks while an attempt ends or the driver reports the link down
     private readonly Lock _lock = new();
@@ -26,10 +27,12 @@ internal sealed class LinkTakeDown
     /// <summary> Runs nothing yet </summary>
     /// <param name="attempt"> Takes the link down through the driver and says with <see cref="Fail"/> when that failed </param>
     /// <param name="onDone"> Called once, when the link is down and the attempt is over; before those who wait for it go on </param>
-    public LinkTakeDown(Func<LinkTakeDown, Task> attempt, Action onDone)
+    /// <param name="isClosing"> Whether the adapter closes: an attempt that fails then was the last </param>
+    public LinkTakeDown(Func<LinkTakeDown, Task> attempt, Action onDone, Func<bool> isClosing)
     {
         _attempt = attempt;
         _onDone = onDone;
+        _isClosing = isClosing;
     }
 
     /// <summary> Whether the link is down and nothing is left to do </summary>
@@ -85,7 +88,7 @@ internal sealed class LinkTakeDown
         return attempt.Task;
     }
 
-    /// <summary> Gives a link up that stayed up, once the attempt that runs is over. Called before the first attempt, that one is the last </summary>
+    /// <summary> Gives a link up that stayed up, once the attempt that runs is over </summary>
     public Task CloseAsync()
     {
         lock (_lock)
@@ -125,6 +128,8 @@ internal sealed class LinkTakeDown
                     _failure = null;
                 failure = _failure;
                 _isDone = failure is null;
+                // Closing waits for this attempt instead of repeating it, also when it gets to this link only later
+                _isClosed |= _isClosing();
                 _running = null;
             }
             if (failure is null)
