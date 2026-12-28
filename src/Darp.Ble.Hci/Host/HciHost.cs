@@ -453,9 +453,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 _openDisconnects = 0;
                 _disconnecting = null;
             }
-            // At once: room reported before is gone. Room the answer gives is only noted once the command got the answer
-            if (numHciCommandPackets == 0)
-                _hasRoom = false;
+            // An answer counts as a report at once, so there is no room from before it any more, also not to give back. The
+            // room it gives itself is only there once its command got it, or the next one could take the answer
+            _roomReports++;
+            _hasRoom = false;
             // At once: a command with this opcode sent from here on waits for its own answer
             if (!isInFlight)
                 isLate = TakeAnswer(opCode, numHciCommandPackets);
@@ -556,11 +557,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 ReturnParameters.Span: [(byte)HciCommandStatus.Success, ..]
             };
 
-    /// <summary> Notes that a command is answered and the room the controller reported with it; the caller holds the lock </summary>
+    /// <summary>
+    /// Notes that a command is answered and the room the answer gives, and wakes the commands waiting for it; the caller
+    /// holds the lock and counted the report
+    /// </summary>
     /// <returns> Whether a command with the opcode was unanswered </returns>
     private bool TakeAnswer(HciOpCode opCode, byte numHciCommandPackets)
     {
-        _roomReports++;
         _hasRoom = numHciCommandPackets > 0;
         _nextReport.TrySetResult();
         _nextReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -577,15 +580,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         try
         {
-            using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
-            using (_logger?.ForContext("@Packet", packet.Data))
-            {
-                _logger?.LogPacketTransmission(
-                    "Host",
-                    "Controller",
-                    $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND"
-                );
-            }
+            LogCommandHostToController(packet);
         }
         catch
         {
@@ -847,6 +842,16 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                     $"{metaEvt.SubEventCode.ToString().ToUpperInvariant()}_EVENT"
                 );
                 break;
+        }
+    }
+
+    private void LogCommandHostToController<T>(HciCommandPacket<T> packet)
+        where T : IHciCommand
+    {
+        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+        using (_logger?.ForContext("@Packet", packet.Data))
+        {
+            _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
     }
 

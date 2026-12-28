@@ -615,6 +615,124 @@ public sealed class CommandFlowTests
         controller.Commands.ShouldBe([HciOpCode.HCI_LE_Set_Random_Address]);
     }
 
+    /// <summary>
+    /// The answer to an earlier command, which counted as lost, comes after all while the next one with its opcode is about
+    /// to be sent. The host still handles that answer when the command fails
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACommandThatIsNotSent_GivesNoRoomBack_WhenAnAnswerCameMeanwhile(
+        bool isRefusedByTransport,
+        bool hasAnswerRoom
+    )
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var failSending = new ManualResetEventSlim();
+        using var goOnAnswering = new ManualResetEventSlim();
+        var isRetrying = false;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (!isRetrying)
+                return;
+            if (entry.Message.Contains("RANDOM_ADDRESS_COMMAND", StringComparison.Ordinal))
+            {
+                if (!isRefusedByTransport && sending.TrySetResult())
+                    Fail();
+            }
+            else if (entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal) && answering.TrySetResult())
+            {
+                goOnAnswering.Wait(Watchdog, CancellationToken.None);
+            }
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, logger);
+        await device.Host.ResetAsync(Token);
+        await TimeOutWithRoomAsync(device, controller, time);
+        time.Advance(TimeSpan.FromSeconds(2.5));
+        if (isRefusedByTransport)
+        {
+            controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ =>
+            {
+                sending.TrySetResult();
+                Fail();
+                return [];
+            });
+        }
+
+        isRetrying = true;
+        Task retry = Task.Run(() => SetRandomAddressAsync(device, 2), Token);
+        await sending.Task.WaitAsync(Watchdog, Token);
+        // The earlier command's answer, Command Disallowed
+        Task answer = controller.PushAsync(
+            HciMessage.CommandCompleteEventToHost(hasAnswerRoom ? "0105200C" : "0005200C")
+        );
+        await answering.Task.WaitAsync(Watchdog, Token);
+        failSending.Set();
+        await Should.ThrowAsync<Exception>(retry.WaitAsync(Watchdog, Token));
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
+        controller.StartRecording();
+        // With room the same command, which must not take the answer for its own
+        Task next = hasAnswerRoom ? SetRandomAddressAsync(device, 3) : SetEventMaskAsync(device);
+        // The fake transport records commands as they are sent, so this needs no wait
+        int sentWhileAnswering = controller.Commands.Count;
+        goOnAnswering.Set();
+        await answer;
+        int sentAfterwards = controller.Commands.Count;
+        if (!hasAnswerRoom)
+            await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        await next.WaitAsync(Watchdog, Token);
+
+        sentWhileAnswering.ShouldBe(0);
+        if (!hasAnswerRoom)
+            sentAfterwards.ShouldBe(0);
+
+        void Fail()
+        {
+            failSending.Wait(Watchdog, CancellationToken.None);
+            throw new InvalidOperationException("Sending failed");
+        }
+    }
+
+    /// <summary> The controller reported room before the answer, and the sender goes on before the host is done with it </summary>
+    [Fact]
+    public async Task TheRoomOfAnAnswer_IsForOneCommandOnly()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        controller.Hold(HciOpCode.HCI_Set_Event_Mask);
+        Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        using var secondHasStarted = new ManualResetEventSlim();
+        using IDisposable subscription = device.Host.Subscribe(new BlockingSink(secondHasStarted));
+        // The setup sent this command too
+        controller.StartRecording();
+
+        Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+        await first.WaitAsync(Watchdog, Token);
+        Task second = SetEventMaskAsync(device);
+        secondHasStarted.Set();
+        await answer;
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Set_Event_Mask).WaitAsync(Watchdog, Token);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<TimeoutException>(second.WaitAsync(Watchdog, Token));
+        controller.StartRecording();
+        Task third = SetLeEventMaskAsync(device);
+        int sentBeforeRoom = controller.Commands.Count;
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        await third.WaitAsync(Watchdog, Token);
+
+        sentBeforeRoom.ShouldBe(0);
+    }
+
     [Fact]
     public async Task AnAnswerWhoseTraceThrows_StillEndsItsCommand_AndGivesRoomForTheNext()
     {
