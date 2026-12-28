@@ -172,7 +172,7 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
             default:
-                using (_logger?.ForContext("PacketPayload", l2Cap.Pdu.ToArray()))
+                using (_logger?.BeginPayloadScope(LogLevel.Warning, l2Cap.Pdu))
                 {
                     _logger?.LogReceivedUnknownAttPacket("Controller", "Host", _connectionHandle, opCode);
                 }
@@ -186,29 +186,22 @@ public sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2Ca
         where T : struct, IAttPdu, IBinaryReadable<T> =>
         T.TryReadLittleEndian(pdu, out request, out int bytesRead) && bytesRead == pdu.Length;
 
-    private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes, bool shouldLog = true)
+    private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes)
         where T : IAttPdu
     {
-        if (shouldLog)
-        {
-            LogPacketControllerToHost(packet, packetPayloadBytes, $"{T.ExpectedOpCode.ToString().ToUpperInvariant()}");
-        }
+        LogPacketControllerToHost(packet, packetPayloadBytes);
         PublishMessage(packet);
     }
 
-    private void LogPacketControllerToHost<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes, string packetName)
+    private void LogPacketControllerToHost<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes)
+        where T : IAttPdu
     {
-        using (
-            _logger?.BeginScope(
-                new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["@Packet"] = packet,
-                    ["PacketPayload"] = packetPayloadBytes.ToArray(),
-                }
-            )
-        )
+        if (_logger?.IsEnabled(LogLevel.Trace) is not true)
+            return;
+        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray()))
         {
-            _logger?.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);
+            string packetName = T.ExpectedOpCode.ToString().ToUpperInvariant();
+            _logger.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);
         }
     }
 }

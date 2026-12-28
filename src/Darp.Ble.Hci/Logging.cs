@@ -304,10 +304,26 @@ internal static partial class Logging
     )]
     public static partial void LogLinkReportedAgain(this ILogger logger, ushort connectionHandle);
 
-    public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
-    {
-        return logger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { [name] = value });
-    }
+    /// <summary> Adds the packet and its bytes to the logs of the scope. Check the level first, as both are allocated </summary>
+    public static IDisposable? BeginPacketScope<T>(this ILogger logger, T packet, byte[] payload) =>
+        logger.BeginScope(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["@Packet"] = packet,
+                ["PacketPayload"] = payload,
+            }
+        );
+
+    /// <summary> Adds the bytes of a packet to the logs of the scope, unless they are off </summary>
+    /// <param name="logger"> The logger </param>
+    /// <param name="minLevel"> The lowest level that is logged within the scope </param>
+    /// <param name="payload"> The bytes, only copied when the level is on </param>
+    public static IDisposable? BeginPayloadScope(this ILogger logger, LogLevel minLevel, ReadOnlySpan<byte> payload) =>
+        logger.IsEnabled(minLevel)
+            ? logger.BeginScope(
+                new Dictionary<string, object?>(StringComparer.Ordinal) { ["PacketPayload"] = payload.ToArray() }
+            )
+            : null;
 
     public static Activity? StartHandleAttRequestActivity<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAttPdu

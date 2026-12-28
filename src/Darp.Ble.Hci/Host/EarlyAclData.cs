@@ -106,9 +106,11 @@ internal sealed class EarlyAclData(TimeProvider timeProvider, ILogger? logger)
     {
         while (_dropped.TryDequeue(out HciAclPacket packet))
         {
-            using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+            if (_logger?.IsEnabled(LogLevel.Warning) is not true)
+                continue;
+            using (_logger.BeginPayloadScope(LogLevel.Warning, packet.ToArrayLittleEndian()))
             {
-                _logger?.LogAclPacketWithoutConnection(packet.ConnectionHandle);
+                _logger.LogAclPacketWithoutConnection(packet.ConnectionHandle);
             }
         }
     }

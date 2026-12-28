@@ -93,7 +93,7 @@ public static class AclConnectionExtensions
         if (connection.Logger?.IsEnabled(LogLevel.Trace) is true)
         {
             using (connection.Logger.BeginDeconstructedScope(LogLevel.Trace, "Packet", attPdu, orderEntries: true))
-            using (connection.Logger.ForContext("PacketPayload", frame.AsSpan(4, pduLength).ToArray()))
+            using (connection.Logger.BeginPayloadScope(LogLevel.Trace, frame.AsSpan(4, pduLength)))
             {
                 connection.Logger.LogAttPacketTransmission(
                     "Host",

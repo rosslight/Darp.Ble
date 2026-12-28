@@ -967,7 +967,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 when HciAclPacket.TryReadLittleEndian(packet.Pdu, out HciAclPacket x):
                 if (!_isResetDoneAtLeastOnce)
                 {
-                    using (_logger?.ForContext("PacketPayload", x.DataBytes.ToArray()))
+                    using (_logger?.BeginPayloadScope(LogLevel.Warning, x.DataBytes.Span))
                     {
                         _logger?.LogAttPacketTransmissionWarning(
                             "Controller",
@@ -990,7 +990,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 connection.Assembler.OnAclPacket(x);
                 break;
             default:
-                using (_logger?.ForContext("PacketPayload", packet.Pdu.ToArray()))
+                using (_logger?.BeginPayloadScope(LogLevel.Warning, packet.Pdu))
                 {
                     _logger?.LogUnknownPacketType(packet.PacketType);
                 }
@@ -1054,9 +1054,11 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     {
         if (!_isResetDoneAtLeastOnce && !IsAnswerToReset(packet))
         {
-            using (_logger?.ForContext("PacketPayload", packet.DataBytes.ToArray()))
+            if (_logger?.IsEnabled(LogLevel.Warning) is not true)
+                return;
+            using (_logger.BeginPayloadScope(LogLevel.Warning, packet.DataBytes.Span))
             {
-                _logger?.LogPacketTransmissionWarning(
+                _logger.LogPacketTransmissionWarning(
                     "Controller",
                     "Host",
                     $"{packet.EventCode.ToString().ToUpperInvariant()}_EVENT",
@@ -1101,11 +1103,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 break;
             case HciEventCode.None:
             default:
-                LogPacketControllerToHost(
-                    packet,
-                    packet.DataBytes,
-                    $"{packet.EventCode.ToString().ToUpperInvariant()}_EVENT"
-                );
+                LogPacketControllerToHost(packet, packet.DataBytes, static p => p.EventCode.ToString());
                 break;
         }
     }
@@ -1152,11 +1150,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 PublishMessage(evt);
                 break;
             default:
-                LogPacketControllerToHost(
-                    metaEvt,
-                    packetPayloadBytes,
-                    $"{metaEvt.SubEventCode.ToString().ToUpperInvariant()}_EVENT"
-                );
+                LogPacketControllerToHost(metaEvt, packetPayloadBytes, static p => p.SubEventCode.ToString());
                 break;
         }
     }
@@ -1164,35 +1158,32 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     private void LogCommandHostToController<T>(HciCommandPacket<T> packet)
         where T : IHciCommand
     {
-        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
-        using (_logger?.ForContext("@Packet", packet.Data))
+        if (_logger?.IsEnabled(LogLevel.Trace) is not true)
+            return;
+        using (_logger.BeginPacketScope(packet.Data, packet.ToArrayLittleEndian()))
         {
-            _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
+            _logger.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
     }
 
     private void LogEventPacketControllerToHost<T>(T packet, ReadOnlyMemory<byte> packetPayloadBytes)
-        where T : IHciEvent<T>
-    {
-        string packetName = packet is IHciLeMetaEvent<T> p
-            ? $"{p.SubEventCode.ToString().ToUpperInvariant()}_EVENT"
-            : $"{T.EventCode.ToString().ToUpperInvariant()}_EVENT";
-        LogPacketControllerToHost(packet, packetPayloadBytes, packetName);
-    }
+        where T : IHciEvent<T> =>
+        LogPacketControllerToHost(packet, packetPayloadBytes, static packet =>
+            packet is IHciLeMetaEvent<T> leEvent ? leEvent.SubEventCode.ToString() : T.EventCode.ToString()
+        );
 
-    private void LogPacketControllerToHost<T>(T packet, ReadOnlyMemory<byte> packetPayloadBytes, string packetName)
+    /// <summary> Logs a received packet; takes the code as a function, so that nothing is allocated while Trace is off </summary>
+    private void LogPacketControllerToHost<T>(
+        T packet,
+        ReadOnlyMemory<byte> packetPayloadBytes,
+        Func<T, string> getCode
+    )
     {
-        using (
-            _logger?.BeginScope(
-                new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["@Packet"] = packet,
-                    ["PacketPayload"] = packetPayloadBytes.ToArray(),
-                }
-            )
-        )
+        if (_logger?.IsEnabled(LogLevel.Trace) is not true)
+            return;
+        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray()))
         {
-            _logger?.LogPacketTransmission("Controller", "Host", packetName);
+            _logger.LogPacketTransmission("Controller", "Host", $"{getCode(packet).ToUpperInvariant()}_EVENT");
         }
     }
 
