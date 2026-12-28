@@ -103,15 +103,7 @@ public sealed class BleCentral
         parameters ??= new BleConnectionParameters();
         parameters.Validate(nameof(parameters));
         if (!_attempts.TryEnter())
-        {
-            throw Adapter.Loss is { } loss
-                ? new BleConnectException(
-                    BleConnectErrorKind.Unreachable,
-                    $"The adapter is lost: {loss.Message}",
-                    innerException: loss
-                )
-                : new ObjectDisposedException(typeof(BleCentral).FullName);
-        }
+            throw Lost() ?? (Exception)new ObjectDisposedException(typeof(BleCentral).FullName);
         try
         {
             return await ConnectTracedAsync(address, parameters, cancellationToken).ConfigureAwait(false);
@@ -125,6 +117,16 @@ public sealed class BleCentral
             _attempts.Exit();
         }
     }
+
+    /// <summary> What connecting fails with once the adapter is lost; null when it is not </summary>
+    private BleConnectException? Lost() =>
+        Adapter.Loss is { } loss
+            ? new BleConnectException(
+                BleConnectErrorKind.Unreachable,
+                $"The adapter is lost: {loss.Message}",
+                innerException: loss
+            )
+            : null;
 
     private async Task<ConnectedPeripheral> ConnectTracedAsync(
         BleAddress address,
@@ -149,7 +151,8 @@ public sealed class BleCentral
             }
             catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new ObjectDisposedException("The adapter was disposed while connecting", e);
+                // The disposal of a lost adapter cancels too, but the loss came first
+                throw Lost() ?? (Exception)new ObjectDisposedException("The adapter was disposed while connecting", e);
             }
             catch (OperationCanceledException e) when (e.LacksTokenOf(cancellationToken))
             {

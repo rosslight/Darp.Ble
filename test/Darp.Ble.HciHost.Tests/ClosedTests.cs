@@ -18,6 +18,13 @@ public sealed class ClosedTests
 {
     private const HciOpCode LastOfTheSetup = HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets;
 
+    private const HciOpCode Connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
+    private const HciOpCode EnableScan = HciOpCode.HCI_LE_Set_Extended_Scan_Enable;
+
+    private static readonly HciMessage Report = HciMessage.LeEventToHost(
+        "0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C0012020000"
+    );
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -188,6 +195,52 @@ public sealed class ClosedTests
         }
     }
 
+    /// <summary> A scan pauses while the adapter connects, so its radio is off when the adapter is lost </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // Disposing cancels the attempt to connect, but the loss came first
+    public async Task ALossWhileTheAdapterConnects_IsWhatThePausedScanAndTheAttemptFailWith(bool isDisposedAtOnce)
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await StartScanAsync(adapter, controller);
+        await controller.PushAsync(Report);
+        Task<ConnectedPeripheral> connecting = await StartConnectingAsync(adapter, controller);
+
+        var loss = new IOException("The dongle was unplugged");
+        controller.Fail(loss);
+        if (isDisposedAtOnce)
+            await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        (await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog())).Kind.ShouldBe(
+            BleConnectErrorKind.Unreachable
+        );
+        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
+        // What was heard before still comes first
+        (await scan.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeTrue();
+        BleException exception = await Should.ThrowAsync<BleException>(() =>
+            scan.MoveNextAsync().AsTask().WithWatchdog()
+        );
+        exception.GetBaseException().ShouldBeSameAs(loss);
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+    }
+
+    [Fact]
+    public async Task ADisposalWhileTheAdapterConnects_EndsThePausedScanNormally()
+    {
+        await using var controller = new FakeController();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await StartScanAsync(adapter, controller);
+        Task<ConnectedPeripheral> connecting = await StartConnectingAsync(adapter, controller);
+
+        Task closing = adapter.DisposeAsync().AsTask();
+        await controller.PushAsync(FakeController.CommandStatus(Connect));
+
+        (await scan.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeFalse();
+        await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
+        await closing.WithWatchdog();
+    }
+
     [Fact]
     public async Task AWatcher_StillYieldsWhatWasQueued_AfterClosed()
     {
@@ -246,7 +299,38 @@ public sealed class ClosedTests
                     cancellationToken: Token
                 ),
             () => adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180F), Token),
+            () => WatchAsync(adapter),
         ];
+
+    private static async Task WatchAsync(BleAdapter adapter)
+    {
+        await foreach (ConnectedCentral _ in adapter.Peripheral.WatchCentralsAsync(Token)) { }
+    }
+
+    private static async Task<IAsyncEnumerator<IGapAdvertisement>> StartScanAsync(
+        BleAdapter adapter,
+        FakeController controller
+    )
+    {
+        IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
+        Task<bool> first = scan.MoveNextAsync().AsTask();
+        await controller.WaitForCommandAsync(EnableScan).WithWatchdog();
+        await controller.PushAsync(Report);
+        (await first.WithWatchdog()).ShouldBeTrue();
+        return scan;
+    }
+
+    /// <summary> Connects without an answer of the controller, with the scans paused </summary>
+    private static async Task<Task<ConnectedPeripheral>> StartConnectingAsync(
+        BleAdapter adapter,
+        FakeController controller
+    )
+    {
+        controller.Hold(Connect);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
+        await controller.WaitForCommandAsync(Connect).WithWatchdog();
+        return connecting;
+    }
 
     private static async Task ScanAsync(BleAdapter adapter)
     {

@@ -249,8 +249,9 @@ internal sealed class ScanCoordinator(
             _closed = true;
     }
 
-    /// <summary> Closes admission, ends every scan normally and stops the radio </summary>
-    public async Task DisposeAsync()
+    /// <summary> Closes admission, ends every scan and stops the radio </summary>
+    /// <param name="loss"> Why the adapter was lost, which a scan that did not run meanwhile learns here; null ends the scans normally </param>
+    public async Task DisposeAsync(BleException? loss)
     {
         CloseAdmission();
         await _commands.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -264,7 +265,7 @@ internal sealed class ScanCoordinator(
                 _run = null;
             }
             foreach (ItemQueue<IGapAdvertisement> listener in listeners)
-                listener.Complete();
+                listener.Complete(loss);
             await TryStopRadioAsync().ConfigureAwait(false);
         }
         finally
