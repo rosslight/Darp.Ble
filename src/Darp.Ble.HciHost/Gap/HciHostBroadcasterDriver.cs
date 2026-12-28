@@ -5,6 +5,7 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
+using Darp.Ble.HciHost.Connections;
 using Darp.Utils.Messaging;
 using Microsoft.Extensions.Logging;
 
@@ -38,6 +39,10 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
     private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
     private readonly Dictionary<ushort, (HciHostAdvertisingSetDriver? Set, int Run)> _setsWithoutLink = [];
+
+    // The links the controller reported again, by connection handle. If the end of a set follows, the central came back
+    // through it after the end of its link got lost. If none follows, the entry goes when the link ends
+    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksReportedAgain = [];
 
     // Numbers the runs of all sets in the order they started. A link came through a run that started before it
     private int _lastRun;
@@ -174,8 +179,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     }
 
     /// <summary> A central connected; called on the read loop once the core learned of it </summary>
-    public void OnCentralConnected(ushort connectionHandle, ICentralConnectionDriver link)
+    public void OnCentralConnected(ushort connectionHandle, HciHostCentralLink link)
     {
+        link.Connection.ReportedAgain += (_, _) => OnCentralReportedAgain(connectionHandle, link);
         (HciHostAdvertisingSetDriver? Set, int Run) ended;
         lock (_lock)
         {
@@ -186,6 +192,34 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             }
         }
         ended.Set?.OnStoppedByConnection(link, ended.Run);
+    }
+
+    /// <summary> The host took the report for a repeat. It is one, or the central came back through a set; called on the read loop </summary>
+    private void OnCentralReportedAgain(ushort connectionHandle, HciHostCentralLink link)
+    {
+        (HciHostAdvertisingSetDriver? Set, int Run) ended;
+        lock (_lock)
+        {
+            // The end of the set the link came through is still to come
+            if (_linksWithoutSet.ContainsKey(connectionHandle))
+                return;
+            if (!_setsWithoutLink.Remove(connectionHandle, out ended))
+            {
+                _linksReportedAgain[connectionHandle] = (link, _lastRun);
+                return;
+            }
+        }
+        ended.Set?.OnStoppedByConnection(link, ended.Run);
+    }
+
+    [MessageSink]
+    private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
+    {
+        // With another status the link is still up
+        if (hciEvent.Status is not HciCommandStatus.Success)
+            return;
+        lock (_lock)
+            _linksReportedAgain.Remove(hciEvent.ConnectionHandle);
     }
 
     [MessageSink]
@@ -203,7 +237,10 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         lock (_lock)
         {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            if (!_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected))
+            if (
+                !_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected)
+                && !_linksReportedAgain.Remove(hciEvent.ConnectionHandle, out connected)
+            )
             {
                 _setsWithoutLink[hciEvent.ConnectionHandle] = (set, set?.Run ?? 0);
                 return;

@@ -83,7 +83,7 @@ internal sealed partial class HciPacketInFlightHandler<
             try
             {
                 _subscription = _host.Subscribe(this);
-                _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport);
+                _host.EnqueuePacket(new HciCommandPacket<TCommand>(command), roomReport, cancellationToken);
                 onSent?.Invoke();
                 // Once sent, the controller acts on the command; the answer is awaited whatever the caller does,
                 // so the caller learns what the controller did, e.g. that it started to connect

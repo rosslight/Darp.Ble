@@ -625,14 +625,6 @@ public sealed class DisconnectTests
     /// <summary> What the app has of a connection, in either role </summary>
     private sealed record Link(Func<Task> DisconnectAsync, Task<DisconnectInfo> Disconnected);
 
-    /// <summary> Takes the transport away at the end of a test, so closing the adapter waits for nothing, also after a failure </summary>
-    private sealed class Unplug(FakeController controller) : IDisposable
-    {
-        private readonly FakeController _controller = controller;
-
-        public void Dispose() => _controller.Fail(new IOException("The dongle was unplugged"));
-    }
-
     /// <summary> State of the app whose disposal blocks until the test lets it go </summary>
     private sealed class BlockingState(ManualResetEventSlim release) : IDisposable
     {

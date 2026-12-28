@@ -160,6 +160,7 @@ public sealed class HciDevice : IAsyncDisposable
             _loggerFactory
         )
         {
+            PeerAddressType = evt.PeerAddressType,
             SupervisionTimeout = parameters.SupervisionTimeout,
         };
         Host.AclPacketQueue.AddLink(evt.ConnectionHandle, parameters, connection.OnStalled);

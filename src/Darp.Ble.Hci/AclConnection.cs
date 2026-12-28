@@ -60,6 +60,9 @@ public sealed class AclConnection : IDisposable
     /// <summary>Gets the remote peer address.</summary>
     public UInt48 PeerAddress { get; }
 
+    /// <summary>Gets the type of <see cref="PeerAddress"/>: a public and a random address with the same value are different peers.</summary>
+    internal byte PeerAddressType { get; init; }
+
     /// <summary>Gets the local role on the connection.</summary>
     public HciLeConnectionRole Role { get; }
 
@@ -90,6 +93,17 @@ public sealed class AclConnection : IDisposable
     /// controller's events in between. A busy process raises it later. A handler must not block or throw.
     /// </summary>
     public event EventHandler? Stalled;
+
+    /// <summary>
+    /// Raised when the controller reported the link as up again, which changes nothing about it. A central that comes back on
+    /// the handle of a link whose end got lost looks the same. Raised while the event is handled; a handler must not block or throw.
+    /// </summary>
+    public event EventHandler? ReportedAgain;
+
+    internal void OnReportedAgain() => ReportedAgain?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>Gets or sets whether the link is down, which the host knows before the owners of the connection do; guarded by the host.</summary>
+    internal bool IsDown { get; set; }
 
     internal void OnStalled() => Stalled?.Invoke(this, EventArgs.Empty);
 
