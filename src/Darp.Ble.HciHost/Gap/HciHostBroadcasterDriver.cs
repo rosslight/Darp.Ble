@@ -65,7 +65,8 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         HciHostAdvertisingSetDriver set = AddSet(sink);
         try
         {
-            await set.CreateAsync(parameters, _adapterAddress(), cancellationToken).ConfigureAwait(false);
+            await set.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
+            await set.SetRandomAddressAsync(_adapterAddress(), cancellationToken).ConfigureAwait(false);
             if (data.Count > 0)
                 await set.SetDataAsync(data, cancellationToken).ConfigureAwait(false);
             if (scanResponseData is not null)

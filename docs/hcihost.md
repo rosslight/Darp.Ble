@@ -88,7 +88,7 @@ It follows the Bluetooth Core Specification, and these points matter most:
 | Reports a connection as up once, before any of its data | Reported again, the connection ends for the app. A central appears as a new connection; a link this adapter opened is taken down, so connect again. Data before the report is dropped |
 | Reports the end of a connection once, and nothing of it afterwards | A missing end is noticed at the next disconnect, or when the handle is used again. Later data can count for the next connection on the handle |
 | Gets what was sent to a connection before it gives its handle to another one | A disconnect or data meant for the old connection reaches the new one |
-| Accepts the command to stop an advertising set that is off | After a start that failed, the set does not start again. Dispose it and create another one |
+| Accepts the command to stop an advertising set that is off | After a central connected through it, or a start that failed, the set does not start again. Dispose it and create another one |
 | Reports the end of a cancelled attempt to connect | `ConnectAsync` waits for `CommandTimeout` longer and says so in its exception. A link that comes up later is taken down |
 
 ## Linux

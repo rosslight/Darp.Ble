@@ -19,10 +19,6 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     private readonly Lock _lock = new();
     private IScanSink? _sink;
 
-    // Whether the controller accepted a start, and no stop since. The core starts and stops one at a time, and also asks for
-    // a stop after a start that was refused: a controller that cannot scan would refuse it too, and keep the app from connecting
-    private bool _isScanning;
-
     // The type each address was last heard with, so an address known only by its value can be connected.
     // Bounded: a long scan among devices with changing private addresses hears ever new ones
     private const int MaxKnownAddresses = 1024;
@@ -53,38 +49,26 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         // The first reports may arrive before the enable command completes
         lock (_lock)
             _sink = sink;
-        try
-        {
-            await _device
-                .RunAsync<HciLeSetExtendedScanParametersCommand, HciSetExtendedScanParametersResult>(
-                    scanParameters,
-                    "set the scan parameters",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            await _device
-                .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
-                    Enable(enabled: true),
-                    "start scanning",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            _isScanning = true;
-        }
-        catch
-        {
-            lock (_lock)
-                _sink = null;
-            throw;
-        }
+        await _device
+            .RunAsync<HciLeSetExtendedScanParametersCommand, HciSetExtendedScanParametersResult>(
+                scanParameters,
+                "set the scan parameters",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        await _device
+            .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
+                Enable(enabled: true),
+                "start scanning",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public async Task StopScanAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
             _sink = null;
-        if (!_isScanning)
-            return;
         try
         {
             await _device
@@ -95,11 +79,16 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                 )
                 .ConfigureAwait(false);
         }
-        catch (BleException e) when (e.NativeCode is null or (int)HciCommandStatus.CommandDisallowed)
+        catch (BleException e)
+            when (e.NativeCode
+                    is null
+                        or (int)HciCommandStatus.CommandDisallowed
+                        or (int)HciCommandStatus.UnknownHciCommand
+            )
         {
-            // The controller did not scan anymore, which is fine. Without a status it is lost, and the scan with it
+            // The controller does not scan any more, or cannot scan at all: the core also asks for a stop after a start that
+            // was refused, and does not connect before it succeeds. Without a status it is lost, and the scan with it
         }
-        _isScanning = false;
     }
 
     /// <summary> The type the address was last heard with, if it was heard </summary>

@@ -171,16 +171,11 @@ public sealed class RefusedCommandTests
     [Theory]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, "01412001")]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422001")]
-    internal async Task AScanTheControllerRefused_NeedsNoStop_SoConnectingAndClosingStillWork(
-        HciOpCode opCode,
-        string refusal
-    )
+    internal async Task AfterAScanTheControllerRefused_ConnectingAndClosingWork(HciOpCode opCode, string refusal)
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        // One that ran and stopped does not count
-        await (await StartScanAsync(adapter, controller)).DisposeAsync();
-        // Unknown HCI Command, e.g. a controller without the scanning role
+        // Unknown HCI Command, e.g. a controller without the scanning role. It refuses the stop before connecting too
         controller.AnswerCommandComplete(opCode, refusal);
         await Should.ThrowAsync<BleException>(async () =>
         {

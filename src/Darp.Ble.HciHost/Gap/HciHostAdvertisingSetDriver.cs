@@ -42,22 +42,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     // Which of them it may have discarded. It has to take them again before the set starts
     private readonly HashSet<Setting> _discarded = [];
 
-    // Whether the controller took the set, so there is one to remove
-    private bool _created;
-
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
-
-    /// <summary> Creates the set on the controller with its parameters and address </summary>
-    public async Task CreateAsync(
-        AdvertisingParameters parameters,
-        BleAddress address,
-        CancellationToken cancellationToken
-    )
-    {
-        await SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
-        _created = true;
-        await SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
-    }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -102,6 +87,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         }
     }
 
+    /// <summary> Sets the parameters, and creates the set when the controller does not have it yet </summary>
     public Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
     {
         return _device.RunAsync<
@@ -248,8 +234,6 @@ internal sealed class HciHostAdvertisingSetDriver(
     /// <summary> Removes the set from the controller; can be repeated after it failed </summary>
     public async Task RemoveFromControllerAsync(CancellationToken cancellationToken)
     {
-        if (!_created)
-            return;
         try
         {
             try
