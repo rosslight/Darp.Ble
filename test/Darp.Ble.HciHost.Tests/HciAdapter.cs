@@ -77,6 +77,40 @@ internal static class HciAdapter
             status: status
         );
 
+    /// <summary> The controller reports the link with the first LE Connection Complete event, which older controllers only have </summary>
+    public static HciMessage FirstConnectionComplete(
+        ushort handle,
+        HciCommandStatus status = HciCommandStatus.Success,
+        HciLeConnectionRole role = HciLeConnectionRole.Central,
+        BleAddress? peer = null
+    )
+    {
+        BleAddress address = peer ?? Peer;
+        ulong value = address.Value.ToUInt64();
+        return HciMessage.LeEventToHost([
+            0x01,
+            (byte)status,
+            (byte)handle,
+            (byte)(handle >> 8),
+            (byte)role,
+            (byte)address.Type,
+            (byte)value,
+            (byte)(value >> 8),
+            (byte)(value >> 16),
+            (byte)(value >> 24),
+            (byte)(value >> 32),
+            (byte)(value >> 40),
+            // Interval 100 ms, latency 0, supervision timeout 720 ms, clock accuracy 500 ppm
+            0x50,
+            0x00,
+            0x00,
+            0x00,
+            0x48,
+            0x00,
+            0x00,
+        ]);
+    }
+
     /// <summary> Connects to <see cref="Peer"/>; the peripheral agrees on the given MTU </summary>
     public static async Task<ConnectedPeripheral> ConnectAsync(
         BleAdapter adapter,

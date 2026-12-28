@@ -257,6 +257,14 @@ internal static partial class Logging
     public static partial void LogUnknownPacketType(this ILogger logger, HciPacketType packetType);
 
     [LoggerMessage(
+        EventId = 2094,
+        EventName = "AclPacketBeforeConnection",
+        Level = LogLevel.Debug,
+        Message = "Received acl packet for {ConnectionHandle} before its connection; keeping it for a moment"
+    )]
+    public static partial void LogAclPacketBeforeConnection(this ILogger logger, ushort connectionHandle);
+
+    [LoggerMessage(
         EventId = 2100,
         EventName = "HardwareError",
         Level = LogLevel.Critical,

@@ -92,6 +92,13 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     // Set once by ResetAsync, as it needs the controller's buffer sizes
     private AclPacketQueue? _leAclPacketQueue;
 
+    // Data that came before its link. Only the transport's thread uses it
+    private readonly EarlyAclData _earlyAclData = new(hciDevice.TimeProvider, logger);
+
+    // False from the answer to a reset until the controller is set up. No link comes up meanwhile, so data without a link is
+    // of one from before the reset. The transport's thread clears it; ResetAsync sets it before any command that leads to a link
+    private bool _isSetUp;
+
     // Packets before the first reset are ignored. Only the transport's thread uses it, and sets it with the answer to the
     // reset, so that nothing the controller sends right behind that answer is lost
     private bool _isResetDoneAtLeastOnce;
@@ -189,6 +196,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 Device.TimeProvider,
                 OnTransportFailed
             );
+            _isSetUp = true;
         }
         catch (Exception e)
         {
@@ -463,17 +471,21 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
             unknownLink = IsUnknownConnection(answer) ? disconnecting : null;
             // Before the room and any log: a disconnect that goes then may hit whoever gets the handle next
             if (unknownLink is not null)
-                unknownLink.IsDown = true;
+                NoteUnknownLink(unknownLink);
             // The controller forgot the commands before the reset. None was sent after it yet, as it is still in flight
             if (isInFlight && IsSuccessfulReset(answer))
             {
                 _isResetDoneAtLeastOnce = true;
+                _isSetUp = false;
                 _unanswered.Clear();
                 _openDisconnects = 0;
                 _disconnecting = null;
                 _connectingTo = null;
                 _undecidedLink = null;
             }
+            // Also with a late answer: the links are gone all the same
+            if (IsSuccessfulReset(answer))
+                _earlyAclData.DropAll();
             if (opCode is HciOpCode.HCI_LE_Extended_Create_Connection_V1)
                 undecided = TakeUndecidedLink(isRefused: IsRefusal(answer));
             // An answer counts as a report at once, so there is no room from before it any more, also not to give back. The
@@ -545,13 +557,24 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <returns> Whether the host still had the link </returns>
     private bool TryEndUnknownLink(AclConnection link)
     {
-        // Its Disconnection Complete came before the refusal, and the handle may belong to a later link by now
-        if (!Device.TryGetConnection(link.ConnectionHandle, out AclConnection? current) || current != link)
+        if (!IsKnown(link))
             return false;
         _logger?.LogUnknownLink(link.ConnectionHandle);
         EndLostLink(link);
         return true;
     }
+
+    /// <summary> Notes that the controller has no such link any more; the caller holds the lock </summary>
+    private void NoteUnknownLink(AclConnection link)
+    {
+        link.IsDown = true;
+        if (IsKnown(link))
+            _earlyAclData.OnLinkEnded(link.ConnectionHandle);
+    }
+
+    /// <summary> Whether the host still has the link. Its Disconnection Complete may have come before the refusal, and the handle may belong to a later link by now </summary>
+    private bool IsKnown(AclConnection link) =>
+        Device.TryGetConnection(link.ConnectionHandle, out AclConnection? current) && current == link;
 
     /// <summary> The controller has no such link any more but did not report its end, so the host does in its place </summary>
     private void EndLostLink(AclConnection link) =>
@@ -652,6 +675,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
         }
         Device.OnHciLeEnhancedConnectionCompleteV1EventPacket(evt);
         PublishMessage(evt);
+        // Only now, as the owners of the connection have to know it first
+        if (isUp && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? connection))
+        {
+            foreach (HciAclPacket packet in _earlyAclData.Take(evt.ConnectionHandle))
+                connection.Assembler.OnAclPacket(packet);
+        }
     }
 
     /// <summary>
@@ -694,12 +723,12 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)
     {
-        if (
-            evt.Status is HciCommandStatus.Success
-            && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? ended)
-        )
+        if (evt.Status is HciCommandStatus.Success)
         {
-            MarkDown(ended);
+            // Before any log, as the app's logger takes time that would not count
+            _earlyAclData.OnLinkEnded(evt.ConnectionHandle);
+            if (Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? ended))
+                MarkDown(ended);
         }
         LogEventPacketControllerToHost(evt, packetPayloadBytes);
         OnDisconnectionComplete(evt);
@@ -864,6 +893,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
 
     private void OnReceivedPacket(HciPacket packet)
     {
+        _earlyAclData.DropExpired();
         switch (packet)
         {
             case { PacketType: HciPacketType.HciEvent }
@@ -888,10 +918,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 }
                 if (!Device.TryGetConnection(x.ConnectionHandle, out AclConnection? connection))
                 {
-                    using (_logger?.ForContext("PacketPayload", packet.Pdu.ToArray()))
-                    {
-                        _logger?.LogAclPacketWithoutConnection(x.ConnectionHandle);
-                    }
+                    if (_isSetUp)
+                        _earlyAclData.Add(x);
+                    else
+                        _earlyAclData.Drop(x);
                     break;
                 }
                 connection.Assembler.OnAclPacket(x);
@@ -903,6 +933,7 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 }
                 break;
         }
+        _earlyAclData.LogDropped();
     }
 
     /// <summary> Cancelled when the transport failed; nothing the controller would answer arrives any more </summary>
@@ -1033,6 +1064,10 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 if (Device.TryGetConnection(evt.ConnectionHandle, out var conn))
                     conn.GattServer.OnHciLeDataLengthChangeEvent(evt);
                 PublishMessage(evt);
+                break;
+            case HciLeMetaSubEventType.HCI_LE_Connection_Complete
+                when HciLeConnectionCompleteEvent.TryReadLittleEndian(metaEvt.Parameters.Span, out var evt):
+                OnConnectionComplete(evt.ToEnhanced(), packetPayloadBytes);
                 break;
             case HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_V1
             or HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_v2
