@@ -190,7 +190,7 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
     }
 
     /// <summary> Ends one pause; the last one starts the radio again for the scans still registered </summary>
-    /// <remarks> Never throws: a radio that cannot start again ends the scans with the error </remarks>
+    /// <remarks> Throws only what a logger throws: a radio that cannot start again ends the scans with the error </remarks>
     public async Task ResumeAsync()
     {
         // The caller's cancellation must not keep the radio stopped

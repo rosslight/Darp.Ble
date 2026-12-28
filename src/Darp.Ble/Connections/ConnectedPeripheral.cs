@@ -53,6 +53,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     // Whether this connection counts in darp.ble.connection.count; set when it is handed out
     private bool _counted;
 
+    // Whether the end was logged and counted: taking the link down again must not repeat it
+    private bool _isEndReported;
+
     internal ConnectedPeripheral(
         BleCentral central,
         BleAddress address,
@@ -345,8 +348,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         foreach (NotificationChannel channel in channels)
             channel.End(info);
         _endedForApp.SetResult(info);
-        if (!takeLinkDown)
-            ReportEnd(info);
         return attempt;
     }
 
@@ -368,19 +369,23 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         }
         await _requests.DrainAsync().ConfigureAwait(false);
         // The connection ends for the app also when the link stays up
-        bool endsNow = _disconnected.TrySetResult(info);
+        _disconnected.TrySetResult(info);
         if (failure is not null)
             _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(failure));
-        if (endsNow)
-            ReportEnd(info);
+        ReportEnd(info);
     }
 
-    /// <summary> The connection no longer counts as open. Comes after everybody who waits for the end learned of it </summary>
+    /// <summary> The connection no longer counts as open. Reported once, after everybody who waits for the end learned of it, and before disposal goes on </summary>
     private void ReportEnd(DisconnectInfo info)
     {
         bool counted;
         lock (_lock)
+        {
+            if (_isEndReported)
+                return;
+            _isEndReported = true;
             counted = _counted;
+        }
         if (counted)
             Telemetry.Connections.Add(-1, Tags());
         _logger.LogDisconnected(_peer, info.Reason);

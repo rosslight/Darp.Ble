@@ -93,6 +93,27 @@ public sealed class BleCentral
         ArgumentNullException.ThrowIfNull(address);
         parameters ??= new BleConnectionParameters();
         parameters.Validate(nameof(parameters));
+        _attempts.Enter(typeof(BleCentral));
+        try
+        {
+            return await ConnectTracedAsync(address, parameters, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Closing cancels the attempts one after another, and the caller's code goes on wherever this method ends. It
+            // must not go on inside the cancellation: a caller that blocks there would keep the other attempts from ending
+            if (_closing.IsCancellationRequested)
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            _attempts.Exit();
+        }
+    }
+
+    private async Task<ConnectedPeripheral> ConnectTracedAsync(
+        BleAddress address,
+        BleConnectionParameters parameters,
+        CancellationToken cancellationToken
+    )
+    {
         // Ends when ConnectAsync returns; the MTU exchange is a request inside it
         using Activity? activity = Telemetry.Source.StartActivity("Connect", ActivityKind.Client);
         if (activity is { IsAllDataRequested: true })
@@ -100,8 +121,6 @@ public sealed class BleCentral
             activity.SetTag(Telemetry.BackendTag, Adapter.Backend);
             activity.SetTag(Telemetry.AddressTag, Telemetry.Text(_diagnostics.Peer(address)));
         }
-        // Right before the try that ends it: closing waits for the attempt
-        _attempts.Enter(typeof(BleCentral));
         try
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
@@ -125,14 +144,6 @@ public sealed class BleCentral
         {
             Telemetry.Finish(activity, Telemetry.OutcomeOf(e), e, _diagnostics);
             throw;
-        }
-        finally
-        {
-            // Closing cancels the attempts one after another, and the caller's code goes on wherever this method ends. It
-            // must not go on inside the cancellation: a caller that blocks there would keep the other attempts from ending
-            if (_closing.IsCancellationRequested)
-                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-            _attempts.Exit();
         }
     }
 

@@ -445,8 +445,20 @@ internal sealed class RequestQueue
                 : error is null ? Telemetry.Success
                 : Telemetry.OutcomeOf(error);
             await registration.DisposeAsync().ConfigureAwait(false);
-            Complete(request, turn);
-            End(span, outcome, error);
+            request.Complete();
+            OnTransactionAnswered(request);
+            Leave(turn);
+            try
+            {
+                if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
+                    _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
+                End(span, outcome, error);
+            }
+            finally
+            {
+                // Last: disposal waits for this, and nothing is reported after it
+                EndOperation();
+            }
         }
     }
 
@@ -540,8 +552,15 @@ internal sealed class RequestQueue
         }
     }
 
-    /// <summary> An operation ended: it leaves the send order and gives up the ATT slot </summary>
+    /// <summary> An operation ended, and nothing is left to report before disposal goes on </summary>
     private void Finish(Turn turn)
+    {
+        Leave(turn);
+        EndOperation();
+    }
+
+    /// <summary> The operation leaves the send order and gives up the ATT slot, so the next one can run. Disposal still waits for it </summary>
+    private void Leave(Turn turn)
     {
         lock (_lock)
         {
@@ -549,9 +568,14 @@ internal sealed class RequestQueue
                 _sending = null;
             if (ReferenceEquals(_slotOwner, turn))
                 _slotOwner = null;
-            OperationEnded();
         }
         Dispatch();
+    }
+
+    private void EndOperation()
+    {
+        lock (_lock)
+            OperationEnded();
     }
 
     /// <summary> Called under <see cref="_lock"/> </summary>
@@ -574,15 +598,6 @@ internal sealed class RequestQueue
 
     private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
         await send(request).ConfigureAwait(false);
-
-    private void Complete(GattRequest request, Turn turn)
-    {
-        request.Complete();
-        OnTransactionAnswered(request);
-        Finish(turn);
-        if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
-            _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
-    }
 
     private void OnTimer()
     {
