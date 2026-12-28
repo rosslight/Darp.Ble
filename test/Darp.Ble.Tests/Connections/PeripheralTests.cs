@@ -132,8 +132,9 @@ public sealed class PeripheralTests
         ConnectedCentral first = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         driver.Sink.OnCentralConnected(new TestCentralConnection(Address(2)));
         // Gone for good, so the next central may take its place in the peripheral's books
+        Task released = first.WatchRelease();
         await first.DisconnectAsync(Token);
-        await first.Released.WithWatchdog();
+        await released.WithWatchdog();
         driver.Sink.OnCentralConnected(new TestCentralConnection(Address(3)));
 
         await using IAsyncEnumerator<ConnectedCentral> centrals = adapter

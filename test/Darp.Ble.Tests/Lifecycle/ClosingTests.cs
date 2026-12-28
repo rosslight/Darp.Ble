@@ -17,6 +17,7 @@ public sealed class ClosingTests
 
     private readonly TestPeripheralDriver _peripheral = new();
     private readonly TestAdapterDriver _driver;
+    private LocalGattCharacteristic? _value;
 
     public ClosingTests()
     {
@@ -344,11 +345,11 @@ public sealed class ClosingTests
         var driver = new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = peripheral };
         BleAdapter adapter = await OpenAsync(driver);
         var service = new LocalGattServiceBuilder(ServiceUuid);
-        service.AddCharacteristic(ValueUuid, GattProperty.Notify);
+        _value = service.AddCharacteristic(ValueUuid, GattProperty.Notify);
         await adapter.Peripheral.AddServiceAsync(service, Token);
         TaskCompletionSource hold = peripheral.Hold(peripheral.ConnectSubscribed(1));
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        Task notifying = NotifyAsync(central, peripheral);
+        Task notifying = NotifyAsync(central);
 
         Task closing = adapter.DisposeAsync().AsTask();
         await central.Disconnected.WithWatchdog();
@@ -416,11 +417,15 @@ public sealed class ClosingTests
     {
         BleAdapter adapter = await OpenAsync(_driver);
         var service = new LocalGattServiceBuilder(ServiceUuid);
-        service.AddCharacteristic(ValueUuid, GattProperty.Write, onWrite: async (central, _, ct) =>
-        {
-            await onWrite(adapter, central, ct).ConfigureAwait(false);
-            return GattProtocolStatus.Success;
-        });
+        _value = service.AddCharacteristic(
+            ValueUuid,
+            GattProperty.Write | GattProperty.Notify,
+            onWrite: async (central, _, ct) =>
+            {
+                await onWrite(adapter, central, ct).ConfigureAwait(false);
+                return GattProtocolStatus.Success;
+            }
+        );
         await adapter.Peripheral.AddServiceAsync(service, Token);
         return adapter;
     }
@@ -442,10 +447,8 @@ public sealed class ClosingTests
         return central;
     }
 
-    private Task NotifyAsync(ConnectedCentral central) => NotifyAsync(central, _peripheral);
-
-    private static Task NotifyAsync(ConnectedCentral central, TestPeripheralDriver driver) =>
-        central.NotifyAsync(driver.AddedCharacteristic, new byte[] { 1 }, Token).AsTask();
+    private Task NotifyAsync(ConnectedCentral central) =>
+        _value.ShouldNotBeNull().NotifyAsync(central, new byte[] { 1 }, Token).AsTask();
 
     /// <summary> Writes the hosted characteristic; nobody waits for the answer </summary>
     private void Write(TestCentralConnection central) =>

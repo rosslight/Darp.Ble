@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
@@ -10,6 +11,8 @@ internal sealed class TestCentralDriver : ICentralDriver
     private readonly TaskCompletionSource<TestConnectionDriver> _connected = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
+
+    private readonly Channel<TestConnectionDriver> _opened = Channel.CreateUnbounded<TestConnectionDriver>();
 
     private int _connectCount;
 
@@ -37,8 +40,18 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> How many connects reached the driver </summary>
     public int ConnectCount => Volatile.Read(ref _connectCount);
 
-    /// <summary> The connection opened last </summary>
+    /// <summary> Whether the peer of each connection leaves the MTU exchange unanswered </summary>
+    public bool IsMtuUnanswered { get; init; }
+
+    /// <summary> The connection opened first </summary>
     public Task<TestConnectionDriver> Connection => _connected.Task;
+
+    /// <summary> The connections opened, in order </summary>
+    public List<TestConnectionDriver> Connections { get; } = [];
+
+    /// <summary> Waits for the next connection </summary>
+    public ValueTask<TestConnectionDriver> NextConnectionAsync(CancellationToken cancellationToken) =>
+        _opened.Reader.ReadAsync(cancellationToken);
 
     public async Task<IConnectionDriver> ConnectAsync(
         BleAddress address,
@@ -66,7 +79,10 @@ internal sealed class TestCentralDriver : ICentralDriver
         {
             FailingDisposals = FailingDisposals,
             HoldDispose = HoldDispose,
+            IsMtuUnanswered = IsMtuUnanswered,
         };
+        Connections.Add(connection);
+        _opened.Writer.TryWrite(connection);
         _connected.TrySetResult(connection);
         OnConnected?.Invoke();
         return connection;

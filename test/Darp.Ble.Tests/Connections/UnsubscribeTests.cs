@@ -1,3 +1,4 @@
+using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
@@ -86,42 +87,45 @@ public sealed class UnsubscribeTests
         var connection = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)1));
         _driver.Sink.OnCentralConnected(connection);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        _driver.Sink.OnSubscriptionChanged(connection, first.Definition, enabled: true);
-        _driver.Sink.OnSubscriptionChanged(connection, second.Definition, enabled: true);
+        GattCharacteristicDefinition[] added = [.. _driver.Added.ShouldNotBeNull().Characteristics];
+        _driver.Sink.OnSubscriptionChanged(connection, added[0], enabled: true);
+        _driver.Sink.OnSubscriptionChanged(connection, added[1], enabled: true);
         _driver.Hold(connection);
-        CancellationToken firstToken = CancellationToken.None;
-        _driver.OnNotify = (_, token) => firstToken = token;
-        Task notifying = first.NotifyAsync(central, new byte[] { 1 }, CancellationToken.None).AsTask();
-        // Callbacks run last to first, so the end of the connection is held up at the second subscription
+        // The end of the connection cancels the value the driver has first, which holds the end up
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
-        await using CancellationTokenRegistration holdUp = central
-            .SubscriptionOf(second.Definition)
-            .Register(() =>
+        _driver.OnNotify = (_, token) =>
+        {
+            // The other value gets to the driver once this one is cancelled, and is not held up
+            _driver.OnNotify = null;
+            token.Register(() =>
             {
                 held.SetResult();
                 release.Wait(CancellationToken.None);
             });
+        };
+        Task withTheDriver = second.NotifyAsync(central, new byte[] { 2 }, CancellationToken.None).AsTask();
+        Task waiting = first.NotifyAsync(central, new byte[] { 1 }, CancellationToken.None).AsTask();
 
         Task disconnecting = central.DisconnectAsync(Token);
-        bool wasCancelled;
-        bool isCancelled;
+        bool hadEnded;
         try
         {
             await held.Task.WithWatchdog();
-            wasCancelled = firstToken.IsCancellationRequested;
-            _driver.Sink.OnSubscriptionChanged(connection, first.Definition, enabled: false);
-            isCancelled = firstToken.IsCancellationRequested;
+            // Otherwise the end got to it first, and what follows proves nothing
+            hadEnded = waiting.IsCompleted;
+            _driver.Sink.OnSubscriptionChanged(connection, added[0], enabled: false);
+            await Should.ThrowAsync<BleDisconnectedException>(waiting.WithWatchdog());
         }
         finally
         {
             release.Set();
         }
 
-        wasCancelled.ShouldBeFalse();
-        isCancelled.ShouldBeTrue();
+        hadEnded.ShouldBeFalse();
         await disconnecting.WithWatchdog();
-        await Should.ThrowAsync<BleDisconnectedException>(notifying.WithWatchdog());
+        await Should.ThrowAsync<BleDisconnectedException>(withTheDriver.WithWatchdog());
+        _driver.Accepted.ShouldBeEmpty();
     }
 
     [Fact]

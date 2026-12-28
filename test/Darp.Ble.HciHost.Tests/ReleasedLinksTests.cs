@@ -43,6 +43,30 @@ public sealed class ReleasedLinksTests
         await ShouldBeCollectedAsync(connection);
     }
 
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    public async Task AConnectionWhoseLinkStayedUpAtFirst_IsNotKeptOnceItIsDown(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        var disconnects = 0;
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            ++disconnects == 1
+                ? [Refused]
+                :
+                [
+                    FakeController.CommandStatus(HciOpCode.HCI_Disconnect),
+                    HciMessages.HciDisconnectionCompleteEvent(Handle, HciCommandStatus.ConnectionTerminatedByLocalHost),
+                ]
+        );
+
+        WeakReference connection = await ConnectAndDisconnectAsync(adapter, controller, role, staysUpAtFirst: true);
+
+        await ShouldBeCollectedAsync(connection);
+        disconnects.ShouldBe(2);
+    }
+
     /// <summary> The link stays up, so its driver goes on to wait for the end </summary>
     [Fact]
     public async Task DisconnectsThatFailed_KeepNothingOfTheirCallers()
@@ -101,18 +125,23 @@ public sealed class ReleasedLinksTests
     private static async Task<WeakReference> ConnectAndDisconnectAsync(
         BleAdapter adapter,
         FakeController controller,
-        HciLeConnectionRole role
+        HciLeConnectionRole role,
+        bool staysUpAtFirst = false
     )
     {
         if (role is HciLeConnectionRole.Central)
         {
             ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
+            if (staysUpAtFirst)
+                await Should.ThrowAsync<BleException>(connection.DisconnectAsync(Token).WithWatchdog());
             await connection.DisconnectAsync(Token).WithWatchdog();
             return new WeakReference(connection);
         }
         await new FakeCentral(controller, Handle).ConnectAsync();
         await Watchdog.UntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals[0];
+        if (staysUpAtFirst)
+            await Should.ThrowAsync<BleException>(central.DisconnectAsync(Token).WithWatchdog());
         await central.DisconnectAsync(Token).WithWatchdog();
         return new WeakReference(central);
     }

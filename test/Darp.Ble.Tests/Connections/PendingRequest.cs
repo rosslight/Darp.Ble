@@ -10,7 +10,7 @@ internal sealed class PendingRequest(TestConnectionDriver connection, string kin
     private readonly GattRequest? _request = request;
     private readonly TaskCompletionSource<object?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary> What the core asked for: "discovery", "read" or "command" </summary>
+    /// <summary> What the core asked for: "mtu", "discovery", "read" or "command" </summary>
     public string Kind { get; } = kind;
 
     /// <summary> The request; a write without response has none </summary>

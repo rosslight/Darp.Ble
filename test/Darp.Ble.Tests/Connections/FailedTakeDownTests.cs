@@ -6,6 +6,7 @@ using Darp.Ble.Tests.Advertising;
 using Darp.Ble.Tests.Lifecycle;
 using Darp.Ble.Tests.Scanning;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
@@ -137,9 +138,10 @@ public sealed class FailedTakeDownTests
         await using BleAdapter adapter = await HostAsync(peripheral);
         TestCentralConnection connection = peripheral.ConnectSubscribed(1);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task released = central.WatchRelease();
 
         await Should.ThrowAsync<BleException>(central.DisconnectAsync(Token).WithWatchdog());
-        await central.Released.WithWatchdog();
+        await released.WithWatchdog();
 
         adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
         // Its requests get an answer instead of running into the ATT timeout
@@ -229,7 +231,8 @@ public sealed class FailedTakeDownTests
     {
         var hold = new TaskCompletionSource();
         var central = new TestCentralDriver { HoldDispose = hold };
-        var peripheral = new TestPeripheralDriver { FailingDisconnects = 5 };
+        var holdLate = new TaskCompletionSource();
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = 5, HoldDisconnect = holdLate };
         BleAdapter adapter = await OpenAsync(
             new TestAdapterDriver
             {
@@ -243,9 +246,10 @@ public sealed class FailedTakeDownTests
         Task closing = adapter.DisposeAsync().AsTask();
         var peer = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)2));
         peripheral.Sink.OnCentralConnected(peer);
-        // It may have ended for the app already
-        ConnectedCentral late = adapter.Peripheral.Find(peer).ShouldNotBeNull();
-        await late.Released.WithWatchdog();
+        // The app sees it until the attempt to take its link down is over
+        ConnectedCentral late = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        holdLate.SetResult();
+        await late.Disconnected.WithWatchdog();
         hold.SetResult();
         await closing.WithWatchdog();
 
@@ -375,47 +379,34 @@ public sealed class FailedTakeDownTests
         peripheral.DisconnectCount.ShouldBe(2);
     }
 
-    /// <summary> A failed setup cleans up like this after an ATT timeout that ended the connection already </summary>
+    /// <summary>
+    /// The timeout ends the connection before connecting fails, and both take its link down. Whether the first attempt is
+    /// over by then depends on the thread pool, so many connections go through it and each has to end right
+    /// </summary>
     [Fact]
-    public async Task EndingAConnectionWithoutTryingAgain_ReturnsTheFirstFailure()
+    public async Task ConnectingThatFailsWithTheAttTimeout_AsksOnlyOnceToEndTheLink_UntilTheAdapterCloses()
     {
-        var central = new TestCentralDriver { FailingDisposals = 1 };
-        await using BleAdapter adapter = await OpenAsync(central);
-        ConnectedPeripheral connection = await ConnectAsync(adapter);
-        var timeout = new DisconnectInfo(DisconnectReason.AttTimeout);
-        Exception? first = await connection.End(timeout, takeLinkDown: true).WithWatchdog();
-
-        Exception? second = await connection.End(timeout, takeLinkDown: true, tryAgain: false).WithWatchdog();
-
-        first.ShouldNotBeNull();
-        second.ShouldBeSameAs(first);
-        (await connection.End(timeout, takeLinkDown: true).WithWatchdog()).ShouldBeNull();
-    }
-
-    /// <summary> The adapter lets go of a connection then, so it must hear of it, but only once the link is down </summary>
-    [Fact]
-    public async Task TakingALinkDown_TellsOnceWhenItIsDown()
-    {
-        int attempts = 0;
-        int done = 0;
-        var takeDown = new LinkTakeDown(
-            attempt =>
-            {
-                if (++attempts == 1)
-                    attempt.Fail(new IOException("The link stays up"));
-                return Task.CompletedTask;
-            },
-            onDone: () => done++,
-            isClosing: () => false
+        const int count = 200;
+        var time = new FakeTimeProvider();
+        var central = new TestCentralDriver { FailingDisposals = 1, IsMtuUnanswered = true };
+        await using BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Observer = new TestObserverDriver(), Central = central },
+            time
         );
+        for (var i = 0; i < count; i++)
+        {
+            Task connecting = ConnectAsync(adapter);
+            TestConnectionDriver driver = await central.NextConnectionAsync(Token).AsTask().WithWatchdog();
+            (await driver.NextRequestAsync(Token).AsTask().WithWatchdog()).Send();
+            time.Advance(TimeSpan.FromSeconds(30));
+            await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog());
+        }
 
-        (await takeDown.RunAsync().WithWatchdog()).ShouldNotBeNull();
-        done.ShouldBe(0);
+        int[] whileOpen = [.. central.Connections.Select(connection => connection.DisposeCount)];
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
 
-        (await takeDown.RunAsync().WithWatchdog()).ShouldBeNull();
-        done.ShouldBe(1);
-        (await takeDown.RunAsync().WithWatchdog()).ShouldBeNull();
-        done.ShouldBe(1);
+        whileOpen.ShouldBe(Enumerable.Repeat(1, count));
+        central.Connections.Select(connection => connection.DisposeCount).ShouldBe(Enumerable.Repeat(2, count));
     }
 
     /// <summary> Opens an adapter that is connected in the given role to a peer whose link stays up at first </summary>

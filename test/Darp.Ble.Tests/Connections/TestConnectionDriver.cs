@@ -4,7 +4,7 @@ using Darp.Ble.Connections;
 
 namespace Darp.Ble.Tests.Connections;
 
-/// <summary> A connection whose operations wait until the test answers them; the MTU exchange answers at once </summary>
+/// <summary> A connection whose operations wait until the test answers them; the MTU exchange answers at once unless told otherwise </summary>
 internal sealed class TestConnectionDriver : IConnectionDriver
 {
     private readonly Channel<PendingRequest> _handedOver = Channel.CreateUnbounded<PendingRequest>();
@@ -33,6 +33,9 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     /// <summary> How many disposals fail because the link cannot be taken down; the ones after them succeed </summary>
     public int FailingDisposals { get; set; }
 
+    /// <summary> Whether the peer leaves the MTU exchange unanswered; the test sends it then, and it ends with the driver </summary>
+    public bool IsMtuUnanswered { get; init; }
+
     /// <summary> When set, a discovery that fails tells the driver that the link is lost, which it reports before the discovery ends </summary>
     public DisconnectInfo? LostLinkOfFailedDiscovery { get; set; }
 
@@ -43,7 +46,12 @@ internal sealed class TestConnectionDriver : IConnectionDriver
     public ValueTask<PendingRequest> NextRequestAsync(CancellationToken cancellationToken) =>
         _handedOver.Reader.ReadAsync(cancellationToken);
 
-    public Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request) => Task.FromResult(Math.Min(clientMtu, 247));
+    public async Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request)
+    {
+        if (IsMtuUnanswered)
+            await HandOver("mtu", request).Done.ConfigureAwait(false);
+        return Math.Min(clientMtu, 247);
+    }
 
     public async Task<IReadOnlyList<IRemoteServiceDriver>> DiscoverServicesAsync(GattRequest request)
     {
