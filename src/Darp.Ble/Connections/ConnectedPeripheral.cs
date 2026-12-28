@@ -339,14 +339,14 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         // A lost link is down already: code that catches the failures below sees the end everywhere
         if (!takeLinkDown)
             _disconnected.TrySetResult(info);
-        // Requests fail with this end from now on; the ones running end with the driver
-        _requests.Close(info);
-        // Streams deliver what they queued, then end the same way
+        // Streams first, so none sees an enable that this end cancels. They deliver what they queued, then end
         NotificationChannel[] channels;
         lock (_lock)
             channels = [.. _notifications.Values];
         foreach (NotificationChannel channel in channels)
             channel.End(info);
+        // Requests fail with this end from now on; the ones running end with the driver
+        _requests.Close(info);
         _endedForApp.SetResult(info);
         return attempt;
     }

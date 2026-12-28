@@ -43,9 +43,9 @@ internal sealed class MockPeer : IScenarioPeer
                         {
                             state.Peripheral = peripheral;
                             var service = new LocalGattServiceBuilder(0x180F);
-                            service.AddCharacteristic(
+                            state.Hosted = service.AddCharacteristic(
                                 0xFF01,
-                                GattProperty.Read | GattProperty.Write,
+                                GattProperty.Read | GattProperty.Write | GattProperty.Notify,
                                 onRead: async (_, cancellationToken) =>
                                 {
                                     await state.OnRequestAsync("read", cancellationToken);
@@ -136,6 +136,15 @@ internal sealed class MockPeer : IScenarioPeer
 
     public void SetValue(byte[] value) => _state.Value = value;
 
+    public async Task NotifyAsync(byte[] value)
+    {
+        if (_state is { Peripheral: { } peripheral, Hosted: { } hosted })
+        {
+            ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.Single();
+            await hosted.NotifyAsync(central, value, TestContext.Current.CancellationToken);
+        }
+    }
+
     public Task DisconnectAsync() =>
         _state.Peripheral?.Peripheral.ConnectedCentrals.Single().DisconnectAsync(TestContext.Current.CancellationToken)
         ?? Task.CompletedTask;
@@ -147,6 +156,7 @@ internal sealed class MockPeer : IScenarioPeer
     private sealed class State
     {
         public BleAdapter? Peripheral { get; set; }
+        public LocalGattCharacteristic? Hosted { get; set; }
         public bool Hold { get; set; }
         public byte[] Value { get; set; } = [0];
         public List<string> Traffic { get; } = [];

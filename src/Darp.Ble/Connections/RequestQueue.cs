@@ -49,7 +49,7 @@ internal sealed class RequestQueue
     // The request that holds the ATT slot
     private Turn? _slotOwner;
 
-    // Driver calls in progress, and operations admitted but not finished
+    // Driver calls in progress, and operations admitted whose span has not ended yet
     private int _invoking;
     private int _unfinished;
 
@@ -122,7 +122,7 @@ internal sealed class RequestQueue
         }
         catch (Exception e)
         {
-            End(span, Telemetry.OutcomeOf(e), e);
+            EndRefused(turn, span, e);
             throw;
         }
         var request = GattRequest.ForRequest(this, turn, _timeProvider.GetTimestamp(), _closed.Token);
@@ -241,7 +241,6 @@ internal sealed class RequestQueue
             _waiting.Clear();
             foreach (Turn turn in dropped)
                 turn.State = TurnState.Dropped;
-            _unfinished -= dropped.Length;
             if (_invoking == 0)
                 _handOffsEnded.TrySetResult();
             if (_unfinished == 0)
@@ -302,6 +301,7 @@ internal sealed class RequestQueue
             if (_closedInfo is not null)
                 throw new BleDisconnectedException(_closedInfo);
             _waiting.AddLast(turn);
+            turn.State = TurnState.Waiting;
             _unfinished++;
         }
         Dispatch();
@@ -324,9 +324,19 @@ internal sealed class RequestQueue
         }
         if (admitted)
             return;
-        Finish(turn);
+        Leave(turn);
         cancellationToken.ThrowIfCancellationRequested();
         throw Disconnected(innerException: null);
+    }
+
+    /// <summary> Ends an operation that never got to the driver. Disposal waits for it, unless the queue was closed before it came </summary>
+    private void EndRefused(Turn turn, Span span, Exception exception)
+    {
+        string outcome = Telemetry.OutcomeOf(exception);
+        if (turn.State is TurnState.New)
+            End(span, outcome, exception);
+        else
+            EndOperation(span, outcome, exception);
     }
 
     private async ValueTask QueueCommandAsync(
@@ -343,7 +353,7 @@ internal sealed class RequestQueue
         }
         catch (Exception e)
         {
-            End(span, Telemetry.OutcomeOf(e), e);
+            EndRefused(turn, span, e);
             throw;
         }
         await InvokeCommand(span, driver, value, turn, cancellationToken).ConfigureAwait(false);
@@ -365,9 +375,9 @@ internal sealed class RequestQueue
         }
         catch (Exception e)
         {
-            FinishCommand(turn);
+            LeaveSendOrder(turn);
             Exception error = Translate(e, cancellationToken);
-            End(span, Telemetry.OutcomeOf(error), error);
+            EndOperation(span, Telemetry.OutcomeOf(error), error);
             return ValueTask.FromException(error);
         }
         finally
@@ -380,14 +390,14 @@ internal sealed class RequestQueue
 #pragma warning disable CA1849
         accepted.GetAwaiter().GetResult();
 #pragma warning restore CA1849
-        FinishCommand(turn);
+        LeaveSendOrder(turn);
         if (IsClosed)
         {
             BleDisconnectedException disconnected = Disconnected(innerException: null);
-            End(span, Telemetry.Disconnected, disconnected);
+            EndOperation(span, Telemetry.Disconnected, disconnected);
             return ValueTask.FromException(disconnected);
         }
-        End(span, Telemetry.Success, exception: null);
+        EndOperation(span, Telemetry.Success, exception: null);
         return ValueTask.CompletedTask;
     }
 
@@ -409,11 +419,8 @@ internal sealed class RequestQueue
         {
             error = Translate(e, cancellationToken);
         }
-        finally
-        {
-            FinishCommand(turn);
-        }
-        End(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
+        LeaveSendOrder(turn);
+        EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
         if (error is not null)
             throw error;
     }
@@ -452,12 +459,28 @@ internal sealed class RequestQueue
             {
                 if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
                     _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
-                End(span, outcome, error);
             }
             finally
             {
-                // Last: disposal waits for this, and nothing is reported after it
-                EndOperation();
+                EndOperation(span, outcome, error);
+            }
+        }
+    }
+
+    /// <summary> Ends the span of an operation that was admitted, then counts it as ended: disposal waits for this, and nothing is reported after it </summary>
+    private void EndOperation(Span span, string outcome, Exception? exception)
+    {
+        try
+        {
+            End(span, outcome, exception);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _unfinished--;
+                if (_closedInfo is not null && _unfinished == 0)
+                    _drained.TrySetResult();
             }
         }
     }
@@ -487,18 +510,18 @@ internal sealed class RequestQueue
             _ => IsClosed ? Disconnected(exception) : exception,
         };
 
-    private void FinishCommand(Turn? turn)
+    /// <summary> The backend accepted a write without response or failed it, so the next operation can run </summary>
+    private void LeaveSendOrder(Turn? turn)
     {
         if (turn is not null)
         {
-            Finish(turn);
+            Leave(turn);
             return;
         }
         lock (_lock)
         {
             if (ReferenceEquals(_sending, FastCommand))
                 _sending = null;
-            OperationEnded();
         }
         Dispatch();
     }
@@ -534,29 +557,22 @@ internal sealed class RequestQueue
             {
                 _waiting.Remove(turn);
                 turn.State = TurnState.Dropped;
-                OperationEnded();
             }
         }
         switch (state)
         {
             case TurnState.Granted:
-                Finish(turn);
+                Leave(turn);
                 break;
             case TurnState.Waiting:
                 // The withdrawn turn may have held up the operations behind it
                 Dispatch();
                 break;
+            case TurnState.New:
             case TurnState.Dropped:
-                // Close already accounted for it
+                // It is not in the send order
                 break;
         }
-    }
-
-    /// <summary> An operation ended, and nothing is left to report before disposal goes on </summary>
-    private void Finish(Turn turn)
-    {
-        Leave(turn);
-        EndOperation();
     }
 
     /// <summary> The operation leaves the send order and gives up the ATT slot, so the next one can run. Disposal still waits for it </summary>
@@ -570,20 +586,6 @@ internal sealed class RequestQueue
                 _slotOwner = null;
         }
         Dispatch();
-    }
-
-    private void EndOperation()
-    {
-        lock (_lock)
-            OperationEnded();
-    }
-
-    /// <summary> Called under <see cref="_lock"/> </summary>
-    private void OperationEnded()
-    {
-        _unfinished--;
-        if (_closedInfo is not null && _unfinished == 0)
-            _drained.TrySetResult();
     }
 
     private void EndInvocation()
@@ -601,6 +603,7 @@ internal sealed class RequestQueue
 
     private void OnTimer()
     {
+        var timeout = new DisconnectInfo(DisconnectReason.AttTimeout);
         lock (_lock)
         {
             if (_closedInfo is not null || _transaction is null)
@@ -613,9 +616,11 @@ internal sealed class RequestQueue
                 return;
             }
             _transaction = null;
+            // Together with the decision: an answer that is late by a moment does not count, and nothing follows it
+            _closedInfo = timeout;
         }
         // First: this timer does not fire again, so nothing else would end the link
-        _end(new DisconnectInfo(DisconnectReason.AttTimeout));
+        _end(timeout);
         _logger.LogAttTimeout(_peer);
     }
 
@@ -629,6 +634,7 @@ internal sealed class RequestQueue
 
     private enum TurnState
     {
+        New,
         Waiting,
         Granted,
         Dropped,
@@ -642,7 +648,7 @@ internal sealed class RequestQueue
     {
         public bool IsRequest { get; } = isRequest;
 
-        public TurnState State { get; set; } = TurnState.Waiting;
+        public TurnState State { get; set; }
 
         public TaskCompletionSource Granted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }

@@ -55,6 +55,33 @@ public abstract class HostingScenarios
         await central.Disconnected.WithWatchdog();
         (await scenario.GotAnswerAsync()).ShouldBeFalse();
     }
+
+    [Fact]
+    public async Task ACentralTheHostDisconnects_EndsAsLocal_AndItsRunningHandlerIsCancelled()
+    {
+        var running = new TaskCompletionSource<ConnectedCentral>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using IHostScenario scenario = await StartAsync(service =>
+            service.AddCharacteristic(0xFF01, GattProperty.Read, onRead: async (central, cancellationToken) =>
+            {
+                await using CancellationTokenRegistration registration = cancellationToken.Register(
+                    cancelled.SetResult
+                );
+                running.SetResult(central);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return [];
+            })
+        );
+        await scenario.StartReadAsync();
+        ConnectedCentral central = await running.Task.WithWatchdog();
+
+        await central.DisconnectAsync(TestContext.Current.CancellationToken).WithWatchdog();
+
+        await cancelled.Task.WithWatchdog();
+        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        scenario.Host.Peripheral.ConnectedCentrals.ShouldBeEmpty();
+        (await scenario.GotAnswerAsync()).ShouldBeFalse();
+    }
 }
 
 /// <summary> The shared hosting behaviour on the Mock backend </summary>

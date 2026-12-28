@@ -239,6 +239,52 @@ public sealed class ReportOrderTests
         }
     }
 
+    /// <summary> An operation that a lost link ends: a write the driver has, or a read that still waits for its turn </summary>
+    [Theory]
+    [InlineData("Write without response {Uuid}")]
+    [InlineData("Read {Uuid}")]
+    public async Task DisposingTheAdapter_WaitsForTheSpanOfAnOperationTheLostLinkEnded(string held)
+    {
+        using var release = new ManualResetEventSlim();
+        var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => string.Equals(source.Name, BleTelemetry.SourceName, StringComparison.Ordinal),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (!string.Equals(activity.OperationName, held, StringComparison.Ordinal))
+                    return;
+                ending.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+            },
+        };
+        BleAdapter adapter = await OpenAsync();
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        Task<IReadOnlyList<RemoteGattService>> discovery = connection.DiscoverServicesAsync(Token);
+        (await link.NextRequestAsync(Token)).Complete(BleUuid.FromUInt16(0x180F));
+        RemoteGattCharacteristic level = (
+            await (await discovery).Single().DiscoverCharacteristicsAsync(Token)
+        ).Single();
+        ActivitySource.AddActivityListener(listener);
+        Task write = level.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask();
+        await link.NextRequestAsync(Token);
+        Task read = level.ReadAsync(Token);
+        link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+        await ending.Task.WithWatchdog();
+
+        Task disposing = adapter.DisposeAsync().AsTask();
+
+        await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(500), Token));
+        bool wasDisposed = disposing.IsCompleted;
+        release.Set();
+        await disposing.WithWatchdog();
+        await Should.ThrowAsync<BleDisconnectedException>(() => write.WithWatchdog());
+        await Should.ThrowAsync<BleDisconnectedException>(() => read.WithWatchdog());
+        wasDisposed.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task ConnectionCleanupFailed_EndsTheConnection()
     {
