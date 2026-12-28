@@ -60,7 +60,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | 1106 | ScanSettingsRefused | Warning | The scan settings could not change to {Refused}; the scans go on with {Current} |
 | 1200 | AdvertisingStarted | Debug | Advertising set {Address} started |
 | 1201 | AdvertisingStopped | Debug | Advertising set {Address} stopped |
-| 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again after its central disconnected |
+| 1202 | AdvertisingRestartFailed | Warning | Advertising set {Address} could not start again on its own |
 | 1203 | AdvertisingFailed | Warning | Advertising set {Address} stopped because of an error |
 | 1204 | AdvertisingCleanupFailed | Warning | Stopping or removing the disposed advertising set {Address} failed |
 | 1205 | AdvertisingNotResumed | Warning | The parameters of advertising set {Address} could not change, and the set could not go on with the earlier ones |

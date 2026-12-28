@@ -275,9 +275,7 @@ public sealed class BleManagerTests
 
         Volatile.Write(ref broken, true);
         // A central connects through the set, which then waits for it to leave
-        Should.Throw<InvalidOperationException>(() =>
-            broadcaster.Sets[1].Sink.OnStoppedByConnection(new TestCentralConnection(restarting.RandomAddress))
-        );
+        Should.Throw<InvalidOperationException>(() => broadcaster.Sets[1].Sink.OnStoppedByConnection());
         if (linkLost)
         {
             Should.Throw<InvalidOperationException>(() =>

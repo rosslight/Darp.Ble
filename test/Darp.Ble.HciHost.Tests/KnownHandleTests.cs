@@ -188,27 +188,6 @@ public sealed class KnownHandleTests
         }
     }
 
-    /// <summary> The end of the set may come after the central that came back is gone again </summary>
-    [Fact]
-    public async Task ACentralThatCameBackOnItsHandle_StopsItsSet_AlsoWhenItIsGoneBeforeTheSetEnds()
-    {
-        const HciOpCode enable = HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE;
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        AdvertisingSet set = await StartSetAsync(adapter, autoRestart: true);
-        var central = new FakeCentral(controller, Handle);
-        await central.ConnectAsync(advertisingHandle: 0);
-        await set.StartAsync(Token);
-        controller.StartRecording();
-
-        await central.ConnectAsync();
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        await central.EndSetAsync(advertisingHandle: 0);
-
-        await controller.WaitForCommandAsync(enable).WaitAsync(Watchdog, Token);
-    }
-
     /// <summary> The app gave the old connection up, so it would never learn of the central otherwise </summary>
     [Fact]
     public async Task ACentralTheAppDisconnected_IsANewLink_WhenItComesBackOnItsHandle()
@@ -863,42 +842,6 @@ public sealed class KnownHandleTests
         current.ShouldBeSameAs(other);
     }
 
-    /// <summary> Once the central that came back is gone, the next one is an ordinary one, whose set may end late </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ACentralThatCameBackOnItsHandle_LeavesTheSetsOfLaterCentralsAlone(bool isGoneBeforeTheSetEnds)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        AdvertisingSet set = await StartSetAsync(adapter, autoRestart: false);
-        AdvertisingSet otherSet = await StartSetAsync(adapter, autoRestart: false);
-        var central = new FakeCentral(controller, Handle);
-        await central.ConnectAsync(advertisingHandle: 0);
-        await set.StartAsync(Token);
-        await central.ConnectAsync(advertisingHandle: isGoneBeforeTheSetEnds ? null : 0);
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        if (isGoneBeforeTheSetEnds)
-            await central.EndSetAsync(advertisingHandle: 0);
-        await set.StartAsync(Token);
-        var second = new FakeCentral(controller, Handle, HciAdapter.Peer);
-        await second.ConnectAsync();
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        await set.StopAsync(Token);
-        await set.StartAsync(Token);
-        await second.EndSetAsync(advertisingHandle: 0);
-
-        await new FakeCentral(controller, Handle, OtherPeer).ConnectAsync(advertisingHandle: 1);
-
-        // Only the set the last central came through has stopped, so only that one is started
-        controller.StartRecording();
-        await set.StartAsync(Token);
-        controller.Commands.ShouldBeEmpty();
-        await otherSet.StartAsync(Token);
-        controller.Commands.ShouldBe([HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE]);
-    }
-
     /// <summary> Asks the controller to connect to <see cref="HciAdapter.Peer"/> </summary>
     private static Task SendConnectAsync(HciDevice device) =>
         device.Host.QueryCommandStatusAsync(
@@ -918,14 +861,6 @@ public sealed class KnownHandleTests
                 MinCeLength = 0,
                 MaxCeLength = 0,
             },
-            cancellationToken: Token
-        );
-
-    private static Task<AdvertisingSet> StartSetAsync(BleAdapter adapter, bool autoRestart) =>
-        adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromMilliseconds(100),
-            autoRestart: autoRestart,
             cancellationToken: Token
         );
 

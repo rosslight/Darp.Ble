@@ -682,7 +682,6 @@ internal sealed partial class HciHost(HciDevice hciDevice, ITransportLayer trans
             if (isRepeat)
             {
                 _logger?.LogLinkReportedAgain(evt.ConnectionHandle);
-                known.OnReportedAgain();
                 return;
             }
             MarkDown(known);

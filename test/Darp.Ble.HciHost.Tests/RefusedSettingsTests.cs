@@ -261,7 +261,10 @@ public sealed class RefusedSettingsTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task ACentralThatIsReportedWhileASettingIsPutBack_StopsTheSet(bool isChange, bool autoRestart)
+    public async Task ACentralThatIsReportedWhileASettingIsPutBack_LeavesTheSetStoppable(
+        bool isChange,
+        bool autoRestart
+    )
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();
@@ -295,9 +298,9 @@ public sealed class RefusedSettingsTests
             await StartAsync(set, time);
         }
 
-        enables.Sent.ShouldBe([false]);
+        enables.Sent.ShouldBe([false, true]);
         await DisconnectAsync(adapter, controller);
-        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true] : [false]);
+        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true, false, true] : [false, true]);
         // Whatever is on air, stopping the set ends it
         await set.StopAsync(Token);
         enables.Sent[^1].ShouldBeFalse();

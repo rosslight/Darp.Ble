@@ -16,13 +16,12 @@ public interface IAdvertisingSetDriver : IAsyncDisposable
     BleAddress RandomAddress { get; }
 
     /// <summary> Starts advertising </summary>
-    /// <remarks> When the driver reports the end of the set before it is on air, it must not go on air any more: the core counts it as stopped </remarks>
     /// <param name="cancellationToken"> Cancels starting </param>
     /// <returns> A task that completes once the set advertises </returns>
     Task StartAsync(CancellationToken cancellationToken);
 
     /// <summary> Stops advertising. Must also succeed when the set does not advertise </summary>
-    /// <remarks> The core also calls it after a start or stop that failed, before the next operation that depends on whether the set advertises </remarks>
+    /// <remarks> The core also calls it before a start or a change of the set, unless the driver accepted a stop since the last start </remarks>
     /// <param name="cancellationToken"> Cancels stopping </param>
     /// <returns> A task that completes once the set stopped </returns>
     Task StopAsync(CancellationToken cancellationToken);

@@ -28,6 +28,9 @@ public sealed class BlePeripheral
 
     // In the order the centrals connected, which ConnectedCentrals and WatchCentralsAsync keep
     private readonly OrderedDictionary<ICentralConnectionDriver, ConnectedCentral> _centrals = [];
+
+    // The links that are up. A central above is gone earlier when its disconnect was refused
+    private readonly HashSet<ICentralConnectionDriver> _links = [];
     private readonly Dictionary<GattAttributeDefinition, IHostedAttribute> _hosted = [];
 
     // One queue per WatchCentralsAsync loop; written under the lock, so a central is queued in the order it connected
@@ -198,6 +201,7 @@ public sealed class BlePeripheral
             // Disposal closes admission before it drains, so a drained peripheral is always closed
             drained = _drained;
             closed = _operations.IsClosed;
+            _links.Add(connection);
             // Disposal waits for every central it can still see, also one it rejects
             if (!drained)
                 _centrals.Add(connection, central);
@@ -219,8 +223,22 @@ public sealed class BlePeripheral
     {
         ConnectedCentral? central;
         lock (_lock)
+        {
+            _links.Remove(connection);
             _centrals.TryGetValue(connection, out central);
+        }
         _ = central?.End(info, takeLinkDown: false);
+        Adapter.OnCentralLeft();
+    }
+
+    /// <summary> Whether the link to a central is up </summary>
+    internal bool HasLink
+    {
+        get
+        {
+            lock (_lock)
+                return _links.Count > 0;
+        }
     }
 
     internal void Host(IHostedAttribute[] attributes)

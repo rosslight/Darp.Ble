@@ -128,7 +128,7 @@ internal static partial class Logging
         EventId = 1202,
         EventName = "AdvertisingRestartFailed",
         Level = LogLevel.Warning,
-        Message = "Advertising set {Address} could not start again after its central disconnected"
+        Message = "Advertising set {Address} could not start again on its own"
     )]
     public static partial void LogAdvertisingRestartFailed(
         this ILogger logger,

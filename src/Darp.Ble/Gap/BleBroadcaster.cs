@@ -7,6 +7,7 @@ namespace Darp.Ble.Gap;
 public sealed class BleBroadcaster
 {
     private readonly IBroadcasterDriver _driver;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
     private readonly List<AdvertisingSet> _sets = [];
@@ -14,10 +15,11 @@ public sealed class BleBroadcaster
     // Disposal waits for every creation it admitted
     private readonly OperationTracker _creations = new();
 
-    internal BleBroadcaster(BleAdapter adapter, IBroadcasterDriver driver, ILogger logger)
+    internal BleBroadcaster(BleAdapter adapter, IBroadcasterDriver driver, TimeProvider timeProvider, ILogger logger)
     {
         Adapter = adapter;
         _driver = driver;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -56,7 +58,16 @@ public sealed class BleBroadcaster
             IAdvertisingSetDriver setDriver = await _driver
                 .CreateAdvertisingSetAsync(parameters, data, scanResponseData, events, cancellationToken)
                 .ConfigureAwait(false);
-            var set = new AdvertisingSet(this, setDriver, parameters, data, scanResponseData, autoRestart, _logger);
+            var set = new AdvertisingSet(
+                this,
+                setDriver,
+                parameters,
+                data,
+                scanResponseData,
+                autoRestart,
+                _timeProvider,
+                _logger
+            );
             events.Attach(set);
             bool closed;
             lock (_lock)
@@ -84,8 +95,9 @@ public sealed class BleBroadcaster
     /// <param name="interval"> How often the set advertises </param>
     /// <param name="type"> The type of the advertising events </param>
     /// <param name="scanResponseData"> The scan response data, if the set has one </param>
-    /// <param name="autoRestart"> Whether the set starts again once a central that connected through it disconnected.
-    /// A connection always stops the set it came through </param>
+    /// <param name="autoRestart"> Whether the set starts again once no central is connected any more.
+    /// A connection always stops the set it came through. A restart that fails is logged and tried again every 5 seconds
+    /// while no central is connected, until the set is stopped </param>
     /// <param name="cancellationToken"> Cancels creating and starting </param>
     /// <returns> The advertising set. Disposing it stops advertising </returns>
     public async Task<AdvertisingSet> StartAdvertisingAsync(
@@ -121,6 +133,16 @@ public sealed class BleBroadcaster
     {
         lock (_lock)
             _sets.Remove(set);
+    }
+
+    /// <summary> A central left; called on the driver's thread </summary>
+    internal void OnCentralLeft()
+    {
+        AdvertisingSet[] sets;
+        lock (_lock)
+            sets = [.. _sets];
+        foreach (AdvertisingSet set in sets)
+            set.BeginRestart();
     }
 
     /// <summary> Closes admission so no set can be created any more </summary>
