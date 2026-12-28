@@ -164,6 +164,108 @@ public sealed class SessionEndTests
         await adapter.DisposeAsync().AsTask().WithWatchdog();
     }
 
+    /// <summary> The packet that ends the session is handled like any other: state, then owners, then the log </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APacketThatEndsTheSession_IsLoggedOnceEveryoneIsTold(bool isHardwareError)
+    {
+        await using var controller = new FakeController();
+        var order = new List<string>();
+        var isEnding = false;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (isEnding)
+                order.Add("log");
+        });
+        await using HciDevice device = await HciDevices.OpenAsync(controller, _time, logger);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        device.TryGetConnection(1, out AclConnection? link).ShouldBeTrue();
+        device.Host.TransportFailed += (_, _) => order.Add("driver");
+        link.OnEnded = _ => order.Add("link");
+        controller.Hold(Address);
+        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
+        isEnding = true;
+
+        await controller.PushAsync(
+            isHardwareError
+                ? HciMessage.EventToHost(HciEventCode.HCI_Hardware_Error, [0x01])
+                : HciMessage.CommandCompleteEventToHost("010520")
+        );
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
+        order.Take(3).ShouldBe(["driver", "link", "log"]);
+        order.Skip(2).ShouldAllBe(step => step == "log");
+    }
+
+    [Fact]
+    public async Task ASessionThatIsOver_ForgetsItsLinks()
+    {
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, _time);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        await controller.PushAsync(HciAdapter.ConnectionComplete(2));
+        device.TryGetConnection(1, out AclConnection? link).ShouldBeTrue();
+        var ends = 0;
+        link.OnEnded = _ => ends++;
+
+        controller.Fail(new IOException("gone"));
+        await device.Host.Over.WithWatchdog();
+
+        device.Connections.ShouldBeEmpty();
+        ends.ShouldBe(1);
+        link.DisconnectToken.IsCancellationRequested.ShouldBeTrue();
+    }
+
+    /// <summary> An app that does not watch <see cref="BleAdapter.Closed"/> finds the reason in its log </summary>
+    [Fact]
+    public async Task ALostController_IsLoggedOnceWithTheReason()
+    {
+        await using var controller = new FakeController();
+        using var logs = new RecordingLoggerFactory();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: logs);
+        controller.Hold(Address);
+        Task sent = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.WaitForCommandAsync(Address).WithWatchdog();
+
+        _time.Run(Timeout);
+        await Should.ThrowAsync<BleException>(sent.WithWatchdog());
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        logs.Entries.Where(entry => entry.EventId.Name is "ControllerLost")
+            .ShouldHaveSingleItem()
+            .Exception.ShouldBeOfType<TimeoutException>();
+    }
+
+    /// <summary> The caller of the opening gets the reason </summary>
+    [Fact]
+    public async Task AControllerThatIsSilentDuringTheSetup_IsNotLoggedAsLost()
+    {
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_Reset);
+        using var logs = new RecordingLoggerFactory();
+        Task<BleAdapter> opening = HciAdapter.OpenAsync(controller, _time, loggerFactory: logs);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Reset).WithWatchdog();
+
+        await HciAdapter.TimeOutAsync(opening, _time);
+
+        await Should.ThrowAsync<BleOpenException>(opening.WithWatchdog());
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "ControllerLost");
+    }
+
+    [Fact]
+    public async Task AnAdapterTheAppClosed_IsNotLoggedAsLost()
+    {
+        await using var controller = new FakeController();
+        using var logs = new RecordingLoggerFactory();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: logs);
+        await HciAdapter.ConnectAsync(adapter, controller);
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "ControllerLost");
+    }
+
     [Fact]
     public async Task DisposingTheDevice_EndsTheCommandInFlight_AndTheOneThatWaits()
     {

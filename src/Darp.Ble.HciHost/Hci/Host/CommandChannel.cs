@@ -152,14 +152,15 @@ internal sealed class CommandChannel : IDisposable
                 Settle();
                 return withdrawn;
             }
-            // The time runs from here on: until the room comes, or right before the transport takes the command
-            if (_hasRoom || !_isOwed)
-                Owe();
             if (!_hasRoom)
             {
+                // The time for the room runs from the first look on
+                if (!_isOwed)
+                    Owe();
                 room = _roomReported.Task;
                 return null;
             }
+            // Before the transport gets the command, so an answer that is faster than this thread finds it
             _hasRoom = false;
             _pending = command;
             return null;
@@ -176,6 +177,12 @@ internal sealed class CommandChannel : IDisposable
         try
         {
             _transport.Enqueue(packet);
+            // The controller owes the answer from here on, unless it came already or the session is over
+            lock (_session.Lock)
+            {
+                if (_pending == command && _session.Failure is null)
+                    Owe();
+            }
         }
         catch (Exception e)
         {
@@ -256,6 +263,8 @@ internal sealed class CommandChannel : IDisposable
 
     private void Settle()
     {
+        if (!_isOwed)
+            return;
         _isOwed = false;
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }

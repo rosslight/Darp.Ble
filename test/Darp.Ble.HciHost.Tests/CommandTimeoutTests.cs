@@ -65,6 +65,52 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task TheTimeUntilTheTransportTookTheCommand_DoesNotCount()
+    {
+        _controller.Answer(Address, _ =>
+        {
+            _time.Pass(Timeout / 2);
+            return [];
+        });
+        Task<CommandOutcome> sent = await SendAsync();
+
+        _time.Pass(Timeout - Moment);
+        _time.Wake();
+        _time.DueIn.ShouldBe(Moment);
+        AnswerCommand();
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
+    }
+
+    [Fact]
+    public async Task AnAnswerThatIsFasterThanTheTransport_LeavesNoTimeRunning()
+    {
+        _controller.Answer(Address, _ =>
+        {
+            AnswerCommand();
+            return [];
+        });
+
+        Task<CommandOutcome> sent = await SendAsync();
+
+        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
+        _time.DueIn.ShouldBe(System.Threading.Timeout.InfiniteTimeSpan);
+    }
+
+    [Fact]
+    public async Task ACommandAfterTheDisposal_LeavesTheTimerAlone()
+    {
+        _session.Fail(new IOException("gone"));
+        _session.Settle();
+        _commands.Dispose();
+        _time.StartRecording();
+
+        (await SendAsync(_commands).WithWatchdog()).Result.ShouldBe(CommandResult.SessionOver);
+
+        _time.Changes.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task ATimerThatWakesEarly_WaitsForTheRest()
     {
         Task<CommandOutcome> sent = await SendAsync();
@@ -165,6 +211,11 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
 
         public TimeSpan DueIn => _timer.ShouldNotBeNull().DueIn;
 
+        /// <summary> How often the timer was set since <see cref="StartRecording"/> </summary>
+        public int Changes => _timer.ShouldNotBeNull().Changes;
+
+        public void StartRecording() => _timer.ShouldNotBeNull().Changes = 0;
+
         public override long TimestampFrequency => _clock.TimestampFrequency;
 
         public override long GetTimestamp() => _clock.GetTimestamp();
@@ -191,11 +242,14 @@ public sealed class CommandTimeoutTests : IAsyncDisposable
 
         public TimeSpan DueIn { get; private set; } = dueIn;
 
+        public int Changes { get; set; }
+
         public void Wake() => _callback(_state);
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             DueIn = dueTime;
+            Changes++;
             return true;
         }
 

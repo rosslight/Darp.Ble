@@ -147,6 +147,15 @@ internal sealed class HciDevice : IAsyncDisposable
         removedConnection.Dispose();
     }
 
+    /// <summary> Forgets every link, as the session is over; their data failed already </summary>
+    internal void RemoveAllConnections()
+    {
+        AclConnection[] connections = [.. _connections.Values];
+        _connections.Clear();
+        foreach (AclConnection connection in connections)
+            connection.Dispose();
+    }
+
     internal void OnHciLeEnhancedConnectionCompleteV1EventPacket(HciLeEnhancedConnectionCompleteV1Event evt)
     {
         // A failed or cancelled attempt has no connection
@@ -165,10 +174,7 @@ internal sealed class HciDevice : IAsyncDisposable
             evt.Role,
             parameters,
             _loggerFactory
-        )
-        {
-            PeerAddressType = evt.PeerAddressType,
-        };
+        );
         bool isAdded = _connections.TryAdd(evt.ConnectionHandle, connection);
         Debug.Assert(isAdded, $"Connection {connection.ConnectionHandle} could not be registered at host!");
     }

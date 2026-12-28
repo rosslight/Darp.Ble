@@ -9,12 +9,20 @@ internal sealed class HciSession(Action<Exception> settle)
 {
     private readonly Action<Exception> _settle = settle;
     private bool _isSettled;
+    private Exception? _failure;
 
     /// <summary> Guards the state of the session and of its commands, and whether a link is down. Nothing foreign runs under it </summary>
     public Lock Lock { get; } = new();
 
     /// <summary> Why the session is over; the first failure counts </summary>
-    public Exception? Failure { get; private set; }
+    public Exception? Failure
+    {
+        get
+        {
+            lock (Lock)
+                return _failure;
+        }
+    }
 
     /// <summary> Whether the read loop handles a packet; read under the lock </summary>
     public bool IsReceiving { get; private set; }
@@ -25,7 +33,7 @@ internal sealed class HciSession(Action<Exception> settle)
     {
         lock (Lock)
         {
-            IsReceiving = Failure is null;
+            IsReceiving = _failure is null;
             return IsReceiving;
         }
     }
@@ -42,7 +50,7 @@ internal sealed class HciSession(Action<Exception> settle)
     public void Fail(Exception failure)
     {
         lock (Lock)
-            Failure ??= failure;
+            _failure ??= failure;
     }
 
     /// <summary> Tells everyone once that the session is over, unless it is not or a packet is being handled: then that does it </summary>
@@ -51,10 +59,10 @@ internal sealed class HciSession(Action<Exception> settle)
         Exception failure;
         lock (Lock)
         {
-            if (Failure is null || IsReceiving || _isSettled)
+            if (_failure is null || IsReceiving || _isSettled)
                 return;
             _isSettled = true;
-            failure = Failure;
+            failure = _failure;
         }
         _settle(failure);
     }

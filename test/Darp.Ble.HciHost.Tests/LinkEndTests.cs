@@ -123,6 +123,57 @@ public sealed class LinkEndTests
         device.Host.Session.Failure.ShouldBeNull();
     }
 
+    /// <summary> The state comes first: the handle may belong to another peer once the controller reported the end </summary>
+    [Fact]
+    public async Task NothingIsSentOnALink_WhileItsOwnerLearnsOfItsEnd()
+    {
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, _time);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        device.TryGetConnection(1, out AclConnection? link).ShouldBeTrue();
+        Task? sending = null;
+        link.OnEnded = _ =>
+            sending = link.SendGattPacketAsync(
+                    new AttWriteCmd { Handle = 0x0003, Value = new byte[1] },
+                    onHandOff: null,
+                    Token
+                )
+                .AsTask();
+
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(1));
+
+        await Should.ThrowAsync<HciException>(sending.ShouldNotBeNull().WithWatchdog());
+        controller.AclPackets.ShouldBeEmpty();
+    }
+
+    /// <summary> Nobody needs the command any more, so the room it waited for is none the controller owes </summary>
+    [Fact]
+    public async Task ADisconnectThatWaitsForRoom_IsWithdrawn_WhenThePeerLeaves()
+    {
+        await using var controller = new FakeController();
+        using var logs = new RecordingLoggerFactory();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, _time, logs);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        await controller.PushAsync(HciAdapter.ConnectionComplete(2));
+        device.TryGetConnection(1, out AclConnection? link).ShouldBeTrue();
+        device.TryGetConnection(2, out AclConnection? other).ShouldBeTrue();
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
+        Task<DisconnectOutcome> disconnecting = link.DisconnectAsync();
+        await Watchdog.UntilAsync(() =>
+            logs.Entries.Any(entry => entry.Message.Contains("HCI_DISCONNECT_COMMAND", StringComparison.Ordinal))
+        );
+        // It is logged right before it looks for room
+        await Task.Delay(50, Token);
+
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(1));
+        (await disconnecting.WithWatchdog()).Result.ShouldBe(DisconnectResult.Down);
+        _time.Run(HciSettings.Default.CommandTimeout * 2);
+
+        device.Host.Session.Failure.ShouldBeNull();
+        other.IsDown.ShouldBeFalse();
+        controller.Commands.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task ADisconnectWithoutAnEnd_FailsAlone_AndTheNextTryWorks()
     {
@@ -162,7 +213,8 @@ public sealed class LinkEndTests
         );
         Task first = central.DisconnectAsync(Token);
         await HciAdapter.TimeOutAsync(first, _time);
-        await Should.ThrowAsync<BleException>(first.WithWatchdog());
+        BleException exception = await Should.ThrowAsync<BleException>(first.WithWatchdog());
+        exception.IsTransient.ShouldBeTrue();
         central.Disconnected.IsCompleted.ShouldBeFalse();
         adapter.Peripheral.ConnectedCentrals.ShouldBe([central]);
         controller.Answer(Disconnect, _ =>
@@ -171,6 +223,8 @@ public sealed class LinkEndTests
         await central.DisconnectAsync(Token).WithWatchdog();
         await central.Disconnected.WithWatchdog();
         adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
+        // The driver says itself that a further try can work
+        exception.InnerException.ShouldBeOfType<BleException>().IsTransient.ShouldBeTrue();
     }
 
     [Fact]

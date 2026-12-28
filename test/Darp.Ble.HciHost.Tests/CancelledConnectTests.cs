@@ -143,6 +143,36 @@ public sealed class CancelledConnectTests
         controller.Commands.Contains(HciOpCode.HCI_LE_Create_Connection_Cancel).ShouldBe(isTakenBack);
     }
 
+    /// <summary> Nobody knows then whether the attempt ended at the controller </summary>
+    [Theory]
+    [InlineData("010E2000", false)]
+    [InlineData("010E2003", false)]
+    [InlineData("010E200C", false)]
+    [InlineData("010E2000", true)] // Disposing the lost adapter does not make it another failure
+    public async Task LosingTheAdapterBeforeTheAttemptEnded_IsTheCauseOfTheCancellation(string answer, bool isDisposed)
+    {
+        await using var controller = new FakeController();
+        controller.Hold(HciOpCode.HCI_LE_Create_Connection_Cancel);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        await cancel.CancelAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Create_Connection_Cancel);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost(answer));
+
+        controller.Fail(new IOException("The port is gone"));
+        if (isDisposed)
+            await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
+
+        Exception? exception = await Record.ExceptionAsync(() => connecting.WaitAsync(Watchdog, Token));
+        OperationCanceledException cancelled = exception
+            .ShouldBeAssignableTo<OperationCanceledException>()
+            .ShouldNotBeNull();
+        cancelled.CancellationToken.ShouldBe(cancel.Token);
+        cancelled.InnerException.ShouldNotBeNull().ShouldBeAssignableTo<BleException>();
+    }
+
     [Fact]
     public async Task CancellingDuringTheMtuExchange_HasTheCauseWhenTheLinkStaysUp()
     {
@@ -150,7 +180,7 @@ public sealed class CancelledConnectTests
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>
             [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
         );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
             HciAdapter.Peer,
@@ -169,6 +199,8 @@ public sealed class CancelledConnectTests
         cancelled
             .InnerException.ShouldBeOfType<BleException>()
             .NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+        // Not when the test fails: closing would wait for a timeout of the fake clock then
+        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
     }
 
     [Fact]

@@ -8,7 +8,10 @@ using Darp.Ble.Hci.Payload.Result;
 
 namespace Darp.Ble.HciHost;
 
-/// <summary> The edge of the drivers: here, and only here, the outcome of a command becomes an exception the app may see </summary>
+/// <summary>
+/// The edge of the drivers, where the outcome of a command becomes an exception the app may see. Connecting has its own
+/// kinds of failure in <see cref="Connections.HciHostCentralDriver"/>, and taking a link down in <see cref="Connections.HciDisconnects"/>
+/// </summary>
 internal static class HciCommands
 {
     /// <summary> Runs a command the controller answers once it is done </summary>

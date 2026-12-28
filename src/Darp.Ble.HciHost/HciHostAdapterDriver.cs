@@ -106,7 +106,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
 
     public async ValueTask DisposeAsync()
     {
-        // At the same time as the sets, so a silent controller delays closing once and not for both
+        // At the same time as the sets: the end of a link may take its supervision timeout
         _central.RetryTakeDowns();
         try
         {

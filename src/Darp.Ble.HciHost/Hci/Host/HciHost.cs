@@ -43,6 +43,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
 
     private readonly TaskCompletionSource<Exception> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    // The end of a session that nothing went wrong in
+    private readonly ObjectDisposedException _disposed = new(nameof(HciDevice));
+
     // Whether the one setup started
     private int _isSetUpStarted;
 
@@ -202,7 +205,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         throw new HciException("The controller has no buffers for ACL data");
     }
 
-    /// <summary> Runs a setup command nothing depends on, so the controller may reject it; its answer is in the log and the traces </summary>
+    /// <summary> Runs a setup command nothing depends on, so the controller may reject it; its answer is in the log </summary>
     private async Task RunOptionalCommandAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
@@ -283,7 +286,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             .ConfigureAwait(false);
         if (activity is not null)
         {
-            activity.SetTag("Response.Status", outcome.Status);
+            // Without an answer there is no status
+            if (outcome.Result is CommandResult.Accepted or CommandResult.Refused)
+                activity.SetTag("Response.Status", outcome.Status);
             if (!outcome.IsAccepted)
             {
                 Exception failure = outcome.ToException(cancellationToken);
@@ -333,6 +338,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             _isResetDone = true;
         // Before the log: a failing one must not hide what the controller did
         bool isExpected = Commands.OnAnswer(opCode, numHciCommandPackets, status, parameters);
+        // An answer that cannot be read ended the session, and everyone is told of that before the log
+        if (Session.Failure is not null)
+            Session.StopReceiving();
         LogEventPacketControllerToHost(answer, packetPayloadBytes);
         // Without an opcode it only reports room
         if (!isExpected && opCode is not HciOpCode.None)
@@ -486,7 +494,12 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             Tell(() => link.End(new LinkEnd(Reason: null, failure)));
         Tell(() => _leAclPacketQueue?.Close(failure));
         Tell(() => Commands.End(failure));
+        // After their waiting data failed, which happens for all links at once
+        Tell(Device.RemoveAllConnections);
         _over.TrySetResult(failure);
+        // An opening that fails tells the reason itself, and closing the adapter is no loss
+        if (_isSetUp && failure != _disposed)
+            _logger?.LogControllerLost(failure);
         foreach (Exception e in failures)
             _logger?.LogTransportFailureNotHandled(e);
 
@@ -567,6 +580,8 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 when HciHardwareErrorEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
                 OnTransportFailed(new HciHardwareErrorException(evt.HardwareCode));
                 PublishMessage(evt);
+                // Everyone is told before the log
+                Session.StopReceiving();
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
                 _logger?.LogHardwareError(evt.HardwareCode);
                 break;
@@ -689,7 +704,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary> Ends the session: no answer comes any more, so what was sent and what waits ends at once </summary>
     public void Dispose()
     {
-        OnTransportFailed(new ObjectDisposedException(nameof(HciDevice)));
+        OnTransportFailed(_disposed);
         _leAclPacketQueue?.Dispose();
         Commands.Dispose();
     }

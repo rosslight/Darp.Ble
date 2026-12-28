@@ -75,7 +75,7 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         {
             lock (_lock)
                 _sink = null;
-            // A refusal; after any other failure the controller may scan
+            // A refusal. After a cancelled start a stop does no harm, and a lost controller gets none
             if (e is BleException { NativeCode: not null })
                 _mayScan = false;
             throw;

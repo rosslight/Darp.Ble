@@ -299,6 +299,14 @@ internal static partial class Logging
     public static partial void LogLinkEndMissed(this ILogger logger, ushort connectionHandle);
 
     [LoggerMessage(
+        EventId = 2107,
+        EventName = "ControllerLost",
+        Level = LogLevel.Critical,
+        Message = "The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened"
+    )]
+    public static partial void LogControllerLost(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
         EventId = 2122,
         EventName = "TransportFailureNotHandled",
         Level = LogLevel.Error,

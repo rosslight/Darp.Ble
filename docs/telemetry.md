@@ -116,6 +116,7 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2104 | AttemptNotTakenBack | Warning | An attempt to connect failed and could not be taken back; the controller may go on with it |
 | 2105 | UnknownLink | Warning | The controller does not know the link 0x{ConnectionHandle:X3} it should take down, and has not reported its end; the link counts as down |
 | 2106 | LinkEndMissed | Warning | The controller gave the handle 0x{ConnectionHandle:X3} to a new link, but has not reported the end of the one before; that link counts as down |
+| 2107 | ControllerLost | Critical | The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened |
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |

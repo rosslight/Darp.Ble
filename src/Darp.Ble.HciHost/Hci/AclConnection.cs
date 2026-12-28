@@ -78,9 +78,6 @@ internal sealed class AclConnection : IDisposable
     /// <summary>Gets the remote peer address.</summary>
     public UInt48 PeerAddress { get; }
 
-    /// <summary>Gets the type of <see cref="PeerAddress"/>: a public and a random address with the same value are different peers.</summary>
-    internal byte PeerAddressType { get; init; }
-
     /// <summary>Gets the local role on the connection.</summary>
     public HciLeConnectionRole Role { get; }
 
@@ -194,9 +191,10 @@ internal sealed class AclConnection : IDisposable
             link: this,
             read: null,
             onAnswered: outcome => OnDisconnectAnswered(outcome, isStalled),
-            CancellationToken.None
+            // The end of the link withdraws a command that still waits: nobody needs it, so it must not end the session
+            DisconnectToken
         );
-        // The link may end while the command waits for its turn, which withdraws it
+        // The link may also end before the answer to a command that was sent
         await Task.WhenAny(Ended, sending).ConfigureAwait(false);
         if (!Ended.IsCompleted)
         {
@@ -217,7 +215,7 @@ internal sealed class AclConnection : IDisposable
     }
 
     /// <summary> On the read loop, so the end of the link is still to come, and no later link can have its handle yet </summary>
-    internal void OnDisconnectAnswered(CommandOutcome outcome, bool isStalled)
+    private void OnDisconnectAnswered(CommandOutcome outcome, bool isStalled)
     {
         if (outcome.IsRefusedWith(HciCommandStatus.UnknownConnectionIdentifier))
         {

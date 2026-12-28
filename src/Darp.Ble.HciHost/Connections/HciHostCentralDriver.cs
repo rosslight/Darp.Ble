@@ -144,7 +144,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
                     );
             }
             // The caller needs to know why connecting failed
-            if (failure is not null)
+            if (failure is not null && failure != e)
                 _logger.LogAttemptNotTakenBack(failure);
             throw;
         }
@@ -355,7 +355,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
                 Status: HciCommandStatus.CommandDisallowed or HciCommandStatus.ConnectionAlreadyExists
             } => BleConnectErrorKind.Busy,
             { Result: CommandResult.Refused } => BleConnectErrorKind.Rejected,
-            { Cause: TimeoutException } => BleConnectErrorKind.TimedOut,
+            { Result: CommandResult.Unanswered, Cause: TimeoutException } => BleConnectErrorKind.TimedOut,
             _ => BleConnectErrorKind.Unreachable,
         };
         Exception failure = outcome.ToException(cancellationToken);
@@ -401,17 +401,13 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         if (!attempt.IsStarted)
             return null;
         BleException? refusal = null;
-        bool isLost = false;
         if (attempt.MayRun)
         {
             CommandOutcome cancel = await CancelAtControllerAsync(CancellationToken.None).ConfigureAwait(false);
             // With Command Disallowed the attempt ended meanwhile, and its event is on the way. After any other failure
             // the controller may go on connecting, so the end of the attempt decides
             if (!cancel.IsAccepted && !cancel.IsRefusedWith(HciCommandStatus.CommandDisallowed))
-            {
                 refusal = cancel.ToBleException("cancel connecting");
-                isLost = cancel.Result is CommandResult.Unanswered or CommandResult.SessionOver;
-            }
         }
         HciHostConnectionDriver raced;
         try
@@ -422,8 +418,8 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         }
         catch (BleConnectException e)
         {
-            // Without a status it is the lost controller that ended the attempt, which says nothing about the peer
-            return isLost && e.NativeCode is null ? refusal : null;
+            // Only the loss of the controller has a cause: it is why nobody knows whether the attempt ended there
+            return e.InnerException is null ? null : refusal ?? e;
         }
         catch (TimeoutException e)
         {

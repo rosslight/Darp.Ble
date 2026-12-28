@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
@@ -207,6 +208,55 @@ public sealed class CommandFlowTests
     }
 
     /// <summary> The controller reported room before the answer, and the sender goes on before the host is done with it </summary>
+    public enum Answer
+    {
+        Accepted,
+        Refused,
+        Missing,
+        NotSent,
+    }
+
+    [Theory]
+    [InlineData(Answer.Accepted, HciCommandStatus.Success)]
+    [InlineData(Answer.Refused, HciCommandStatus.CommandDisallowed)]
+    [InlineData(Answer.Missing, null)]
+    [InlineData(Answer.NotSent, null)]
+    internal async Task TheTraceOfACommand_HasTheStatusTheControllerAnswered(Answer answer, HciCommandStatus? status)
+    {
+        const HciOpCode opCode = HciOpCode.HCI_LE_Set_Random_Address;
+        var spans = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Darp.Ble.Hci",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        var time = new FakeTimeProvider();
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, time);
+        if (answer is Answer.Refused)
+            controller.AnswerCommandComplete(opCode, "0105200C");
+        if (answer is Answer.Missing)
+            controller.Hold(opCode);
+        using var cancel = new CancellationTokenSource();
+        if (answer is Answer.NotSent)
+            await cancel.CancelAsync();
+        // Tells the span of this test from those of others that run at the same time
+        using Activity root = new Activity("Test").Start();
+
+        Task sent = HciDevices.SetAddressAsync(device, cancellationToken: cancel.Token);
+        if (answer is Answer.Missing)
+            time.Run(Timeout);
+        await sent.WithWatchdog();
+
+        Activity span = spans.Where(span => span.TraceId == root.TraceId).ShouldHaveSingleItem();
+        span.GetTagItem("Response.Status").ShouldBe(status);
+        span.Status.ShouldBe(answer is Answer.Accepted ? ActivityStatusCode.Unset : ActivityStatusCode.Error);
+        span.Events.Any(e => e.Name == "exception").ShouldBe(answer is not Answer.Accepted);
+    }
+
     [Fact]
     public async Task TheRoomOfAnAnswer_IsForOneCommandOnly()
     {
