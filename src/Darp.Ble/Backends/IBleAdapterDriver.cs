@@ -16,7 +16,9 @@ public interface IBleAdapterDriver : IAsyncDisposable
     /// By then every connection was reported as ended and every scan and set as failed. A call that still runs or comes
     /// later fails. The core disposes the driver all the same, and does not look at this any more once it does
     /// </remarks>
+#pragma warning disable RCS1210 // Null says something else than a completed task
     Task<BleException>? Failed => null;
+#pragma warning restore RCS1210
 
     /// <summary> Why the adapter is lost, from the moment the backend knows it; <see cref="Failed"/> may complete later </summary>
     /// <remarks> The core reads it when the app disposes the adapter, to tell a loss that came right before </remarks>

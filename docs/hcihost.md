@@ -60,6 +60,36 @@ When the process ends abruptly, a dongle does not notice. It may still hold pack
 
 A stream of your own has to start clean too, e.g. discard the old input of a serial port before returning it.
 
+## When the controller does not answer
+
+The adapter is lost, with every connection, scan and advertising set, when
+
+- the controller does not answer a command within `CommandTimeout` (2 s by default), or has no room for one that waits that long,
+- its answer cannot be read, or it reports a hardware error,
+- or the connection to it fails, e.g. because the dongle was unplugged.
+
+`BleAdapter.Closed` completes with the reason. Dispose the adapter then and open it again. An adapter that sends no commands does not notice that its controller stopped working, unless the port reports it.
+
+The time runs from when the transport takes the command until the library reads the answer. It becomes up to 500 ms longer, once, when the process woke up late or is handling a packet at the end of it. So a healthy adapter can be lost when the process stands still while a command waits, e.g. at a breakpoint, in a suspended virtual machine or behind a logger that blocks. Raise the timeout for debugging or for a slow controller; 30 days is the most:
+
+```csharp
+builder.AddSerialHciHost(options => options.CommandTimeout = TimeSpan.FromMinutes(10));
+```
+
+A disconnect that the controller accepted may take the supervision timeout of the link and `CommandTimeout`. After that only the call fails; the connection counts as up, and you can try again.
+
+## What the library expects of the controller
+
+It follows the Bluetooth Core Specification, and these points matter most:
+
+| The controller | If not |
+| --- | --- |
+| Answers every command within `CommandTimeout` | The adapter is lost |
+| Reports a connection as up once, before any of its data | Reported again, the connection ends for the app and a new one appears. Data before the report is dropped |
+| Reports the end of a connection once, and nothing of it afterwards | A missing end is noticed at the next disconnect, or when the handle is used again. Later data can count for the next connection on the handle |
+| Gets what was sent to a connection before it gives its handle to another one | A disconnect or data meant for the old connection reaches the new one |
+| Reports the end of a cancelled attempt to connect | `ConnectAsync` waits for `CommandTimeout` longer and says so in its exception. A link that comes up later is taken down |
+
 ## Linux
 
 - Listing ports reads each port's USB ids with `udevadm info`, so `udevadm` must be on the `PATH`. A port it cannot read is skipped.

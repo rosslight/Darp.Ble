@@ -335,8 +335,8 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         // Before the log: a failing one must not hide what the controller did
         bool isExpected = Commands.OnAnswer(opCode, numHciCommandPackets, status, parameters);
         LogEventPacketControllerToHost(answer, packetPayloadBytes);
-        // Opcode 0x0000 only reports room
-        if (!isExpected && opCode is not 0)
+        // Without an opcode it only reports room
+        if (!isExpected && opCode is not HciOpCode.None)
             _logger?.LogUnexpectedCommandAnswer(opCode);
     }
 
