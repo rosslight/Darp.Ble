@@ -291,7 +291,7 @@ public sealed class FailedTakeDownTests
         using var release = new ManualResetEventSlim();
         using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
         {
-            if (entry.EventId.Name != "CentralDisconnected")
+            if (!string.Equals(entry.EventId.Name, "CentralDisconnected", StringComparison.Ordinal))
                 return;
             ending.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(5));
