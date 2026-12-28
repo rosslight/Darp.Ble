@@ -36,12 +36,12 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // The controller reports a link and the end of the set it came through as two events, in either order, and the
     // second one may come after the link is down again. The first one waits here for the second, by connection handle.
     // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
-    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
+    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun, bool IsUp)> _linksWithoutSet = [];
     private readonly Dictionary<ushort, SetEnd> _setsWithoutLink = [];
 
-    // The advertising handle of the set end that was taken for a link, by connection handle, until the link is down. As
-    // that end belonged to the latest run of the set, a second one is a repeated one, unless the disconnection is not
-    // reported: then it is the one for the next link, so it is kept until either comes
+    // The advertising handle of the set end that was taken for a link, by connection handle, until the link is down. Only
+    // an end of the latest run of a set that was not removed since: a second one is then a repeated one, unless the
+    // disconnection is not reported. Then it is the one for the next link, so it is kept until either comes
     private readonly Dictionary<ushort, (byte Handle, SetEnd? Second)> _takenEnds = [];
 
     // Numbers the runs of all sets in the order they started. A link came through a run that started before it
@@ -196,11 +196,12 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             }
             if (!hasEnded)
             {
-                _linksWithoutSet[connectionHandle] = (link, _lastRun);
+                _linksWithoutSet[connectionHandle] = (link, _lastRun, IsUp: true);
                 return;
             }
-            // An end of an earlier run may be a repeated one, so the one for this link may still come
-            if (ended.Set?.Run == ended.Run)
+            // An end of an earlier run, or of a set that was removed, may be a repeated one. The one for this link may
+            // still come, also from a new set on the same advertising handle
+            if (ended.Set?.Run == ended.Run && _sets.GetValueOrDefault(ended.Handle) == ended.Set)
                 _takenEnds[connectionHandle] = (ended.Handle, Second: null);
         }
         ended.Set?.OnStoppedByConnection(link, ended.Run);
@@ -212,8 +213,20 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         // With another status the link is still up
         if (hciEvent.Status is not HciCommandStatus.Success)
             return;
+        ushort connectionHandle = hciEvent.ConnectionHandle;
         lock (_lock)
-            _takenEnds.Remove(hciEvent.ConnectionHandle);
+        {
+            _takenEnds.Remove(connectionHandle);
+            if (
+                _linksWithoutSet.TryGetValue(
+                    connectionHandle,
+                    out (ICentralConnectionDriver Link, int LastRun, bool IsUp) waiting
+                )
+            )
+            {
+                _linksWithoutSet[connectionHandle] = waiting with { IsUp = false };
+            }
+        }
     }
 
     [MessageSink]
@@ -227,7 +240,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
             return;
         }
-        (ICentralConnectionDriver Link, int LastRun) connected;
+        (ICentralConnectionDriver Link, int LastRun, bool IsUp) connected;
         lock (_lock)
         {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
@@ -246,7 +259,10 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                     _takenEnds[hciEvent.ConnectionHandle] = (taken.Handle, Second: null);
                 return;
             }
-            _takenEnds[hciEvent.ConnectionHandle] = (ended.Handle, Second: null);
+            // Not for a link that is down: its disconnection may be reported twice, which would then drop the end for
+            // the next link
+            if (connected.IsUp)
+                _takenEnds[hciEvent.ConnectionHandle] = (ended.Handle, Second: null);
         }
         set?.OnStoppedByConnection(connected.Link, connected.LastRun);
     }

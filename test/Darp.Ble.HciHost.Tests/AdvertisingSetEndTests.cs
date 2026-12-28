@@ -116,6 +116,43 @@ public sealed class AdvertisingSetEndTests
         starts.Sent.ShouldBe([0]);
     }
 
+    /// <summary> The new set gets the advertising handle of the removed one, which the repeated end names </summary>
+    [Fact]
+    public async Task AnEndThatIsRepeatedForARemovedSet_DoesNotDropTheEndOfTheSetThatReplacesIt()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        AdvertisingSet removed = await StartAsync(adapter, autoRestart: false);
+        await using AdvertisingSet other = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [Link, End, Disconnection, End]);
+        await removed.DisposeAsync();
+        await using AdvertisingSet replacement = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [Link, End, Disconnection]);
+        await PushAsync(controller, [Link, EndOf(1), Disconnection]);
+        var starts = new RecordedStarts(controller);
+
+        await replacement.StartAsync(Token);
+
+        starts.Sent.ShouldBe([0]);
+    }
+
+    /// <summary> The second disconnection comes when the next central's end is reported already, but not its link </summary>
+    [Fact]
+    public async Task ADisconnectionThatIsReportedTwice_DoesNotDropTheEndForTheNextCentral()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, autoRestart: false);
+        await PushAsync(controller, [Link, Disconnection, End]);
+        await set.StartAsync(Token);
+        await PushAsync(controller, [End, Disconnection, Link]);
+        var starts = new RecordedStarts(controller);
+
+        await set.StartAsync(Token);
+
+        starts.Sent.ShouldBe([0]);
+    }
+
     /// <summary> The controller never reports the first disconnection, but gives the connection handle to the next central </summary>
     [Theory]
     [InlineData(false)]
