@@ -30,6 +30,7 @@ public sealed class PeerRequestTests
             new FakeTimeProvider(),
             loggerFactory: null
         );
+        device.TakeLinks();
 
         await device.Host.ResetAsync(Token);
 
@@ -105,6 +106,7 @@ public sealed class PeerRequestTests
     private static async Task<HciDevice> ConnectAsync(FakeController controller, HciLeConnectionRole role)
     {
         var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), loggerFactory: null);
+        device.TakeLinks();
         await device.Host.ResetAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: role));
         controller.StartRecording();

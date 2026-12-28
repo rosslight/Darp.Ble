@@ -106,8 +106,6 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
 
     public async ValueTask DisposeAsync()
     {
-        // At the same time as the sets: the end of a link may take its supervision timeout
-        _central.RetryTakeDowns();
         try
         {
             // First, as it may still send commands
@@ -119,10 +117,11 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
             try
             {
                 // After the sets are removed, so a link that comes up meanwhile is taken down too
-                await _central.DisposeAsync().ConfigureAwait(false);
+                await _device.Host.EndUnownedLinksAsync().ConfigureAwait(false);
             }
             finally
             {
+                _central.Dispose();
                 _observer.Dispose();
                 _peripheral.Dispose();
                 await _device.DisposeAsync().ConfigureAwait(false);

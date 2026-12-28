@@ -290,6 +290,7 @@ public sealed class SessionEndTests
     {
         await using var controller = new FakeController();
         var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();

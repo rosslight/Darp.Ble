@@ -263,6 +263,7 @@ public sealed class StalledLinkTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0002));
@@ -289,6 +290,7 @@ public sealed class StalledLinkTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         for (ushort i = 1; i <= 3; i++)
             await controller.PushAsync(HciAdapter.ConnectionComplete(i));

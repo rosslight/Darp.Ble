@@ -112,6 +112,9 @@ internal sealed class AclConnection : IDisposable
     /// <summary> Told once on the read loop, or with the end of the session, why the link ended; set by its owner when the link came up </summary>
     internal Action<LinkEnd>? OnEnded { private get; set; }
 
+    /// <summary> Whether someone wants the link; the host takes the others down </summary>
+    internal bool HasOwner => OnEnded is not null;
+
     /// <summary> Completes once the link is down </summary>
     internal Task<LinkEnd> Ended => _ended.Task;
 
@@ -180,6 +183,21 @@ internal sealed class AclConnection : IDisposable
     }
 
     private async Task<DisconnectOutcome> DisconnectCoreAsync(bool isStalled)
+    {
+        DisconnectOutcome outcome = await TakeDownAsync(isStalled).ConfigureAwait(false);
+        // The owner of a link learns it from the outcome
+        if (outcome.Result is not DisconnectResult.Down && !HasOwner)
+        {
+            string reason =
+                outcome.Result is DisconnectResult.Refused
+                    ? $"{outcome.Status}"
+                    : "the controller did not report its end";
+            Logger?.LogUnownedLinkStaysUp(ConnectionHandle, reason);
+        }
+        return outcome;
+    }
+
+    private async Task<DisconnectOutcome> TakeDownAsync(bool isStalled)
     {
         var command = new HciDisconnectCommand
         {

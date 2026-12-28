@@ -31,6 +31,23 @@ public sealed class LinkEndTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary> Otherwise it would stay up, and its peer could not be connected again </summary>
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    internal async Task ALinkNobodyTakes_IsTakenDown(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1, role: role));
+
+        HciMessage disconnect = await controller.WaitForCommandAsync(Disconnect).WithWatchdog();
+        // Behind the opcode (2) and the length (1)
+        BitConverter.ToUInt16(disconnect.PduBytes, 3).ShouldBe((ushort)1);
+    }
+
     [Fact]
     public async Task ARefusalThatOvertakesTheEndOfTheLink_EndsItOnce()
     {

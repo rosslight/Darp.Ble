@@ -226,6 +226,7 @@ public sealed class FlowControlTests
             TimeProvider.System,
             null
         );
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0002));
@@ -255,6 +256,7 @@ public sealed class FlowControlTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();
@@ -283,6 +285,7 @@ public sealed class FlowControlTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();
@@ -422,6 +425,7 @@ public sealed class FlowControlTests
             TimeProvider.System,
             null
         );
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
         device.TryGetConnection(0x0001, out AclConnection? connection).ShouldBeTrue();
@@ -449,6 +453,7 @@ public sealed class FlowControlTests
             TimeProvider.System,
             logs
         );
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001, role: HciLeConnectionRole.Peripheral));
         device.TryGetConnection(0x0001, out AclConnection? connection).ShouldBeTrue();

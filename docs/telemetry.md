@@ -110,8 +110,8 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2092 | AclPacketWithoutConnection | Warning | Received acl packet for {ConnectionHandle} without an associated connection |
 | 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
 | 2100 | HardwareError | Critical | The controller reported the hardware error 0x{HardwareCode:X2}. It lost its links and works again once the adapter is closed and opened |
-| 2101 | UnownedLink | Debug | The link 0x{ConnectionHandle:X3} came up, but no attempt to connect waits for it; taking it down |
-| 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which no attempt to connect waits for, could not be taken down |
+| 2101 | UnownedLink | Debug | The link 0x{ConnectionHandle:X3} came up, but nobody waits for it; taking it down |
+| 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which nobody waits for, could not be taken down: {Reason} |
 | 2103 | UnexpectedCommandAnswer | Warning | The controller answered {OpCode}, but no such command waits for an answer; the answer is ignored |
 | 2104 | AttemptNotTakenBack | Warning | An attempt to connect failed and could not be taken back; the controller may go on with it |
 | 2105 | UnknownLink | Warning | The controller does not know the link 0x{ConnectionHandle:X3} it should take down, and has not reported its end; the link counts as down |

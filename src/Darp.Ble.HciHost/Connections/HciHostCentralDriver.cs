@@ -15,10 +15,10 @@ using Microsoft.Extensions.Logging;
 namespace Darp.Ble.HciHost.Connections;
 
 /// <summary>
-/// Connects to peripherals with the controller's extended create connection. Owns every link that comes up as a central
-/// until an attempt to connect hands it out; the ones no attempt waits for are taken down
+/// Connects to peripherals with the controller's extended create connection. Owns the link an attempt to connect waits for
+/// until the attempt hands it out; the others have no owner, so the host takes them down
 /// </summary>
-internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDisposable
+internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
 {
     private static readonly TimeSpan MinSupervisionTimeout = TimeSpan.FromMilliseconds(720);
 
@@ -41,12 +41,6 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
 
     // Whether the end of an earlier attempt, which could not be taken back, was not reported yet
     private bool _hasLeftover;
-
-    // The links being taken down that nobody waits for, except closing the adapter
-    private readonly List<Task> _takeDowns = [];
-
-    // The links the core never got and the controller did not take down; closing the adapter tries again
-    private readonly List<HciHostConnectionDriver> _stayingUp = [];
 
     public HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer, ILogger logger)
     {
@@ -153,16 +147,14 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
     /// <summary> Nobody waits for the attempt any more; what the controller still reports of it has no owner </summary>
     private void End(ConnectAttempt attempt)
     {
-        TaskCompletionSource? start = null;
         lock (_lock)
         {
             _attempt = null;
             if (attempt.MayRun)
                 _hasLeftover = true;
-            if (attempt.UntakenLink is { } link)
-                start = AddTakeDown(link);
         }
-        start?.SetResult();
+        // It came up right when the attempt was given up
+        _ = attempt.UntakenLink?.GiveBackAsync();
     }
 
     [MessageSink]
@@ -172,7 +164,6 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         // A link a central made to our peripheral role. Of a failed event only the status is valid
         if (isUp && hciEvent.Role is not HciLeConnectionRole.Central)
             return;
-        TaskCompletionSource start;
         lock (_lock)
         {
             // The end of an earlier attempt comes before the controller accepts the next one
@@ -189,90 +180,24 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
                 );
                 return;
             }
-            if (!_device.TryGetConnection(hciEvent.ConnectionHandle, out AclConnection? connection))
+            // Without an owner, the host takes the link down
+            if (attempt is null || !_device.TryGetConnection(hciEvent.ConnectionHandle, out AclConnection? connection))
                 return;
-            if (attempt is not null && attempt.WaitsFor(hciEvent))
+            if (attempt.WaitsFor(hciEvent))
             {
 #pragma warning disable CA2000 // Whoever takes the link from the attempt owns it
                 attempt.Succeed(new HciHostConnectionDriver(connection, attempt.Sink, _logger));
 #pragma warning restore CA2000
                 return;
             }
-#pragma warning disable CA2000 // Taking the link down disposes it
-            start = AddTakeDown(new HciHostConnectionDriver(connection, sink: null, _logger));
-#pragma warning restore CA2000
-            // The controller's one attempt ended with this link, so the link waited for does not come up any more. Last, as
-            // the app may close the adapter once it knows
-            attempt?.Fail(
+            // The controller's one attempt ended with this link, so the link waited for does not come up any more
+            attempt.Fail(
                 new BleConnectException(
                     BleConnectErrorKind.Unreachable,
                     "The controller connected to another device than the one asked for"
                 )
             );
         }
-        start.SetResult();
-    }
-
-    /// <summary>
-    /// Makes closing the adapter wait until a link that nobody waits for is down. Otherwise it would stay up, and its
-    /// peripheral could not be connected again. The caller holds the lock
-    /// </summary>
-    /// <returns> Starts taking the link down; to be set once the lock is released, as this logs and sends a command </returns>
-    private TaskCompletionSource AddTakeDown(HciHostConnectionDriver link)
-    {
-        var start = new TaskCompletionSource();
-        _takeDowns.RemoveAll(task => task.IsCompleted);
-        _takeDowns.Add(TakeDownAsync(link, start.Task));
-        return start;
-    }
-
-    /// <summary> Tries once more to take down the links that nobody waits for and that stayed up; <see cref="DisposeAsync"/> waits for it </summary>
-    public void RetryTakeDowns()
-    {
-        lock (_lock)
-        {
-            // Not here: taking a link down logs and sends a command
-            foreach (HciHostConnectionDriver link in _stayingUp)
-                _takeDowns.Add(Task.Run(() => TakeDownAsync(link)));
-            _stayingUp.Clear();
-        }
-    }
-
-    private async Task TakeDownAsync(HciHostConnectionDriver link, Task start)
-    {
-        await start.ConfigureAwait(false);
-        _logger.LogUnownedLink(link.ConnectionHandle);
-        await TakeDownAsync(link).ConfigureAwait(false);
-    }
-
-    private async Task TakeDownAsync(HciHostConnectionDriver link)
-    {
-        try
-        {
-            await link.DisconnectAsync().ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            AddStayingUp(link);
-            // Nobody else learns of it, and closing the adapter goes on
-            _logger.LogUnownedLinkStaysUp(link.ConnectionHandle, e);
-            return;
-        }
-        link.Release();
-    }
-
-    /// <summary> Keeps the link until closing the adapter tries again to take it down, or gives it up </summary>
-    private void AddStayingUp(HciHostConnectionDriver link)
-    {
-        HciHostConnectionDriver[] wentDown;
-        lock (_lock)
-        {
-            wentDown = [.. _stayingUp.Where(stayingUp => stayingUp.IsDown)];
-            _stayingUp.RemoveAll(wentDown.Contains);
-            _stayingUp.Add(link);
-        }
-        foreach (HciHostConnectionDriver down in wentDown)
-            down.Release();
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)
@@ -433,37 +358,19 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IAsyncDispo
         }
         try
         {
-            await raced.DisconnectAsync().ConfigureAwait(false);
+            // The caller gets no connection it could disconnect again
+            DisconnectOutcome outcome = await raced.GiveBackAsync().ConfigureAwait(false);
+            outcome.ThrowIfUp();
+            return null;
         }
         catch (BleException e)
         {
-            // The caller gets no connection it could disconnect again
-            AddStayingUp(raced);
             return e;
         }
-        raced.Release();
-        return null;
     }
 
-    /// <summary> Waits until the links nobody waits for are down; once the transport is closed, they would stay up </summary>
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
-        while (true)
-        {
-            // Another link may come up meanwhile
-            Task[] takeDowns;
-            lock (_lock)
-                takeDowns = [.. _takeDowns.Where(task => !task.IsCompleted)];
-            if (takeDowns.Length == 0)
-                break;
-            await Task.WhenAll(takeDowns).ConfigureAwait(false);
-        }
-        // Given up: the last attempts are over
-        HciHostConnectionDriver[] stayingUp;
-        lock (_lock)
-            stayingUp = [.. _stayingUp];
-        foreach (HciHostConnectionDriver link in stayingUp)
-            link.Release();
         _device.Host.TransportFailed -= OnTransportFailed;
         _subscription.Dispose();
     }
