@@ -32,6 +32,7 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 
     public async Task<byte[]> ReadAsync(GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattReadResult result = await NativeCall
             .RunAsync(request, () => _characteristic.ReadValueAsync(BluetoothCacheMode.Uncached))
             .ConfigureAwait(false);
@@ -41,6 +42,7 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 
     public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattWriteResult result = await NativeCall
             .RunAsync(request, () =>
                 _characteristic.WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithResponse)
@@ -59,6 +61,7 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
         CancellationToken connectionClosed
     )
     {
+        _connection.ThrowIfGone(this, Uuid);
         cancellationToken.ThrowIfCancellationRequested();
         GattWriteResult result = await _characteristic
             .WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithoutResponse)
@@ -69,15 +72,17 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 
     public async Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattDescriptorsResult result = await NativeCall
             .RunAsync(request, () => _characteristic.GetDescriptorsAsync(BluetoothCacheMode.Uncached))
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "discover descriptors");
-        return [.. result.Descriptors.Select(_connection.GetDescriptor)];
+        return _connection.WrapDescriptors(this, result.Descriptors);
     }
 
     public async Task SetNotificationsAsync(bool enabled, GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattWriteResult result = await NativeCall
             .RunAsync(request, () =>
                 _characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
@@ -90,8 +95,12 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write the CCCD");
     }
 
-    private void OnValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args) =>
-        _connection.Sink.OnNotification(this, args.CharacteristicValue.ToArray());
+    private void OnValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
+        // Else the value may be of what took over the handle
+        if (_connection.IsFound(this))
+            _connection.Sink.OnNotification(this, args.CharacteristicValue.ToArray());
+    }
 
     public void Detach() => _characteristic.ValueChanged -= OnValueChanged;
 }

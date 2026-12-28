@@ -1,5 +1,6 @@
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
+using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.WinRT.Gatt;
 using Windows.Devices.Bluetooth;
@@ -23,10 +24,11 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
     private readonly GattSession _session;
     private readonly IConnectionSink _sink;
 
-    // One object per attribute handle, so every discovery returns the same ones and notifications find them
+    // One object per attribute, so every discovery returns the same ones and notifications find them
     private readonly AttributeWrappers<GattDeviceService, WinRTRemoteService> _services;
     private readonly AttributeWrappers<GattCharacteristic, WinRTRemoteCharacteristic> _characteristics;
-    private readonly Dictionary<ushort, WinRTRemoteDescriptor> _descriptors = [];
+    private readonly AttributeWrappers<GattDescriptor, WinRTRemoteDescriptor> _descriptors;
+    private readonly FoundAttributes _found = new();
     private bool _accessGranted;
     private int _ended;
 
@@ -38,9 +40,20 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
         _device = device;
         _session = session;
         _sink = sink;
-        // A service that arrives after the end is released; a characteristic holds nothing to release
-        _services = new(s => s.AttributeHandle, s => new WinRTRemoteService(this, s), s => s.Dispose());
-        _characteristics = new(c => c.AttributeHandle, c => new WinRTRemoteCharacteristic(this, c), _ => { });
+        // A service that arrives after the end is released; the others hold nothing to release
+        _services = new(
+            _found,
+            s => (s.AttributeHandle, s.Uuid),
+            s => new WinRTRemoteService(this, s),
+            s => s.Dispose()
+        );
+        _characteristics = new(
+            _found,
+            c => (c.AttributeHandle, c.Uuid),
+            c => new WinRTRemoteCharacteristic(this, c),
+            _ => { }
+        );
+        _descriptors = new(_found, d => (d.AttributeHandle, d.Uuid), d => new WinRTRemoteDescriptor(this, d), _ => { });
         _device.ConnectionStatusChanged += OnConnectionStatusChanged;
         _session.SessionStatusChanged += OnSessionStatusChanged;
         _session.MaxPduSizeChanged += OnMaxPduSizeChanged;
@@ -108,21 +121,32 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
 
     /// <summary> Wraps discovered characteristics; their wrappers receive the notifications </summary>
     public IReadOnlyList<WinRTRemoteCharacteristic> WrapCharacteristics(
+        WinRTRemoteService service,
         IReadOnlyList<GattCharacteristic> characteristics
-    ) => _characteristics.Wrap(characteristics) ?? throw Ended();
+    ) => _characteristics.Wrap(characteristics, service) ?? throw Ended();
+
+    /// <summary> Wraps discovered descriptors </summary>
+    public IReadOnlyList<WinRTRemoteDescriptor> WrapDescriptors(
+        WinRTRemoteCharacteristic characteristic,
+        IReadOnlyList<GattDescriptor> descriptors
+    ) => _descriptors.Wrap(descriptors, characteristic) ?? throw Ended();
+
+    /// <summary> Whether a wrapper still stands for an attribute, as far as the last discoveries tell </summary>
+    public bool IsFound(object attribute) => _found.Contains(attribute);
+
+    /// <summary> Keeps an object of an earlier discovery from reaching what took over its handle </summary>
+    /// <exception cref="GattException"> A later discovery no longer found the attribute (<see cref="GattErrorKind.NotFound"/>) </exception>
+    public void ThrowIfGone(object attribute, BleUuid uuid)
+    {
+        if (!IsFound(attribute))
+            throw new GattException(
+                GattErrorKind.NotFound,
+                $"The peer's services changed and {uuid} is no longer where it was; discover it again"
+            );
+    }
 
     /// <summary> A discovery Windows answered after this connection ended; the core reports the end instead </summary>
     private static BleException Ended() => new("The connection ended before Windows answered");
-
-    /// <summary> Only discovery, one request at a time, asks for descriptors; disposal does not need them </summary>
-    public WinRTRemoteDescriptor GetDescriptor(GattDescriptor descriptor)
-    {
-        if (_descriptors.TryGetValue(descriptor.AttributeHandle, out WinRTRemoteDescriptor? known))
-            return known;
-        var created = new WinRTRemoteDescriptor(this, descriptor);
-        _descriptors.Add(descriptor.AttributeHandle, created);
-        return created;
-    }
 
     private void OnConnectionStatusChanged(BluetoothLEDevice sender, object args)
     {
