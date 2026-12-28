@@ -81,7 +81,8 @@ await using BleAdapter adapter = await adapters[0].OpenAsync();
 An open adapter can be lost, e.g. when its dongle is unplugged or does not answer any more. All its connections, scans and advertising sets end then, and further calls throw. `Closed` tells once that is done, and why; dispose the lost adapter and open it again:
 
 ```csharp
-// Null when you disposed the adapter yourself
+BleAdapter adapter = await adapters[0].OpenAsync();
+// Completes with null when you dispose the adapter yourself
 if (await adapter.Closed is { } loss)
 {
     Console.WriteLine(loss.Message);

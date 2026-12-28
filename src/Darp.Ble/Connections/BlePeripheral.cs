@@ -102,6 +102,7 @@ public sealed class BlePeripheral
     /// <param name="cancellationToken"> Cancels adding </param>
     /// <returns> The service, once centrals can discover it </returns>
     /// <exception cref="InvalidOperationException"> The builder's service was already added </exception>
+    /// <exception cref="BleException"> The backend could not add the service, or the adapter is lost </exception>
     public async Task<LocalGattService> AddServiceAsync(
         LocalGattServiceBuilder service,
         CancellationToken cancellationToken = default
