@@ -402,8 +402,8 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
     /// <summary> Lets a command end once its timeout and the time it was held back are over </summary>
     private void SetDeadline(CancellationTokenSource timeoutSource, long startedAt, TimeSpan timeout, TimeSpan heldBack)
     {
-        // Leaves negative delays to the token source as they are: above -1 ms it ended at once, above -2 ms it never ends,
-        // and it refuses the others
+        // Leaves a negative timeout to the token source, which drops the fraction of a millisecond: -0.5 ms ends at once,
+        // -1.5 ms never does, and -2 ms and less it refuses
         if (timeout < TimeSpan.Zero)
             return;
         TimeSpan left = ToWholeMilliseconds(timeout + heldBack - Device.TimeProvider.GetElapsedTime(startedAt));
@@ -453,6 +453,9 @@ public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transpo
                 _openDisconnects = 0;
                 _disconnecting = null;
             }
+            // At once: room reported before is gone. Room the answer gives is only noted once the command got the answer
+            if (numHciCommandPackets == 0)
+                _hasRoom = false;
             // At once: a command with this opcode sent from here on waits for its own answer
             if (!isInFlight)
                 isLate = TakeAnswer(opCode, numHciCommandPackets);

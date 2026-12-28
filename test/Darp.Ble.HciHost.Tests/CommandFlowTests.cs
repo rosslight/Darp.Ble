@@ -3,9 +3,11 @@ using Darp.Ble.Data;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
+using Darp.Utils.Messaging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using SetEventMask = Darp.Ble.Hci.Payload.Command.HciSetEventMaskCommand;
@@ -548,6 +550,36 @@ public sealed class CommandFlowTests
         }
     }
 
+    /// <summary> The command ends before the host is done with its answer, and the controller had reported room before </summary>
+    [Fact]
+    public async Task AnAnswerWithoutRoom_KeepsTheNextCommandBack_AlsoWhileItIsStillHandled()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        await device.Host.ResetAsync(Token);
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task<HciLeSetRandomAddressResult> first = SetRandomAddressAsync(device, 1);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        using var secondHasStarted = new ManualResetEventSlim();
+        // Gets the answer after the command
+        using IDisposable subscription = device.Host.Subscribe(new BlockingSink(secondHasStarted));
+        controller.StartRecording();
+
+        Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("00052000"));
+        await first.WaitAsync(Watchdog, Token);
+        Task second = SetEventMaskAsync(device);
+        // The fake transport records commands as they are sent, so this needs no wait
+        int sentBeforeRoom = controller.Commands.Count;
+        secondHasStarted.Set();
+        await answer;
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
+        await second.WaitAsync(Watchdog, Token);
+
+        sentBeforeRoom.ShouldBe(0);
+    }
+
     /// <summary> The answer to an earlier command with the opcode is lost, and the wait for it is over </summary>
     [Theory]
     [InlineData(false)]
@@ -657,4 +689,11 @@ public sealed class CommandFlowTests
             timeout: null,
             Token
         );
+
+    private sealed class BlockingSink(ManualResetEventSlim goOn) : IMessageSink<HciCommandCompleteEvent>
+    {
+        private readonly ManualResetEventSlim _goOn = goOn;
+
+        public void Publish(in HciCommandCompleteEvent message) => _goOn.Wait(Watchdog, CancellationToken.None);
+    }
 }
