@@ -57,6 +57,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
             diagnostics,
             timeProvider,
             info => _ = _link.EndAsync(info),
+            _link.Lock,
             logger
         );
         Address = address;
@@ -111,7 +112,11 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
     /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
-    /// <remarks> On a lost link it completes before the requests fail and the streams end; otherwise after them </remarks>
+    /// <remarks>
+    /// Requests that start afterwards fail with the same end. On a lost link it completes before the running requests fail
+    /// and the streams end. Otherwise it completes once the streams ended and the backend released the link; a request that
+    /// was running may fail a moment later, so an app that needs its outcome awaits the request itself
+    /// </remarks>
     public Task<DisconnectInfo> Disconnected => _link.Disconnected;
 
     /// <summary> Ends the connection. Calling it meanwhile waits for the same end; once the link is down, it does nothing </summary>
@@ -247,6 +252,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     {
         private readonly ConnectedPeripheral _connection = connection;
 
+        protected override void CloseAdmission(DisconnectInfo info) => _connection._requests.CloseAdmission(info);
+
         protected override void Stop(DisconnectInfo info)
         {
             // Streams first, so none sees an enable that this end cancels. They deliver what they queued, then end
@@ -255,8 +262,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
                 channels = [.. _connection._notifications.Values];
             foreach (NotificationChannel channel in channels)
                 channel.End(info);
-            // Requests fail with this end from now on; the ones running end with the driver
-            _connection._requests.Close(info);
+            _connection._requests.Close();
         }
 
         protected override async Task ReleaseAsync()

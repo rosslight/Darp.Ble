@@ -575,6 +575,7 @@ public sealed class RequestQueueTests
 
         try
         {
+            runningRead.Request.HandOffToken.IsCancellationRequested.ShouldBeTrue();
             foreach (Task operation in waiting)
                 await Should.ThrowAsync<BleDisconnectedException>(() => operation.WithWatchdog());
             running.IsCompleted.ShouldBeFalse();

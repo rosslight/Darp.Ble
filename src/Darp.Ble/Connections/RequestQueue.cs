@@ -47,8 +47,8 @@ internal sealed class RequestQueue
     private readonly SemaphoreSlim _sendOrder = new(1);
     private readonly SemaphoreSlim _slot = new(1);
 
-    // Guards the fields below: callers, the driver's callbacks and the ATT timer all move operations along
-    private readonly Lock _lock = new();
+    // The link's lock. Guards the fields below: callers, the driver's callbacks and the ATT timer all move operations along
+    private readonly Lock _lock;
 
     // Driver calls in progress, and operations admitted whose span has not ended yet
     private int _invoking;
@@ -67,6 +67,7 @@ internal sealed class RequestQueue
     /// <param name="diagnostics"> What spans may contain </param>
     /// <param name="timeProvider"> The clock of the ATT timeout </param>
     /// <param name="end"> Ends the connection, when the peer stops answering </param>
+    /// <param name="linkLock"> The lock under which the link ends, so nobody sees that end while the queue still admits operations </param>
     /// <param name="logger"> The logger </param>
     public RequestQueue(
         BleAddress address,
@@ -74,6 +75,7 @@ internal sealed class RequestQueue
         DiagnosticsSettings diagnostics,
         TimeProvider timeProvider,
         Action<DisconnectInfo> end,
+        Lock linkLock,
         ILogger logger
     )
     {
@@ -82,6 +84,7 @@ internal sealed class RequestQueue
         _diagnostics = diagnostics;
         _timeProvider = timeProvider;
         _end = end;
+        _lock = linkLock;
         _logger = logger;
         _timer = timeProvider.CreateTimer(
             _ => OnTimer(),
@@ -91,7 +94,7 @@ internal sealed class RequestQueue
         );
     }
 
-    /// <summary> Completes once every operation admitted before <see cref="Close"/> reached the driver; then the driver may be released </summary>
+    /// <summary> Completes once every operation admitted before <see cref="CloseAdmission"/> reached the driver; then the driver may be released </summary>
     public Task WhenHandOffsEnded => _handOffsEnded.Task;
 
     private bool IsClosed
@@ -229,8 +232,8 @@ internal sealed class RequestQueue
         return ValueTask.FromException(Refuse(span));
     }
 
-    /// <summary> Fails queued and new operations with the end of the connection; running ones end with the driver. Called once </summary>
-    public void Close(DisconnectInfo info)
+    /// <summary> New operations fail with the end of the connection from now on. Called once, before <see cref="Close"/> </summary>
+    public void CloseAdmission(DisconnectInfo info)
     {
         lock (_lock)
         {
@@ -241,6 +244,11 @@ internal sealed class RequestQueue
             if (_unfinished == 0)
                 _drained.TrySetResult();
         }
+    }
+
+    /// <summary> Fails the operations that wait; running ones end with the driver. Called once </summary>
+    public void Close()
+    {
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _closed.Cancel();
         // Whoever waits gets a turn now, sees that the connection ended and passes the turn on

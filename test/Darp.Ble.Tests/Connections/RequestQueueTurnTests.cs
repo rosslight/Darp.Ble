@@ -5,6 +5,7 @@ using Darp.Ble.Diagnostics;
 using Darp.Ble.Gatt;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
@@ -232,6 +233,37 @@ public sealed class RequestQueueTurnTests
         await Should.ThrowAsync<BleDisconnectedException>(running.WithWatchdog());
     }
 
+    /// <summary> The timeout decided, and the link has not started to end yet </summary>
+    [Fact]
+    public async Task AnAnswerThatComesWithTheAttTimeout_IsTooLate_AndNothingFollowsIt()
+    {
+        var time = new FakeTimeProvider();
+        RequestQueue queue = CreateQueue(time);
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int> timingOut = queue.RunAsync(Read, request => SendAsync(request, answer.Task), Token);
+        var isHandedOver = false;
+        Task<int> waiting = queue.RunAsync(
+            Read,
+            _ =>
+            {
+                isHandedOver = true;
+                return Task.FromResult(2);
+            },
+            Token
+        );
+
+        time.Advance(TimeSpan.FromSeconds(30));
+        answer.SetResult(1);
+
+        foreach (Task<int> request in new[] { timingOut, waiting })
+        {
+            (await Should.ThrowAsync<BleDisconnectedException>(request.WithWatchdog())).Info.Reason.ShouldBe(
+                DisconnectReason.AttTimeout
+            );
+        }
+        isHandedOver.ShouldBeFalse();
+    }
+
     /// <summary> Reads and writes without response that are cancelled, fail and end in any mix, from several threads </summary>
     [Theory]
     [InlineData(false)]
@@ -303,17 +335,22 @@ public sealed class RequestQueueTurnTests
     private static Task WriteAsync(RequestQueue queue, Func<ValueTask> write, CancellationToken cancellationToken) =>
         queue.RunCommandAsync(Write, new WritingDriver(write), ReadOnlyMemory<byte>.Empty, cancellationToken).AsTask();
 
-    private static RequestQueue CreateQueue() =>
+    private static RequestQueue CreateQueue(TimeProvider? time = null) =>
         new(
             BleAddress.NotAvailable,
             "test",
             new DiagnosticsSettings(false),
-            TimeProvider.System,
+            time ?? TimeProvider.System,
             _ => { },
+            new Lock(),
             NullLogger.Instance
         );
 
-    private static void Close(RequestQueue queue) => queue.Close(new DisconnectInfo(DisconnectReason.LinkLost));
+    private static void Close(RequestQueue queue)
+    {
+        queue.CloseAdmission(new DisconnectInfo(DisconnectReason.LinkLost));
+        queue.Close();
+    }
 
     /// <summary> A characteristic that can only be written without response </summary>
     private sealed class WritingDriver(Func<ValueTask> write) : IRemoteCharacteristicDriver

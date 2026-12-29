@@ -104,7 +104,13 @@ internal abstract class LinkLifetime
     /// <summary> The driver reports that the link is down </summary>
     public void ReportDown(DisconnectInfo info) => _ = End(info, isDown: true);
 
-    /// <summary> The connection ends: nothing new starts, and what runs is cancelled or fails with this end. Called once. Must not block or throw </summary>
+    /// <summary>
+    /// The connection ends: nothing new starts from now on. Called once, under <see cref="Lock"/>, so whoever sees the end
+    /// can start nothing any more. Must not wake or call anyone
+    /// </summary>
+    protected virtual void CloseAdmission(DisconnectInfo info) { }
+
+    /// <summary> What runs or waits is cancelled or fails with this end. Called once, after <see cref="CloseAdmission"/>. Must not block or throw </summary>
     protected abstract void Stop(DisconnectInfo info);
 
     /// <summary> Releases what belongs to the link once it is down. Called once, after <see cref="Stop"/> </summary>
@@ -128,6 +134,8 @@ internal abstract class LinkLifetime
             isFirst = _ending is null;
             _ending ??= info;
             _isDown |= isDown;
+            if (isFirst)
+                CloseAdmission(info);
             // A lost link is down already: whoever sees its work fail below finds the connection disconnected
             if (isFirst && isDown)
                 _disconnected.TrySetResult(info);
