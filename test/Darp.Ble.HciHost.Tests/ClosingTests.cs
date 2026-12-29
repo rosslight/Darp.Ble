@@ -66,6 +66,47 @@ public sealed class ClosingTests
         await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
     }
 
+    /// <summary> The app ended the connect while its link was taken down, so it hears of that; the failure is the cause </summary>
+    [Theory]
+    [InlineData(false, typeof(OperationCanceledException))]
+    [InlineData(true, typeof(ObjectDisposedException))]
+    public async Task AConnectWhoseSetupFailedAlready_StillEndsAsCancelledOrClosed(bool isClosed, Type expected)
+    {
+        await using var controller = new FakeController();
+        // An answer to the MTU exchange that cannot be read
+        var peripheral = new FakePeripheral(controller, 0x0001) { Script = _ => "0317" };
+        _ = FakePeripheral.ServeAsync(controller, peripheral);
+        // The link goes down only when the test says so
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1).WithWatchdog();
+        await controller.PushAsync(HciAdapter.ConnectionComplete(peripheral.Handle));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
+
+        Task closing = Task.CompletedTask;
+        if (isClosed)
+            closing = adapter.DisposeAsync().AsTask();
+        else
+            await cancel.CancelAsync();
+        await peripheral.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
+        await closing.WithWatchdog();
+
+        Exception? failure = await Record.ExceptionAsync(() => connecting.WithWatchdog());
+        failure.ShouldBeAssignableTo(expected);
+        // The exception of a closed adapter carries the cancellation
+        OperationCanceledException cancelled = (isClosed ? failure?.InnerException : failure)
+            .ShouldBeAssignableTo<OperationCanceledException>()
+            .ShouldNotBeNull();
+        if (!isClosed)
+            cancelled.CancellationToken.ShouldBe(cancel.Token);
+        cancelled
+            .InnerException.ShouldBeAssignableTo<BleException>()
+            .ShouldNotBeNull()
+            .Message.ShouldContain("malformed");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

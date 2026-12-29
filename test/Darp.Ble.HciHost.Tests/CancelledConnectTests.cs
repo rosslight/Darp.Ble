@@ -84,7 +84,7 @@ public sealed class CancelledConnectTests
 
         OperationCanceledException exception = await ConnectAndCancelAsync(adapter, controller, time);
 
-        exception.InnerException.ShouldBeAssignableTo<BleException>();
+        exception.InnerException.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
     }
 
     /// <summary> How the controller answers the command to connect after the app cancelled </summary>
