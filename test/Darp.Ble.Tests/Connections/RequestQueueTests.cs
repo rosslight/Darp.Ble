@@ -387,6 +387,43 @@ public sealed class RequestQueueTests
         (await second).ShouldBe([2]);
     }
 
+    /// <summary> Several wait at once, so a turn that goes to anyone but the longest waiting shows </summary>
+    [Fact]
+    public async Task EveryOperationThatWaits_GetsItsTurnInCallOrder()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        Task<byte[]> running = characteristic.ReadAsync(Token);
+        PendingRequest runningRead = await driver.NextRequestAsync(Token);
+        runningRead.Send();
+        string[] calls = ["read", "command", "read", "command", "command", "read"];
+        Task[] operations =
+        [
+            .. calls.Select(kind =>
+                kind is "read"
+                    ? characteristic.ReadAsync(Token)
+                    : characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask()
+            ),
+        ];
+        runningRead.Answer(new byte[] { 0 });
+        await running;
+
+        for (var i = 0; i < calls.Length; i++)
+        {
+            PendingRequest next = await driver.NextRequestAsync(Token);
+            next.Kind.ShouldBe(calls[i]);
+            if (next.Kind is "command")
+            {
+                next.Accept();
+                await operations[i].WithWatchdog();
+                continue;
+            }
+            next.Send();
+            next.Answer(new[] { (byte)i });
+            (await ((Task<byte[]>)operations[i]).WithWatchdog()).ShouldBe([(byte)i]);
+        }
+    }
+
     [Fact]
     public async Task CancellingARequestThatWaitsForTheAttSlot_LetsTheWriteWithoutResponseBehindItGo()
     {
@@ -467,6 +504,132 @@ public sealed class RequestQueueTests
             BleDisconnectedException exception = await Should.ThrowAsync<BleDisconnectedException>(() => operation);
             exception.Info.Reason.ShouldBe(DisconnectReason.TransportLost);
         }
+    }
+
+    /// <summary> A driver may be slow to end its request, e.g. in a call into the operating system </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALostLink_FailsAllThatWaits_WhileTheDriverStillRunsARequest(bool isSent)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        driver.KeepsRunning = true;
+        Task<byte[]> running = characteristic.ReadAsync(Token);
+        PendingRequest runningRead = await driver.NextRequestAsync(Token);
+        // Once it is sent, the first waits for the ATT slot and the others for the first; before, all wait behind it
+        if (isSent)
+            runningRead.Send();
+        Task[] waiting =
+        [
+            characteristic.ReadAsync(Token),
+            characteristic.ReadAsync(Token),
+            characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask(),
+            characteristic.ReadAsync(Token),
+            characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask(),
+        ];
+
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+
+        try
+        {
+            foreach (Task operation in waiting)
+                await Should.ThrowAsync<BleDisconnectedException>(() => operation.WithWatchdog());
+            running.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            runningRead.Fail(new IOException("The link is down"));
+        }
+        await Should.ThrowAsync<BleDisconnectedException>(() => running);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALostLink_KeepsTheDriver_UntilAnOperationWasHandedOver(bool isRequest)
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        ConnectedPeripheral connection = adapter.Central.Connections.Single();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var proceed = new ManualResetEventSlim();
+        var disposedMeanwhile = 0;
+        driver.OnHandOver = _ =>
+        {
+            entered.SetResult();
+            proceed.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+            disposedMeanwhile = driver.DisposeCount;
+        };
+        Task operation = Task.Run(
+            () =>
+                isRequest
+                    ? characteristic.ReadAsync(Token)
+                    : characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask(),
+            Token
+        );
+        await entered.Task.WithWatchdog();
+
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+        await connection.Disconnected.WithWatchdog();
+        // Time for a disposal that does not wait
+        await Task.Delay(TimeSpan.FromMilliseconds(100), Token);
+        proceed.Set();
+
+        await Should.ThrowAsync<BleDisconnectedException>(() => operation.WithWatchdog());
+        disposedMeanwhile.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task AWriteWithoutResponse_AfterALostLink_FailsWithoutReachingTheDriver()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        int handedOver = driver.HandedOverCount;
+        driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+
+        await Should.ThrowAsync<BleDisconnectedException>(() =>
+            characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask().WithWatchdog()
+        );
+
+        driver.HandedOverCount.ShouldBe(handedOver);
+    }
+
+    [Fact]
+    public async Task AWriteWithoutResponseCancelledBeforehand_NeverReachesTheDriver()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        int handedOver = driver.HandedOverCount;
+
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            characteristic
+                .WriteWithoutResponseAsync(new byte[] { 1 }, new CancellationToken(canceled: true))
+                .AsTask()
+                .WithWatchdog()
+        );
+
+        driver.HandedOverCount.ShouldBe(handedOver);
+    }
+
+    [Fact]
+    public async Task AWriteWithoutResponseTheDriverRefusesAtOnce_LetsTheNextOperationGo()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        driver.OnHandOver = _ => throw new IOException("The backend refused the packet");
+        await Should.ThrowAsync<IOException>(() =>
+            characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask().WithWatchdog()
+        );
+        await driver.NextRequestAsync(Token);
+        driver.OnHandOver = null;
+
+        Task<byte[]> read = characteristic.ReadAsync(Token);
+        PendingRequest next = await driver.NextRequestAsync(Token).AsTask().WithWatchdog();
+        next.Send();
+        next.Answer(new byte[] { 3 });
+
+        (await read).ShouldBe([3]);
     }
 
     [Fact]

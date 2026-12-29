@@ -26,10 +26,9 @@ public sealed class GattRequest
     // The driver's task ended; a later cancel does nothing, as the hand-off token is disposed
     private bool _completed;
 
-    private GattRequest(RequestQueue queue, object turn, long startedAt, CancellationTokenSource handOff)
+    private GattRequest(RequestQueue queue, long startedAt, CancellationTokenSource handOff)
     {
         _queue = queue;
-        Turn = turn;
         StartedAt = startedAt;
         _handOff = handOff;
     }
@@ -50,7 +49,8 @@ public sealed class GattRequest
         }
     }
 
-    internal object Turn { get; }
+    /// <summary> Whether nothing may follow the request yet; changes under the queue's lock </summary>
+    internal bool HoldsSendOrder { get; set; } = true;
 
     internal long StartedAt { get; }
 
@@ -65,12 +65,8 @@ public sealed class GattRequest
     /// <summary> The answer of the transaction sent last arrived </summary>
     public void OnTransactionAnswered() => _queue.OnTransactionAnswered(this);
 
-    internal static GattRequest ForRequest(
-        RequestQueue queue,
-        object turn,
-        long startedAt,
-        CancellationToken connectionClosed
-    ) => new(queue, turn, startedAt, CancellationTokenSource.CreateLinkedTokenSource(connectionClosed));
+    internal static GattRequest ForRequest(RequestQueue queue, long startedAt, CancellationToken connectionClosed) =>
+        new(queue, startedAt, CancellationTokenSource.CreateLinkedTokenSource(connectionClosed));
 
     /// <summary> The caller cancelled: before sending, the driver stops waiting; afterwards the request runs to its end abandoned </summary>
     /// <returns> Whether the request was abandoned after sending </returns>
