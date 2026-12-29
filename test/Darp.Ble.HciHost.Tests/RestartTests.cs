@@ -36,6 +36,32 @@ public sealed class RestartTests
         await Watchdog.UntilAsync(() => Starts(controller, 0) is 1 && Starts(controller, 1) is 1);
     }
 
+    /// <summary> Its connection is over for the app, but the controller still has the link </summary>
+    [Fact]
+    public async Task ACentralBeingDisconnected_DelaysTheRestart_UntilItsLinkIsDown()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet first = await StartSetAsync(adapter);
+        await using AdvertisingSet second = await StartSetAsync(adapter);
+        using var unplug = new Unplug(controller);
+        var one = new FakeCentral(controller, 1);
+        var two = new FakeCentral(controller, 2);
+        await one.ConnectAsync(advertisingHandle: 0);
+        await two.ConnectAsync(advertisingHandle: 1);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
+        controller.StartRecording();
+
+        Task disconnecting = adapter.Peripheral.ConnectedCentrals[1].DisconnectAsync(Token);
+        await one.DisconnectAsync();
+        await SettleAsync();
+        Sent(controller).ShouldBeEmpty();
+        await two.DisconnectAsync();
+
+        await disconnecting.WithWatchdog();
+        await Watchdog.UntilAsync(() => Starts(controller, 0) is 1 && Starts(controller, 1) is 1);
+    }
+
     [Fact]
     public async Task ASetThatAdvertises_IsLeftAlone_WhenTheLastCentralLeaves()
     {

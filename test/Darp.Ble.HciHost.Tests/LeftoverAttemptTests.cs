@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
@@ -118,6 +119,40 @@ public sealed class LeftoverAttemptTests
 
         (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
         logs.Entries.ShouldContain(entry => entry.EventId.Name == "UnownedLink");
+    }
+
+    /// <summary> The wait for the end of the cancelled attempt is over, but the attempt itself is not closed yet </summary>
+    [Fact]
+    public async Task ALinkThatComesUpRightWhenItsCancelledAttemptIsGivenUp_IsTakenDown()
+    {
+        var time = new FakeTimeProvider();
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        controller.Answer(Cancel, _ => [Cancelled]);
+        // Other tests of the process throw too; only the attempt runs in this context
+        var isThisTest = new AsyncLocal<bool> { Value = true };
+        var isUp = 0;
+        AppDomain.CurrentDomain.FirstChanceException += OnThrown;
+        try
+        {
+            await CancelConnectAsync(adapter, controller, time);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= OnThrown;
+        }
+
+        isUp.ShouldBe(1);
+        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+        logs.Entries.Count(entry => entry.EventId.Name == "UnownedLink").ShouldBe(1);
+
+        // Holds the attempt up right after its wait timed out
+        void OnThrown(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (args.Exception is TimeoutException && isThisTest.Value && Interlocked.Exchange(ref isUp, 1) is 0)
+                controller.PushAsync(LateLink).Wait(Watchdog, CancellationToken.None);
+        }
     }
 
     [Fact]

@@ -56,7 +56,7 @@ public sealed class BleCentral
     /// <summary> The open connections, as a snapshot </summary>
     /// <remarks>
     /// Open means not known to be down: a connection leaves the list once its <see cref="ConnectedPeripheral.Disconnected"/>
-    /// completed. So one whose link could not be taken down stays in it, although its calls all fail
+    /// completed. So one that is being disconnected stays in it until its link is down, although its calls already fail
     /// </remarks>
     public IReadOnlyList<ConnectedPeripheral> Connections
     {

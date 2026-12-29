@@ -39,7 +39,9 @@ public sealed class CancelledConnectTests
             ],
             // The link came up meanwhile and is taken down
             [Cancelled, LinkUp],
-            [NotCancelled, LinkUp]
+            [NotCancelled, LinkUp],
+            // Before the controller answers that there is nothing to cancel
+            [LinkUp, HciMessage.CommandCompleteEventToHost("010E200C")]
         );
 
     [Theory]

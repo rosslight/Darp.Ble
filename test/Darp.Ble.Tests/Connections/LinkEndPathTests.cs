@@ -139,6 +139,74 @@ public sealed class LinkEndPathTests
     }
 
     [Fact]
+    public async Task ACentralBeingDisconnected_IsNotYieldedToANewLoop_AndItsRequestsAreRefused()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var driver = new TestPeripheralDriver { HoldDisconnect = hold };
+        var owner = new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = driver };
+        BleAdapter adapter = await OpenAsync(owner);
+        var service = new LocalGattServiceBuilder(0x180F);
+        service.AddCharacteristic(0x2A19, GattProperty.Notify | GattProperty.Write, onWrite: (_, _, _) =>
+            ValueTask.FromResult(GattProtocolStatus.Success)
+        );
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        TestCentralConnection peer = driver.ConnectSubscribed(1);
+        driver.ConnectSubscribed(2);
+        IReadOnlyList<ConnectedCentral> centrals = adapter.Peripheral.ConnectedCentrals;
+        Task disconnecting = centrals[0].DisconnectAsync(Token);
+        try
+        {
+            await using var arrivals = adapter.Peripheral.WatchCentralsAsync(Token).GetAsyncEnumerator(Token);
+            (await arrivals.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeTrue();
+
+            arrivals.Current.ShouldBeSameAs(centrals[1]);
+            adapter.Peripheral.ConnectedCentrals.ShouldBe(centrals);
+            // Until then a request ends as cancelled
+            await centrals[0].Released.WithWatchdog();
+            GattException refusal = await Should.ThrowAsync<GattException>(
+                driver.Sink.OnWriteRequest(peer, driver.AddedCharacteristic, new byte[] { 1 }).WithWatchdog()
+            );
+            refusal.AttStatus.ShouldBe(GattProtocolStatus.UnlikelyError);
+        }
+        finally
+        {
+            hold.TrySetResult();
+            await disconnecting.WithWatchdog();
+            await adapter.DisposeAsync().AsTask().WithWatchdog();
+        }
+    }
+
+    [Fact]
+    public async Task TheFirstReasonOfAnEnd_AlsoCountsForCallsAfterTheLinkWentDownForAnother()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var driver = new TestPeripheralDriver { HoldDisconnect = hold };
+        var owner = new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = driver };
+        BleAdapter adapter = await OpenAsync(owner);
+        var service = new LocalGattServiceBuilder(0x180F);
+        LocalGattCharacteristic level = service.AddCharacteristic(0x2A19, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        TestCentralConnection peer = driver.ConnectSubscribed(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.Single();
+        Task disconnecting = central.DisconnectAsync(Token);
+        try
+        {
+            driver.Sink.OnCentralDisconnected(peer, new DisconnectInfo(DisconnectReason.LinkLost));
+
+            BleDisconnectedException ended = await Should.ThrowAsync<BleDisconnectedException>(
+                level.NotifyAsync(central, new byte[] { 1 }, Token).AsTask()
+            );
+            ended.Info.Reason.ShouldBe(DisconnectReason.LocalRequest);
+        }
+        finally
+        {
+            hold.TrySetResult();
+            await disconnecting.WithWatchdog();
+            await adapter.DisposeAsync().AsTask().WithWatchdog();
+        }
+    }
+
+    [Fact]
     public async Task ClosingTheAdapter_WaitsForACallbackThatOutlivesItsHandler()
     {
         var driver = new TestPeripheralDriver();

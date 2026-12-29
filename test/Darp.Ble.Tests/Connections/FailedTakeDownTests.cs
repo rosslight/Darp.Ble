@@ -29,8 +29,8 @@ public sealed class FailedTakeDownTests
     {
         await using Link link = await ConnectAsync(role, failures: 2);
 
-        await link.DisconnectAsync().WithWatchdog();
-        await link.DisconnectAsync().WithWatchdog();
+        await link.DisconnectAsync(Token).WithWatchdog();
+        await link.DisconnectAsync(Token).WithWatchdog();
         await link.Adapter.DisposeAsync().AsTask().WithWatchdog();
 
         link.Attempts().ShouldBe(1);
@@ -44,7 +44,7 @@ public sealed class FailedTakeDownTests
     {
         var hold = new TaskCompletionSource();
         await using Link link = await ConnectAsync(role, failures: 1, hold);
-        Task disconnecting = link.DisconnectAsync();
+        Task disconnecting = link.DisconnectAsync(Token);
         await Watchdog.UntilAsync(() => link.Attempts() == 1);
 
         link.ReportDown();
@@ -53,6 +53,34 @@ public sealed class FailedTakeDownTests
         await disconnecting.WithWatchdog();
         (await link.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
         await link.Adapter.DisposeAsync().AsTask().WithWatchdog();
+        link.Attempts().ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(Role.Central)]
+    [InlineData(Role.Peripheral)]
+    public async Task ACallerThatCancels_OnlyStopsWaiting_AndLeavesTheOtherItsDisconnect(Role role)
+    {
+        var hold = new TaskCompletionSource();
+        await using Link link = await ConnectAsync(role, failures: 0, hold);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Task cancelled = link.DisconnectAsync(cancellation.Token);
+        Task waiting = link.DisconnectAsync(Token);
+        await Watchdog.UntilAsync(() => link.Attempts() == 1);
+
+        try
+        {
+            await cancellation.CancelAsync();
+
+            await Should.ThrowAsync<OperationCanceledException>(cancelled.WithWatchdog());
+            waiting.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            hold.SetResult();
+        }
+        await waiting.WithWatchdog();
+        (await link.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
         link.Attempts().ShouldBe(1);
     }
 
@@ -117,7 +145,7 @@ public sealed class FailedTakeDownTests
             driver.HoldDisconnect = hold;
             return new Link(
                 adapter,
-                () => connection.DisconnectAsync(Token),
+                connection.DisconnectAsync,
                 connection.Disconnected,
                 () => driver.DisconnectCount,
                 () => driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost))
@@ -129,7 +157,7 @@ public sealed class FailedTakeDownTests
         ConnectedCentral connected = host.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         return new Link(
             host,
-            () => connected.DisconnectAsync(Token),
+            connected.DisconnectAsync,
             connected.Disconnected,
             () => peripheral.DisconnectCount,
             () => peripheral.Sink.OnCentralDisconnected(peer, new DisconnectInfo(DisconnectReason.LinkLost))
@@ -193,7 +221,7 @@ public sealed class FailedTakeDownTests
     /// <summary> What the app has of a connection in either role, how often the driver was asked to end its link, and the driver's report that the link went down </summary>
     private sealed record Link(
         BleAdapter Adapter,
-        Func<Task> DisconnectAsync,
+        Func<CancellationToken, Task> DisconnectAsync,
         Task<DisconnectInfo> Disconnected,
         Func<int> Attempts,
         Action ReportDown

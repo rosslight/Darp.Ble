@@ -138,8 +138,8 @@ public sealed class BlePeripheral
     /// <summary> The connected centrals, as a snapshot </summary>
     /// <remarks>
     /// Connected means not known to be down: a central leaves the list once its <see cref="ConnectedCentral.Disconnected"/>
-    /// completed. So one whose link could not be taken down stays in it, although its connection ended for this app and its
-    /// states are disposed
+    /// completed. So one that is being disconnected stays in it until its link is down, although its calls already fail and
+    /// its states are disposed
     /// </remarks>
     public IReadOnlyList<ConnectedCentral> ConnectedCentrals
     {
@@ -154,8 +154,8 @@ public sealed class BlePeripheral
     /// <summary> The centrals connected now, then each new one once its connection is up; ends when the adapter is disposed or lost </summary>
     /// <remarks>
     /// Each loop has its own queue. A central may send requests before the loop reads it; handlers get the central
-    /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that this app
-    /// disconnected, also when its link could not be taken down
+    /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that is being
+    /// disconnected
     /// </remarks>
     /// <param name="cancellationToken"> Ends the loop </param>
     /// <returns> The centrals, in the order they connected </returns>
