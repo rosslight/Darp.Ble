@@ -11,22 +11,8 @@ internal sealed class MockCentralDriver(MockAir air, MockAdapterDriver adapter) 
     private readonly MockAir _air = air;
     private readonly MockAdapterDriver _adapter = adapter;
 
-    // Guards the links: the core connects while a test takes the device out of range
-    private readonly Lock _lock = new();
-    private readonly List<MockLink> _links = [];
-
     /// <summary> The address peripherals see the central connect from </summary>
     public BleAddress Address => _adapter.RandomAddress;
-
-    /// <summary> The links that are up </summary>
-    public MockLink[] Links
-    {
-        get
-        {
-            lock (_lock)
-                return [.. _links];
-        }
-    }
 
     public async Task<IConnectionDriver> ConnectAsync(
         BleAddress address,
@@ -46,20 +32,9 @@ internal sealed class MockCentralDriver(MockAir air, MockAdapterDriver adapter) 
             );
         }
         // Added first, then checked: either a Leave finds the link, or this check finds a device that left
-        lock (_lock)
-            _links.Add(link);
-        // A link that went down meanwhile already forgot itself, before it was added
-        if (link.IsDown)
-            Forget(link);
-        else if (!_adapter.IsInRange || !set.Adapter.IsInRange)
+        _air.Add(link);
+        if (!_adapter.IsInRange || !set.Adapter.IsInRange)
             link.Lose(DisconnectReason.LinkLost);
         return link.Central;
-    }
-
-    /// <summary> A link went down </summary>
-    public void Forget(MockLink link)
-    {
-        lock (_lock)
-            _links.Remove(link);
     }
 }

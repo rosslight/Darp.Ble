@@ -1,5 +1,6 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Mock.Connections;
 using Darp.Ble.Mock.Gap;
 
 namespace Darp.Ble.Mock;
@@ -9,21 +10,24 @@ internal sealed class MockAir(TimeProvider timeProvider, Func<TxPowerLevel, Rssi
 {
     private readonly Func<TxPowerLevel, Rssi> _txPowerToRssi = txPowerToRssi;
     private readonly Lock _lock = new();
-    private MockObserverDriver[] _listeners = [];
+    private MockScan[] _scans = [];
     private readonly List<MockAdvertisingSetDriver> _advertising = [];
+
+    // The links between two adapters, from the connect on
+    private readonly List<MockLink> _links = [];
 
     public TimeProvider TimeProvider { get; } = timeProvider;
 
-    public void StartListening(MockObserverDriver observer)
+    public void StartListening(MockScan scan)
     {
         lock (_lock)
-            _listeners = [.. _listeners, observer];
+            _scans = [.. _scans, scan];
     }
 
-    public void StopListening(MockObserverDriver observer)
+    public void StopListening(MockAdapterDriver adapter)
     {
         lock (_lock)
-            _listeners = [.. _listeners.Where(listener => !ReferenceEquals(listener, observer))];
+            _scans = [.. _scans.Where(scan => !ReferenceEquals(scan.Adapter, adapter))];
     }
 
     public void StartAdvertising(MockAdvertisingSetDriver set)
@@ -36,6 +40,25 @@ internal sealed class MockAir(TimeProvider timeProvider, Func<TxPowerLevel, Rssi
     {
         lock (_lock)
             _advertising.Remove(set);
+    }
+
+    /// <summary> The links that are up, and those that went down since the last one was added </summary>
+    public MockLink[] Links
+    {
+        get
+        {
+            lock (_lock)
+                return [.. _links];
+        }
+    }
+
+    public void Add(MockLink link)
+    {
+        lock (_lock)
+        {
+            _links.RemoveAll(other => other.IsDown);
+            _links.Add(link);
+        }
     }
 
     /// <summary> Finds a set that advertises connectable with this address, from another adapter in range than the central's </summary>
@@ -65,15 +88,15 @@ internal sealed class MockAir(TimeProvider timeProvider, Func<TxPowerLevel, Rssi
     {
         if (!sender.IsInRange)
             return;
-        MockObserverDriver[] listeners;
+        MockScan[] scans;
         lock (_lock)
-            listeners = _listeners;
+            scans = _scans;
         DateTimeOffset now = TimeProvider.GetUtcNow();
         Rssi rssi = _txPowerToRssi(advertising.Parameters.AdvertisingTxPower);
-        foreach (MockObserverDriver listener in listeners)
+        foreach (MockScan scan in scans)
         {
-            if (!ReferenceEquals(listener.Adapter, sender) && listener.Adapter.IsInRange)
-                listener.Receive(advertising, now, rssi);
+            if (!ReferenceEquals(scan.Adapter, sender) && scan.Adapter.IsInRange)
+                scan.Receive(advertising, now, rssi);
         }
     }
 }

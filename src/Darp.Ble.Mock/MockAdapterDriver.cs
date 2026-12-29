@@ -13,6 +13,7 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
     private readonly List<BleAdapter> _peripherals = [];
     private readonly CancellationTokenSource _closing = new();
     private readonly ILogger _logger;
+    private readonly MockAir _air;
 
     // Runs once the adapter is disposed, so its source can be opened again
     private readonly Action _closed;
@@ -29,6 +30,7 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
         ILoggerFactory loggerFactory
     )
     {
+        _air = air;
         _closed = closed;
         _range = range;
         _logger = loggerFactory.CreateLogger<MockAdapterDriver>();
@@ -80,8 +82,11 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
     /// <summary> Ends every link of this adapter, as a central and as a peripheral, without either side ending it </summary>
     public void LoseLinks(DisconnectReason reason)
     {
-        foreach (MockLink link in PeripheralDriver.Links.Concat(CentralDriver.Links))
-            link.Lose(reason);
+        foreach (MockLink link in _air.Links)
+        {
+            if (link.PeripheralDriver == PeripheralDriver || link.CentralDriver == CentralDriver)
+                link.Lose(reason);
+        }
     }
 
     /// <summary> Stops the background work, then disposes the simulated peripherals </summary>
@@ -90,7 +95,6 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
         try
         {
             _range?.Quit(this);
-            PeripheralDriver.Close();
             // The work may still use the peripherals, so it ends first
             await CancelBackgroundWorkAsync().ConfigureAwait(false);
             await Background.WhenStoppedAsync().ConfigureAwait(false);

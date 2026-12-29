@@ -1,10 +1,13 @@
+using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
+using Darp.Ble.Mock.Gap;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -168,6 +171,56 @@ public sealed class MockAirTests
         (await first).ShouldBeTrue();
         scan.Current.Data.TryGetCompleteLocalName(out string? name).ShouldBeTrue();
         name.ShouldBe("Other");
+    }
+
+    [Fact]
+    public async Task AnEvent_ReachesTheOtherAdaptersInRange_WhileTheyScan()
+    {
+        var air = new MockAir(_time, _ => (Rssi)(-50));
+        var range = new MockRange();
+        await using MockAdapterDriver sender = NewDriver(air);
+        await using MockAdapterDriver near = NewDriver(air);
+        await using MockAdapterDriver stopped = NewDriver(air);
+        await using MockAdapterDriver far = NewDriver(air, range);
+        MockAdapterDriver[] drivers = [sender, near, stopped, far];
+        var sinks = new RecordingSink[drivers.Length];
+        for (var i = 0; i < drivers.Length; i++)
+        {
+            sinks[i] = new RecordingSink();
+            await drivers[i].Observer.ShouldNotBeNull().StartScanAsync(new BleScanParameters(), sinks[i], Token);
+        }
+        await stopped.Observer.ShouldNotBeNull().StopScanAsync(Token);
+        range.Leave();
+
+        air.Transmit(sender, StateOf(sender));
+
+        sinks.Select(sink => sink.Count).ShouldBe([0, 1, 0, 0]);
+    }
+
+    /// <summary> The event on its way still reaches the scan it was sent to, whose core drops it </summary>
+    [Fact]
+    public async Task AScanThatStartsWhileAnEventIsOnItsWay_DoesNotGetIt()
+    {
+        var air = new MockAir(_time, _ => (Rssi)(-50));
+        await using MockAdapterDriver sender = NewDriver(air);
+        await using MockAdapterDriver first = NewDriver(air);
+        await using MockAdapterDriver second = NewDriver(air);
+        var parameters = new BleScanParameters();
+        var stopped = new RecordingSink();
+        var restarted = new RecordingSink();
+        // Runs between the reports to the two adapters
+        var restarting = new RecordingSink(() =>
+        {
+            second.Observer.ShouldNotBeNull().StopScanAsync(Token);
+            second.Observer.ShouldNotBeNull().StartScanAsync(parameters, restarted, Token);
+        });
+        await first.Observer.ShouldNotBeNull().StartScanAsync(parameters, restarting, Token);
+        await second.Observer.ShouldNotBeNull().StartScanAsync(parameters, stopped, Token);
+
+        air.Transmit(sender, StateOf(sender));
+
+        restarted.Count.ShouldBe(0);
+        stopped.Count.ShouldBe(1);
     }
 
     [Fact]
@@ -466,6 +519,27 @@ public sealed class MockAirTests
 
         thrown.ShouldBeSameAs(setupFailure);
         loggerFactory.Entries.Count(entry => entry.EventId.Id == 4000).ShouldBe(1);
+    }
+
+    private static MockAdapterDriver NewDriver(MockAir air, MockRange? range = null) =>
+        new(air, includeGattService: true, range, closed: () => { }, NullLoggerFactory.Instance);
+
+    private static MockAdvertisingState StateOf(MockAdapterDriver sender) =>
+        new(new AdvertisingParameters(), sender.RandomAddress, SensorData, ScanResponseData: null);
+
+    private sealed class RecordingSink(Action? onReport = null) : IScanSink
+    {
+        private readonly Action? _onReport = onReport;
+
+        public int Count { get; private set; }
+
+        public void OnReport(IGapAdvertisement advertisement)
+        {
+            Count++;
+            _onReport?.Invoke();
+        }
+
+        public void OnFailed(BleException error) { }
     }
 
     private async Task<BleAdapter> OpenAsync(Action<MockBackendOptions> configure, ILoggerFactory? loggerFactory = null)

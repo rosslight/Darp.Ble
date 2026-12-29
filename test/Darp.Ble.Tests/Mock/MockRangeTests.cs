@@ -42,6 +42,47 @@ public sealed class MockRangeTests
     }
 
     [Fact]
+    public async Task Leave_KeepsTheConnectionToAnotherPeripheral()
+    {
+        var range = new MockRange();
+        var other = new TaskCompletionSource<AdvertisingSet>();
+        var manager = new BleManager(
+            builder =>
+                builder.AddMock(options =>
+                    options
+                        .AddPeripheral(
+                            async (device, _) =>
+                                _sensor.SetResult(
+                                    (device, await device.Broadcaster.StartAdvertisingAsync(SensorData, Interval))
+                                ),
+                            range: range
+                        )
+                        .AddPeripheral(
+                            async (device, _) =>
+                                other.SetResult(await device.Broadcaster.StartAdvertisingAsync(SensorData, Interval))
+                        )
+                ),
+            timeProvider: _time
+        );
+        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+        ConnectedPeripheral leaving = await adapter.Central.ConnectAsync(
+            (await _sensor.Task).Set.RandomAddress,
+            cancellationToken: Token
+        );
+        ConnectedPeripheral staying = await adapter.Central.ConnectAsync(
+            (await other.Task).RandomAddress,
+            cancellationToken: Token
+        );
+
+        range.Leave();
+
+        (await leaving.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+        staying.Disconnected.IsCompleted.ShouldBeFalse();
+        // The link itself is up too
+        (await staying.DiscoverServicesAsync(Token)).ShouldNotBeEmpty();
+    }
+
+    [Fact]
     public async Task AnAddressParsedFromText_ConnectsToThePeripheralWithThatValue()
     {
         await using BleAdapter adapter = await OpenAsync(new MockRange());

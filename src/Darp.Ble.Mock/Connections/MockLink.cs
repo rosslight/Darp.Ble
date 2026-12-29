@@ -14,7 +14,6 @@ internal sealed class MockLink
     // The longest value of an attribute; a read over the air ends there too
     private const int MaxValueLength = 512;
 
-    private readonly MockCentralDriver _centralDriver;
     private readonly IConnectionSink _centralSink;
     private readonly IGattServerSink _peripheralSink;
     private readonly Lock _lock = new();
@@ -35,7 +34,7 @@ internal sealed class MockLink
         IGattServerSink peripheralSink
     )
     {
-        _centralDriver = central;
+        CentralDriver = central;
         PeripheralDriver = peripheral;
         _centralSink = centralSink;
         _peripheralSink = peripheralSink;
@@ -44,6 +43,8 @@ internal sealed class MockLink
         GattService = peripheral.IncludeGattService ? new MockGattService(this) : null;
         Peripheral = new MockCentralConnection(this, central.Address);
     }
+
+    public MockCentralDriver CentralDriver { get; }
 
     /// <summary> The peripheral role the central connected to </summary>
     public MockPeripheralDriver PeripheralDriver { get; }
@@ -250,8 +251,6 @@ internal sealed class MockLink
             failOutstanding = _failOutstanding;
             _failOutstanding = null;
         }
-        PeripheralDriver.Forget(this);
-        _centralDriver.Forget(this);
         return true;
     }
 }
