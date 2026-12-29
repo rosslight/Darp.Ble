@@ -108,6 +108,48 @@ public sealed class RequestQueueTests
         (await next).ShouldHaveSingleItem();
     }
 
+    /// <summary> The driver may stop halfway once the caller gave up, so what it still returns must not reach the caller </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ARequestCancelledWhileItIsHandedOver_IsCancelled_AlsoWhenTheDriverEndsBeforeItIsAwaited(
+        bool isSent,
+        bool fails
+    )
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using var cancellation = new CancellationTokenSource();
+        // All of it while the core still calls the driver, so the driver's task is complete when the core gets it
+        driver.OnHandOver = pending =>
+        {
+            if (isSent)
+                pending.Send();
+            cancellation.Cancel();
+            // A driver that looked at its token just before still sends
+            if (!isSent)
+                pending.Send();
+            if (fails)
+                pending.Fail(new GattException(GattErrorKind.NotFound, "The characteristic is gone"));
+            else
+                pending.Answer(new byte[] { 1 });
+        };
+
+        OperationCanceledException error = await Should.ThrowAsync<OperationCanceledException>(() =>
+            characteristic.ReadAsync(cancellation.Token)
+        );
+
+        error.CancellationToken.ShouldBe(cancellation.Token);
+        driver.OnHandOver = null;
+        // The cancelled one is still there
+        await driver.NextRequestAsync(Token);
+        Task<byte[]> next = characteristic.ReadAsync(Token);
+        await AnswerNextAsync(driver, new byte[] { 2 });
+        (await next.WithWatchdog()).ShouldBe([2]);
+    }
+
     [Fact]
     public async Task ARequestThatFailsAfterItsCallerGaveUp_LeavesNoUnobservedException()
     {
