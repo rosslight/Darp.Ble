@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace Darp.Ble.HciHost.Usb;
 
@@ -121,6 +122,25 @@ internal static partial class UsbPortWin
         return true;
     }
 
+    [SupportedOSPlatform("windows")]
+    public static bool IsOpen(string portName)
+    {
+        const int dwFlagsAndAttributes = 0x40000000;
+        using SafeFileHandle hFile = CreateFileW(
+            @"\\.\" + portName,
+            -1073741824,
+            0,
+            IntPtr.Zero,
+            3,
+            dwFlagsAndAttributes,
+            IntPtr.Zero
+        );
+        if (hFile.IsInvalid)
+            return true;
+        hFile.Close();
+        return false;
+    }
+
     private static string ToStringNullTerminated(this in Span<char> source)
     {
         int nullTermination = source.IndexOf('\0');
@@ -133,6 +153,20 @@ internal static partial class UsbPortWin
         matchTimeoutMilliseconds: 100
     )]
     private static partial Regex GetDeviceHardwareIdsRegex();
+
+    /// <seealso href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew" />
+    [SupportedOSPlatform("windows")]
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.UserDirectories)]
+    private static partial SafeFileHandle CreateFileW(
+        string lpFileName,
+        int dwDesiredAccess,
+        int dwShareMode,
+        IntPtr securityAttrs,
+        int dwCreationDisposition,
+        int dwFlagsAndAttributes,
+        IntPtr hTemplateFile
+    );
 
     /// <seealso href="https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdigetclassdevsw" />
     [SupportedOSPlatform("windows")]
