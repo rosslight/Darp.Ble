@@ -43,7 +43,7 @@ Span names are message templates; values are only in tags. A cancelled operation
 | `darp.ble.queue.dropped` | counter | {item} | backend, queue |
 | `darp.ble.connection.count` | up-down counter | {connection} | backend, role |
 
-A connection counts until its link is down and its backend released it, or it was given up as its adapter closed. One that could not be disconnected still counts, and its end (1303, 1401) is logged only then.
+A connection counts until its link is down and its backend released it; its end (1303, 1401) is logged then.
 
 ## Log events (category `Darp.Ble`)
 
@@ -109,16 +109,13 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
 | 2100 | HardwareError | Critical | The controller reported the hardware error 0x{HardwareCode:X2}. It lost its links and works again once the adapter is closed and opened |
 | 2101 | UnownedLink | Debug | The link 0x{ConnectionHandle:X3} came up, but nobody waits for it; taking it down |
-| 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which nobody waits for, could not be taken down: {Reason} |
 | 2103 | UnexpectedCommandAnswer | Warning | The controller answered {OpCode}, but no such command waits for an answer; the answer is ignored |
-| 2104 | AttemptNotTakenBack | Warning | An attempt to connect failed and could not be taken back; the controller may go on with it |
 | 2105 | UnknownLink | Warning | The controller does not know the link 0x{ConnectionHandle:X3} it should take down, and has not reported its end; the link counts as down |
 | 2106 | LinkEndMissed | Warning | The controller gave the handle 0x{ConnectionHandle:X3} to a new link, but has not reported the end of the one before; that link counts as down |
 | 2107 | ControllerLost | Critical | The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened |
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2120 | StalledLink | Warning | The link 0x{ConnectionHandle:X3} accepts no data while another link waits for its buffers in the controller; taking it down |
-| 2121 | StalledLinkStaysUp | Warning | The stalled link 0x{ConnectionHandle:X3} could not be taken down and still holds buffers in the controller |
 | 2122 | TransportFailureNotHandled | Error | A part of the host threw when it learned that the transport failed |
 
 ## WinRT backend (`Darp.Ble.WinRT`)

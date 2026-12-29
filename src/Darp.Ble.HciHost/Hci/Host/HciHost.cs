@@ -96,7 +96,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         // What the controller did before is unknown, so another setup needs a new host
         if (Interlocked.Exchange(ref _isSetUpStarted, 1) != 0)
             throw new InvalidOperationException("The host was set up already");
-        await _transportLayer.InitializeAsync(OnReceivedPacket, OnTransportFailed, token).ConfigureAwait(false);
+        await _transportLayer.InitializeAsync(OnReceivedPacket, EndSession, token).ConfigureAwait(false);
         Activity? activity = Logging.StartInitializeHciHostActivity();
         try
         {
@@ -134,7 +134,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 aclPacketLength,
                 aclPacketCount,
                 Device.TimeProvider,
-                OnTransportFailed
+                EndSession
             );
             _isSetUp = true;
         }
@@ -345,18 +345,12 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             _logger?.LogUnownedLink(evt.ConnectionHandle);
     }
 
-    /// <summary> Waits until the links without an owner are down, as they would stay up once the transport is closed. One that stayed up gets one more try </summary>
-    internal async Task EndUnownedLinksAsync()
+    /// <summary> Takes down the links that are left, also those without an owner, as they would stay up once the transport is closed </summary>
+    internal async Task EndLinksAsync()
     {
-        HashSet<AclConnection> tried = [];
-        while (true)
-        {
-            // Another one may come up meanwhile
-            AclConnection[] links = [.. Device.Connections.Where(link => !link.HasOwner && tried.Add(link))];
-            if (links.Length == 0)
-                return;
+        // Another one may come up meanwhile
+        while (Device.Connections.Where(link => !link.Ended.IsCompleted).ToArray() is { Length: > 0 } links)
             await Task.WhenAll(links.Select(link => link.DisconnectAsync())).ConfigureAwait(false);
-        }
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)
@@ -452,12 +446,13 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     }
 
     /// <summary>
-    /// The transport failed or refused an ACL packet, after which no link works any more. Or the controller reported a
-    /// hardware error: it lost its links and does nothing until a reset, so nothing gets through either
+    /// Nothing can be exchanged with the controller any more: the transport failed or refused an ACL packet, or the
+    /// controller reported a hardware error, after which it does nothing until a reset. Or the controller did not report
+    /// the end of a link, so what the host knows of its links is wrong
     /// </summary>
-    private void OnTransportFailed(Exception exception)
+    internal void EndSession(Exception failure)
     {
-        Session.Fail(exception);
+        Session.Fail(failure);
         Session.Settle();
     }
 
@@ -566,7 +561,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 break;
             case HciEventCode.HCI_Hardware_Error
                 when HciHardwareErrorEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
-                OnTransportFailed(new HciHardwareErrorException(evt.HardwareCode));
+                EndSession(new HciHardwareErrorException(evt.HardwareCode));
                 // Everyone is told before the log
                 Session.StopReceiving();
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
@@ -686,7 +681,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary> Ends the session: no answer comes any more, so what was sent and what waits ends at once </summary>
     public void Dispose()
     {
-        OnTransportFailed(_disposed);
+        EndSession(_disposed);
         Commands.Dispose();
     }
 }

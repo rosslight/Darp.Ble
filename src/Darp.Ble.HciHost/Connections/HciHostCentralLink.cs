@@ -20,7 +20,6 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     private readonly AttributeDatabase _database;
     private readonly AttServer _server;
     private readonly TimeProvider _timeProvider;
-    private readonly Action<HciHostCentralLink> _onTransactionTimeout;
 
     // Guards the fields below: the read loop serves the central while the app adds services and notifies
     private readonly Lock _lock = new();
@@ -54,7 +53,6 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         AttributeDatabase database,
         IGattServerSink sink,
         TimeProvider timeProvider,
-        Action<HciHostCentralLink> onTransactionTimeout,
         ILogger logger
     )
     {
@@ -62,7 +60,6 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         connection.EndWhenStalled(logger);
         _attFailed = _attFailure.Token;
         _timeProvider = timeProvider;
-        _onTransactionTimeout = onTransactionTimeout;
         Address = address;
         _database = database;
         _sink = sink;
@@ -311,7 +308,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
             // Under the lock, so disposal cannot come first; it only takes waiting PDUs out of the send queue
             _attFailure.Cancel();
         }
-        _onTransactionTimeout(this);
+        _ = DisconnectAsync();
     }
 
     /// <summary> The CCCD value this central wrote </summary>
@@ -353,12 +350,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     }
 
     /// <summary> Takes the link down and waits until it is </summary>
-    /// <exception cref="BleException"> The controller could not take the link down; it stays up </exception>
-    public async Task DisconnectAsync()
-    {
-        DisconnectOutcome outcome = await Connection.DisconnectAsync().ConfigureAwait(false);
-        outcome.ThrowIfUp();
-    }
+    public Task DisconnectAsync() => Connection.DisconnectAsync();
 
     /// <summary> Why the link ended. When ATT timed out, that is the cause, whatever the controller says </summary>
     public DisconnectInfo ToInfo(LinkEnd end)

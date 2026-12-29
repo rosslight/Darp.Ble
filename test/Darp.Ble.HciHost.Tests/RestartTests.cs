@@ -377,29 +377,6 @@ public sealed class RestartTests
         await Watchdog.UntilAsync(() => Starts(controller) is 1);
     }
 
-    /// <summary> The app's connection is over then, but the central is still there </summary>
-    [Fact]
-    public async Task ACentralWhoseDisconnectIsRefused_StillCountsAsConnected()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using AdvertisingSet set = await StartSetAsync(adapter);
-        await PushAsync(controller, "L0");
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
-        );
-        controller.StartRecording();
-
-        await Should.ThrowAsync<BleException>(() =>
-            adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem().DisconnectAsync(Token)
-        );
-        await SettleAsync();
-        Sent(controller).ShouldBeEmpty();
-        await PushAsync(controller, "D");
-
-        await Watchdog.UntilAsync(() => Starts(controller) is 1);
-    }
-
     [Fact]
     public async Task ASetTheAppStopped_StaysStopped_AlsoWhenTheStopFailed()
     {

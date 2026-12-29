@@ -460,7 +460,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
     /// <summary> Until it is flushed: taking a link down may last longer than the limit </summary>
     [Fact]
-    public void ALinkThatStaysUpStalled_IsReportedAgain()
+    public void ALinkThatStaysStalled_IsReportedAgain()
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);

@@ -18,18 +18,14 @@ public sealed class LinkEndPathTests
     public enum Path
     {
         Accept,
-        Retry,
         Loss,
         Close,
-        CloseRefused,
     }
 
     [Theory]
     [InlineData(Path.Accept)]
-    [InlineData(Path.Retry)]
     [InlineData(Path.Loss)]
     [InlineData(Path.Close)]
-    [InlineData(Path.CloseRefused)]
     public async Task AnEndingPeripheral_EndsReadsAndStreams_WhileItsLinkGoesDown(Path path)
     {
         var driver = new TestCentralDriver();
@@ -61,7 +57,6 @@ public sealed class LinkEndPathTests
         Task queued = link.DiscoverServicesAsync(Token);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         peer.HoldDisconnect = hold;
-        peer.FailingDisconnects = Failures(path);
         await ExerciseAsync(
             path,
             owner,
@@ -86,14 +81,12 @@ public sealed class LinkEndPathTests
 
     [Theory]
     [InlineData(Path.Accept)]
-    [InlineData(Path.Retry)]
     [InlineData(Path.Loss)]
     [InlineData(Path.Close)]
-    [InlineData(Path.CloseRefused)]
     public async Task AnEndingCentral_EndsHandlersAndNotifications_WhileItsLinkGoesDown(Path path)
     {
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var driver = new TestPeripheralDriver { HoldDisconnect = hold, FailingDisconnects = Failures(path) };
+        var driver = new TestPeripheralDriver { HoldDisconnect = hold };
         var owner = new TestAdapterDriver
         {
             Broadcaster = new TestBroadcasterDriver(),
@@ -144,8 +137,6 @@ public sealed class LinkEndPathTests
         );
         (await next.WithWatchdog()).ShouldBeFalse();
     }
-
-    private static int Failures(Path path) => path is Path.Accept or Path.Close ? 0 : 1;
 
     [Fact]
     public async Task ClosingTheAdapter_WaitsForACallbackThatOutlivesItsHandler()
@@ -286,27 +277,16 @@ public sealed class LinkEndPathTests
             Task attempt = disconnect();
             await Watchdog.UntilAsync(() => attempts() == 1);
             await checkWork();
-            Task? closing = path is Path.Close or Path.CloseRefused ? adapter.DisposeAsync().AsTask() : null;
+            Task? closing = path == Path.Close ? adapter.DisposeAsync().AsTask() : null;
             if (path == Path.Loss)
                 reportLoss();
             down.IsCompleted.ShouldBeFalse();
             attempt.IsCompleted.ShouldBeFalse();
             count().ShouldBe(1);
             hold.SetResult();
-            if (path is Path.Retry or Path.CloseRefused)
-            {
-                await Should.ThrowAsync<BleException>(attempt.WithWatchdog());
-                if (path == Path.Retry)
-                {
-                    down.IsCompleted.ShouldBeFalse();
-                    count().ShouldBe(1);
-                    await disconnect().WithWatchdog();
-                }
-            }
-            else
-                await attempt.WithWatchdog();
+            await attempt.WithWatchdog();
             (await down.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
-            attempts().ShouldBe(path == Path.Retry ? 2 : 1);
+            attempts().ShouldBe(1);
             count().ShouldBe(0);
             if (closing is not null)
                 closing.IsCompleted.ShouldBeFalse();
@@ -320,14 +300,14 @@ public sealed class LinkEndPathTests
     }
 
     [Fact]
-    public async Task ALinkGivenUp_IsReleased_AlsoWhenTheLoggerThrows()
+    public async Task ALinkWhoseDisconnectFailed_IsReleased_AlsoWhenTheLoggerThrows()
     {
         using var logs = new RecordingLoggerFactory(onLog: entry =>
         {
             if (string.Equals(entry.EventId.Name, "ConnectionCleanupFailed", StringComparison.Ordinal))
                 throw new InvalidOperationException("cleanup logger threw");
         });
-        var driver = new TestCentralDriver { FailingDisconnects = 5 };
+        var driver = new TestCentralDriver { FailingDisconnects = 1 };
         var owner = new TestAdapterDriver { Central = driver, Observer = new TestObserverDriver() };
         BleAdapter adapter = await OpenAsync(owner, logs);
         var link = await adapter.Central.ConnectAsync(BleAddress.NewRandomStaticAddress(), cancellationToken: Token);

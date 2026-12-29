@@ -7,8 +7,7 @@ namespace Darp.Ble.Connections;
 
 /// <summary>
 /// Owns the end of one link: why it ends, the one attempt that takes it down, and when the app learns of it. Each role
-/// derives what stops and what is released with its link. The first reason wins. A link that stays up after a failed attempt
-/// is tried again when someone asks, and one last time when its adapter closes
+/// derives what stops and what is released with its link. The first reason wins
 /// </summary>
 internal abstract class LinkLifetime
 {
@@ -29,17 +28,11 @@ internal abstract class LinkLifetime
     // Why the connection ends, once it started ending
     private DisconnectInfo? _ending;
 
-    // The attempt that runs, or the last one; null before the first
-    private Task<Exception?>? _attempt;
-
-    // The last attempt failed and the link is not given up, so the next who asks starts another
-    private bool _mayTryAgain;
+    // Takes the link down; null before the connection ends
+    private Task? _attempt;
 
     // The driver reported the link down, so there is nothing to ask it for
     private bool _isDown;
-
-    // The adapter closes: a link that stays up now is given up
-    private bool _isClosing;
 
     // Whether this connection counts in darp.ble.connection.count
     private bool _isCounted;
@@ -64,7 +57,7 @@ internal abstract class LinkLifetime
     /// <summary> The one lock of the link. Its role guards what must not start once the connection ends with it too </summary>
     public Lock Lock { get; } = new();
 
-    /// <summary> Completes once, when the link is down, or given up as its adapter closed </summary>
+    /// <summary> Completes once, when the link is down </summary>
     public Task<DisconnectInfo> Disconnected => _disconnected.Task;
 
     /// <summary> Why the connection ends, once it started ending </summary>
@@ -87,16 +80,6 @@ internal abstract class LinkLifetime
         }
     }
 
-    /// <summary> Whether nothing is left to do or to report: the link is down or given up, and its driver released </summary>
-    public bool IsOver
-    {
-        get
-        {
-            lock (Lock)
-                return _attempt is { IsCompleted: true } && !_mayTryAgain;
-        }
-    }
-
     /// <summary> Hands the connection out: it counts as open until it is disconnected </summary>
     /// <returns> Why it ended already; it is not handed out then </returns>
     public DisconnectInfo? Open()
@@ -111,35 +94,20 @@ internal abstract class LinkLifetime
         return null;
     }
 
-    /// <summary> Ends the connection for the app </summary>
-    /// <exception cref="BleException"> The link stayed up </exception>
-    public async Task DisconnectAsync(CancellationToken cancellationToken)
-    {
-        Exception? failure = await EndAsync(new DisconnectInfo(DisconnectReason.LocalRequest))
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (failure is null)
-            return;
-        bool canTryAgain;
-        lock (Lock)
-            canTryAgain = !_isClosing;
-        throw BleException.TakeDownFailed(failure, canTryAgain);
-    }
+    /// <summary> Ends the connection because this app or its adapter is done with it </summary>
+    public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
+        EndAsync(new DisconnectInfo(DisconnectReason.LocalRequest)).WaitAsync(cancellationToken);
 
-    /// <summary> Ends the connection and takes its link down. Whoever asks meanwhile shares the attempt; after one that failed, the next starts another </summary>
-    /// <returns> Why the link stayed up; null once it is down and released </returns>
-    public Task<Exception?> EndAsync(DisconnectInfo info) => End(info, isDown: false, isClosing: false);
+    /// <summary> Ends the connection and takes its link down. Whoever asks meanwhile shares the attempt </summary>
+    public Task EndAsync(DisconnectInfo info) => End(info, isDown: false);
 
     /// <summary> The driver reports that the link is down </summary>
-    public void ReportDown(DisconnectInfo info) => _ = End(info, isDown: true, isClosing: false);
-
-    /// <summary> Ends the connection as its adapter closes. A link that stays up even now is given up: its driver is released and not called any more </summary>
-    public Task CloseAsync() => End(new DisconnectInfo(DisconnectReason.LocalRequest), isDown: false, isClosing: true);
+    public void ReportDown(DisconnectInfo info) => _ = End(info, isDown: true);
 
     /// <summary> The connection ends: nothing new starts, and what runs is cancelled or fails with this end. Called once. Must not block or throw </summary>
     protected abstract void Stop(DisconnectInfo info);
 
-    /// <summary> Releases what belongs to the link once it is down or given up. Called once, after <see cref="Stop"/> </summary>
+    /// <summary> Releases what belongs to the link once it is down. Called once, after <see cref="Stop"/> </summary>
     protected virtual Task ReleaseAsync() => Task.CompletedTask;
 
     /// <summary> <see cref="Disconnected"/> completed: tells who else waits for the end of the link, before it is measured and logged. Called once </summary>
@@ -151,27 +119,20 @@ internal abstract class LinkLifetime
     /// <summary> Nothing is left to do or to report, so the role need not keep the link for closing the adapter. Called once, last </summary>
     protected abstract void Forget();
 
-    private Task<Exception?> End(DisconnectInfo info, bool isDown, bool isClosing)
+    private Task End(DisconnectInfo info, bool isDown)
     {
         bool isFirst;
-        Task<Exception?> attempt;
+        Task attempt;
         lock (Lock)
         {
             isFirst = _ending is null;
-            DisconnectInfo ending = _ending ??= info;
+            _ending ??= info;
             _isDown |= isDown;
-            _isClosing |= isClosing;
             // A lost link is down already: whoever sees its work fail below finds the connection disconnected
             if (isFirst && isDown)
                 _disconnected.TrySetResult(info);
-            if (_attempt is null || _mayTryAgain)
-            {
-                Task previous = _attempt ?? Task.CompletedTask;
-                _mayTryAgain = false;
-                // Off the caller's thread: a driver may report the end from its read loop, and the attempt calls back into it
-                _attempt = Task.Run(() => TakeDownAsync(ending, previous));
-            }
-            attempt = _attempt;
+            // Off the caller's thread: a driver may report the end from its read loop, and the attempt calls back into it
+            attempt = _attempt ??= Task.Run(() => TakeDownAsync(info));
         }
         if (!isFirst)
             return attempt;
@@ -186,11 +147,9 @@ internal abstract class LinkLifetime
         return attempt;
     }
 
-    /// <summary> Whoever closes the adapter waits for this, so everything is reported before it completes </summary>
-    private async Task<Exception?> TakeDownAsync(DisconnectInfo info, Task previous)
+    /// <summary> Takes the link down, releases it, wakes who waits for its end, then measures and logs. Whoever closes the adapter waits for this, so everything is reported before it completes </summary>
+    private async Task TakeDownAsync(DisconnectInfo info)
     {
-        // The one that failed may still log it
-        await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await _stopped.Task.ConfigureAwait(false);
         Exception? failure = null;
         try
@@ -200,29 +159,9 @@ internal abstract class LinkLifetime
         }
         catch (Exception e)
         {
+            // A driver must not fail this. The link counts as down then: nobody could do anything more about it
             failure = e;
         }
-        bool isOver;
-        lock (Lock)
-        {
-            // Reported down meanwhile: the attempt failed because there was nothing left to end
-            if (_isDown)
-                failure = null;
-            isOver = failure is null || _isClosing;
-            _mayTryAgain = !isOver;
-        }
-        if (isOver)
-            await FinishAsync(info).ConfigureAwait(false);
-        // Last, so nobody waits for a link that was given up because of what the logger does
-        if (failure is not null)
-            _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(failure));
-        return failure;
-    }
-
-    /// <summary> The link is down or given up: releases it, wakes who waits for its end, then measures and logs. Runs once, in the last attempt </summary>
-    private async Task FinishAsync(DisconnectInfo info)
-    {
-        Exception? failure = null;
         try
         {
             await ReleaseAsync().ConfigureAwait(false);
@@ -230,7 +169,7 @@ internal abstract class LinkLifetime
         catch (Exception e)
         {
             // The link is over either way; whoever waits for the end has nothing to do about it
-            failure = e;
+            failure ??= e;
         }
         _disconnected.TrySetResult(info);
         try

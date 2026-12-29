@@ -354,23 +354,6 @@ public sealed class ReportOrderTests
     }
 
     [Fact]
-    public async Task ConnectionCleanupFailed_LetsTheNextCallTryAgain()
-    {
-        var central = new TestCentralDriver { FailingDisconnects = 1 };
-        await using BleAdapter adapter = await OpenAsync(
-            new TestAdapterDriver { Central = central, Observer = _observer },
-            "ConnectionCleanupFailed"
-        );
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
-        await Should.ThrowAsync<InvalidOperationException>(() => connection.DisconnectAsync(Token).WithWatchdog());
-
-        await connection.DisconnectAsync(Token).WithWatchdog();
-
-        await connection.Disconnected.WithWatchdog();
-        _logFailures.ShouldBe(1);
-    }
-
-    [Fact]
     public async Task ConnectFailed_LetsTheScansGoOn()
     {
         await using BleAdapter adapter = await OpenAsync("ConnectFailed");

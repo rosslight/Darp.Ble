@@ -39,9 +39,6 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
     // The attempt a caller waits for
     private ConnectAttempt? _attempt;
 
-    // Whether the end of an earlier attempt, which could not be taken back, was not reported yet
-    private bool _hasLeftover;
-
     public HciHostCentralDriver(HciDevice device, HciHostObserverDriver observer, ILogger logger)
     {
         _device = device;
@@ -84,7 +81,6 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
         await _attempts.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await CancelLeftoverAsync(cancellationToken).ConfigureAwait(false);
             var attempt = new ConnectAttempt(sink, address);
             // Before the command, so a fast connection complete event cannot be missed
             lock (_lock)
@@ -105,7 +101,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
         }
     }
 
-    /// <summary> Runs the attempt; when it fails, nothing is left of it at the controller if that was possible </summary>
+    /// <summary> Runs the attempt and takes it back when the caller cancels. Any other failure is its end, so nothing is left of it at the controller </summary>
     private async Task<HciHostConnectionDriver> ConnectAsync(
         ConnectAttempt attempt,
         BleAddress address,
@@ -121,26 +117,20 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
                 .TakeLinkAsync(Timeout.InfiniteTimeSpan, _device.TimeProvider, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is OperationCanceledException or BleConnectException)
+        catch (Exception e)
+            when (cancellationToken.IsCancellationRequested && e is (OperationCanceledException or BleConnectException))
         {
             BleException? failure = await TakeBackAsync(attempt).ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested)
-            {
-                // Without a status the controller never told what became of the command
-                if (!attempt.IsStarted && e is BleConnectException { NativeCode: null } unanswered)
-                    failure = unanswered;
-                throw failure is null
-                    ? new OperationCanceledException("Connecting was cancelled", cancellationToken)
-                    : new OperationCanceledException(
-                        "Connecting was cancelled, but the controller may go on with it",
-                        failure,
-                        cancellationToken
-                    );
-            }
-            // The caller needs to know why connecting failed
-            if (failure is not null && failure != e)
-                _logger.LogAttemptNotTakenBack(failure);
-            throw;
+            // Without a status the controller never told what became of the command
+            if (!attempt.IsStarted && e is BleConnectException { NativeCode: null } unanswered)
+                failure = unanswered;
+            throw failure is null
+                ? new OperationCanceledException("Connecting was cancelled", cancellationToken)
+                : new OperationCanceledException(
+                    "Connecting was cancelled, but the controller may go on with it",
+                    failure,
+                    cancellationToken
+                );
         }
     }
 
@@ -148,11 +138,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
     private void End(ConnectAttempt attempt)
     {
         lock (_lock)
-        {
             _attempt = null;
-            if (attempt.MayRun)
-                _hasLeftover = true;
-        }
         // It came up right when the attempt was given up
         _ = attempt.UntakenLink?.GiveBackAsync();
     }
@@ -166,9 +152,9 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
             return;
         lock (_lock)
         {
-            // The end of an earlier attempt comes before the controller accepts the next one
-            ConnectAttempt? attempt = _hasLeftover ? null : _attempt;
-            _hasLeftover = false;
+            // The controller runs one attempt at a time and answers before it reports what became of it. So what it reports
+            // before it accepted this attempt is of an earlier one, which was cancelled
+            ConnectAttempt? attempt = _attempt is { IsStarted: true } ? _attempt : null;
             if (!isUp)
             {
                 attempt?.Fail(
@@ -258,11 +244,7 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
         if (!answer.IsAccepted)
             return;
         lock (_lock)
-        {
             attempt.IsStarted = true;
-            // The controller runs one attempt at a time, so the one before is over
-            _hasLeftover = false;
-        }
     }
 
     /// <summary> A command for connecting becomes the failure of the attempt </summary>
@@ -292,76 +274,45 @@ internal sealed partial class HciHostCentralDriver : ICentralDriver, IDisposable
         );
     }
 
-    /// <summary> Cancels an earlier attempt that could not be taken back; the controller refuses to connect while it goes on </summary>
-    /// <exception cref="BleConnectException"> The controller did not answer or could not be asked </exception>
-    private async Task CancelLeftoverAsync(CancellationToken cancellationToken)
-    {
-        lock (_lock)
-        {
-            if (!_hasLeftover)
-                return;
-        }
-        CommandOutcome outcome = await CancelAtControllerAsync(cancellationToken).ConfigureAwait(false);
-        // Refused mostly because it does not connect any more; if it does, it refuses the next attempt too
-        if (outcome.Result is not CommandResult.Refused)
-            ThrowIfFailed(outcome, "cancel connecting", cancellationToken);
-    }
-
-    private async Task<CommandOutcome> CancelAtControllerAsync(CancellationToken cancellationToken)
-    {
-        (CommandOutcome outcome, _) = await _device
-            .Host.RunCommandAsync<HciLeCreateConnectionCancelCommand, HciStatusResult>(default, cancellationToken)
-            .ConfigureAwait(false);
-        return outcome;
-    }
-
     /// <summary> Takes back an attempt that is given up: cancels it at the controller; a link that came up meanwhile is taken down again </summary>
-    /// <returns> Why the controller may still connect or keep the link; null when nothing is left of the attempt </returns>
+    /// <returns> Why the controller may still connect; null when nothing is left of the attempt </returns>
     private async Task<BleException?> TakeBackAsync(ConnectAttempt attempt)
     {
         if (!attempt.IsStarted)
             return null;
-        BleException? refusal = null;
         if (attempt.MayRun)
         {
-            CommandOutcome cancel = await CancelAtControllerAsync(CancellationToken.None).ConfigureAwait(false);
-            // With Command Disallowed the attempt ended meanwhile, and its event is on the way. After any other failure
-            // the controller may go on connecting, so the end of the attempt decides
-            if (!cancel.IsAccepted && !cancel.IsRefusedWith(HciCommandStatus.CommandDisallowed))
-                refusal = cancel.ToBleException("cancel connecting");
+            // Whatever the answer is, the end of the attempt decides. With Command Disallowed it ended meanwhile, and its
+            // event is on the way
+            await _device
+                .Host.RunCommandAsync<HciLeCreateConnectionCancelCommand, HciStatusResult>(
+                    default,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
-        HciHostConnectionDriver raced;
         try
         {
-            raced = await attempt
+            HciHostConnectionDriver raced = await attempt
                 .TakeLinkAsync(_device.Settings.CommandTimeout, _device.TimeProvider, CancellationToken.None)
                 .ConfigureAwait(false);
+            // The caller gets no connection it could disconnect
+            await raced.GiveBackAsync().ConfigureAwait(false);
+            return null;
         }
         catch (BleConnectException e)
         {
             // Only the loss of the controller has a cause: it is why nobody knows whether the attempt ended there
-            return e.InnerException is null ? null : refusal ?? e;
+            return e.InnerException is null ? null : e;
         }
         catch (TimeoutException e)
         {
-            return refusal
-                ?? new BleException(
-                    "The controller did not report the end of the cancelled attempt",
-                    isTransient: true,
-                    nativeCode: null,
-                    e
-                );
-        }
-        try
-        {
-            // The caller gets no connection it could disconnect again
-            DisconnectOutcome outcome = await raced.GiveBackAsync().ConfigureAwait(false);
-            outcome.ThrowIfUp();
-            return null;
-        }
-        catch (BleException e)
-        {
-            return e;
+            return new BleException(
+                "The controller did not report the end of the cancelled attempt",
+                isTransient: true,
+                nativeCode: null,
+                e
+            );
         }
     }
 

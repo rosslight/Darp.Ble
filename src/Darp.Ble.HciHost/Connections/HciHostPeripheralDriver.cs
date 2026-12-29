@@ -68,15 +68,7 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         );
         // On the read loop, so the link serves the central's first request
 #pragma warning disable CA2000 // The driver owns the link until Disconnection Complete
-        var link = new HciHostCentralLink(
-            connection,
-            address,
-            _database,
-            sink,
-            _device.TimeProvider,
-            OnTransactionTimeout,
-            _logger
-        );
+        var link = new HciHostCentralLink(connection, address, _database, sink, _device.TimeProvider, _logger);
 #pragma warning restore CA2000
         connection.OnEnded = end => OnEnded(link, end);
         // The end of the link cannot come meanwhile: it is handled after this event
@@ -95,36 +87,5 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         _sink?.OnCentralDisconnected(link, info);
     }
 
-    // A request or an indication took longer than the ATT timeout, so ATT failed on the link, which goes down
-    private void OnTransactionTimeout(HciHostCentralLink link) => _ = DisconnectTimedOutAsync(link);
-
-    private static async Task DisconnectTimedOutAsync(HciHostCentralLink link)
-    {
-        try
-        {
-            await link.DisconnectAsync().ConfigureAwait(false);
-        }
-        catch (BleException)
-        {
-            // The controller did not take the link down; it lasts until the central or the app ends it
-        }
-    }
-
-    public void Dispose()
-    {
-        _subscription.Dispose();
-        HciHostCentralLink[] links;
-        lock (_lock)
-        {
-            links = [.. _links];
-            _links.Clear();
-        }
-        // The controller did not take these down. The core let go of them, though handlers may still run: their ATT
-        // timeouts must not disconnect them later
-        foreach (HciHostCentralLink link in links)
-        {
-            link.Connection.OnEnded = null;
-            link.Dispose();
-        }
-    }
+    public void Dispose() => _subscription.Dispose();
 }

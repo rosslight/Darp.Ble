@@ -1,5 +1,8 @@
+using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Testing;
+using Darp.Ble.Tests.Connections;
+using Darp.Ble.Tests.Scanning;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Lifecycle;
@@ -99,6 +102,35 @@ public sealed class AdapterClosedTests
         await adapter.DisposeAsync().AsTask().WithWatchdog();
 
         (await adapter.Closed.WithWatchdog()).ShouldBeNull();
+    }
+
+    /// <summary> A loss does not cancel the attempts, as each fails with its reason; one the backend still completes leaves no link behind </summary>
+    [Fact]
+    public async Task AConnectionThatComesUpAfterTheLoss_IsTakenDown()
+    {
+        var central = new TestCentralDriver { HoldConnect = new TaskCompletionSource() };
+        await using BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver
+            {
+                Observer = new TestObserverDriver(),
+                Central = central,
+                Failed = _failed.Task,
+            }
+        );
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            BleAddress.NewRandomStaticAddress(),
+            cancellationToken: Token
+        );
+        await central.Connecting.Task.WithWatchdog();
+
+        _failed.SetResult(new BleException("The dongle was unplugged"));
+        // Long enough for the adapter to end the connections it finds
+        await Task.Delay(50, Token);
+        central.HoldConnect.SetResult();
+
+        await adapter.Closed.WithWatchdog();
+        (await central.Connection).DisconnectCount.ShouldBe(1);
+        await Record.ExceptionAsync(() => connecting.WithWatchdog());
     }
 
     /// <summary> Whatever ends the adapter waits for the change of the address </summary>
