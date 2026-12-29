@@ -28,7 +28,6 @@ internal sealed class HciHostAdvertisingSetDriver(
 #pragma warning disable CA2213 // The adapter owns the device
     private readonly HciDevice _device = device;
 #pragma warning restore CA2213
-    private readonly byte _handle = handle;
     private readonly IAdvertisingSetSink _sink = sink;
     private readonly Action<byte> _freeHandle = freeHandle;
 
@@ -84,7 +83,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             .RunAsync<HciLeSetExtendedAdvertisingParametersV1Command, HciLeSetExtendedAdvertisingParametersResult>(
                 new HciLeSetExtendedAdvertisingParametersV1Command
                 {
-                    AdvertisingHandle = _handle,
+                    AdvertisingHandle = Handle,
                     AdvertisingEventProperties = (ushort)parameters.Type,
                     PrimaryAdvertisingIntervalMin = HciTiming.ToAdvertisingUnits(
                         parameters.MinPrimaryAdvertisingInterval,
@@ -120,7 +119,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         return _device.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciStatusResult>(
             new HciLeSetExtendedAdvertisingDataCommand
             {
-                AdvertisingHandle = _handle,
+                AdvertisingHandle = Handle,
                 Operation = 0x03, // Complete extended advertising data
                 FragmentPreference = 0x01, // The controller should not fragment
                 AdvertisingDataLength = (byte)bytes.Length,
@@ -138,7 +137,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         return _device.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciStatusResult>(
             new HciLeSetExtendedScanResponseDataCommand
             {
-                AdvertisingHandle = _handle,
+                AdvertisingHandle = Handle,
                 Operation = 0x03, // Complete scan response data
                 FragmentPreference = 0x01, // The controller should not fragment
                 ScanResponseDataLength = (byte)bytes.Length,
@@ -155,7 +154,7 @@ internal sealed class HciHostAdvertisingSetDriver(
             .RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciStatusResult>(
                 new HciLeSetAdvertisingSetRandomAddressCommand
                 {
-                    AdvertisingHandle = _handle,
+                    AdvertisingHandle = Handle,
                     RandomAddress = address.Value.ToUInt64(),
                 },
                 "set the advertising address",
@@ -173,7 +172,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         {
             await _device
                 .RunAsync<HciLeRemoveAdvertisingSetCommand, HciStatusResult>(
-                    new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = _handle },
+                    new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = Handle },
                     "remove the advertising set",
                     CancellationToken.None
                 )
@@ -185,7 +184,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         }
         finally
         {
-            _freeHandle(_handle);
+            _freeHandle(Handle);
         }
     }
 
@@ -196,7 +195,7 @@ internal sealed class HciHostAdvertisingSetDriver(
                 {
                     Enable = enabled ? (byte)0x01 : (byte)0x00,
                     NumSets = 1,
-                    AdvertisingHandle = new[] { _handle },
+                    AdvertisingHandle = new[] { Handle },
                     Duration = new ushort[1],
                     MaxExtendedAdvertisingEvents = new byte[1],
                 },

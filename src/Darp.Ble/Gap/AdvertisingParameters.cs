@@ -43,8 +43,17 @@ public sealed record AdvertisingParameters
 
     internal void Validate(string parameterName)
     {
-        if (MinPrimaryAdvertisingInterval <= TimeSpan.Zero)
-            throw new ArgumentException("The advertising interval must be positive", parameterName);
+        // The Bluetooth range of both (Core Vol 4 Part E 7.8.53): 0x000020 to 0xFFFFFF units of 0.625 ms
+        if (
+            MinPrimaryAdvertisingInterval < TimeSpan.FromMilliseconds(20)
+            || MaxPrimaryAdvertisingInterval > TimeSpan.FromMilliseconds(0.625) * 0xFFFFFF
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                "The advertising interval must be between 20 ms and 10485.759375 s"
+            );
+        }
         if (MaxPrimaryAdvertisingInterval < MinPrimaryAdvertisingInterval)
             throw new ArgumentException(
                 "The maximum advertising interval must not be shorter than the minimum",

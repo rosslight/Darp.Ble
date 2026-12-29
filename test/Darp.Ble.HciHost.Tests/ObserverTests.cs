@@ -77,15 +77,36 @@ public sealed class ObserverTests
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            adapter.Observer.ConfigureAsync(
+                new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(41), ScanWindow = TimeSpan.FromSeconds(1) },
+                Token
+            )
+        );
+    }
+
+    [Theory]
+    [InlineData(2.5, "0400")]
+    [InlineData(40959.375, "FFFF")]
+    public async Task TheShortestAndTheLongestScanTimings_AreSent(double milliseconds, string sent)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        TimeSpan timing = TimeSpan.FromMilliseconds(milliseconds);
         await adapter.Observer.ConfigureAsync(
-            new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(41), ScanWindow = TimeSpan.FromSeconds(1) },
+            new BleScanParameters { ScanInterval = timing, ScanWindow = timing },
             Token
         );
 
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
-        {
-            await foreach (IGapAdvertisement _ in adapter.Observer.ScanAsync(Token)) { }
-        });
+        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        ValueTask<bool> next = scan.MoveNextAsync();
+        await controller.PushAsync(Report);
+        await next;
+
+        controller.Messages[0].PduBytes.ShouldBe(Convert.FromHexString($"41200801000100{sent}{sent}"));
     }
 
     [Fact]

@@ -48,7 +48,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // so a central that connected through it or an error ends it then too
     private bool _isChanging;
 
-    // The number of the restart that counts: an earlier one that still waits to try again ends, also once the set is stopped
+    // The number of the restart that counts: an earlier one that still waits ends, also once the app stops the set or changes
+    // the parameters while it advertises
     private int _lastRestart;
 
     // Set by disposal under the operations, so later calls fail
@@ -151,6 +152,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the parameters apply </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
     /// <exception cref="InvalidOperationException"> The set advertises; use <see cref="SetAdvertisingParametersAndRestartAsync"/> </exception>
     /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
     public Task SetAdvertisingParametersAsync(
@@ -187,6 +190,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the parameters apply and a set that advertised does so again </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
     /// <exception cref="BleException"> The backend did not take the parameters, or did not start with them; or the adapter is lost </exception>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
@@ -199,7 +204,12 @@ public sealed class AdvertisingSet : IAsyncDisposable
             async closing =>
             {
                 lock (_lock)
+                {
                     _isChanging = _isAdvertising;
+                    // An earlier restart is done, as the set advertises. It must not put the set back on air after a refusal
+                    if (_isAdvertising)
+                        _lastRestart++;
+                }
                 try
                 {
                     await StopCoreAsync(closing).ConfigureAwait(false);

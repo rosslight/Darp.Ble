@@ -117,9 +117,82 @@ public sealed class RefusedSettingsTests
     }
 
     [Theory]
-    [InlineData(41, typeof(ArgumentOutOfRangeException))] // Above the 40.96 s of the specification: never sent
-    [InlineData(20, typeof(BleException))] // Refused by the controller
-    public async Task ScanSettingsTheControllerDoesNotTake_EndTheScans(int intervalSeconds, Type exception)
+    [InlineData(19.9, 1000)]
+    [InlineData(1000, 10485760)]
+    public async Task AdvertisingIntervalsOutsideTheRange_AreNotSent_AndTheSetStaysOnAir(
+        double shortest,
+        double longest
+    )
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        AdvertisingParameters outside = set.Parameters with
+        {
+            MinPrimaryAdvertisingInterval = TimeSpan.FromMilliseconds(shortest),
+            MaxPrimaryAdvertisingInterval = TimeSpan.FromMilliseconds(longest),
+        };
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(outside, Token)
+        );
+
+        controller.Commands.ShouldBeEmpty();
+        sets.OnAir.ShouldBe([0]);
+    }
+
+    [Theory]
+    [InlineData(20, 0x000020)]
+    [InlineData(10485759.375, 0xFFFFFF)]
+    public async Task TheShortestAndTheLongestAdvertisingInterval_AreSent(double milliseconds, int sent)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        TimeSpan interval = TimeSpan.FromMilliseconds(milliseconds);
+        AdvertisingParameters parameters = set.Parameters with
+        {
+            MinPrimaryAdvertisingInterval = interval,
+            MaxPrimaryAdvertisingInterval = interval,
+        };
+
+        await set.SetAdvertisingParametersAndRestartAsync(parameters, Token);
+
+        sets.Sent(0).ShouldNotBeNull().Interval.ShouldBe(sent);
+    }
+
+    [Theory]
+    [InlineData(2.4, 100)]
+    [InlineData(100, 40960)]
+    public async Task ScanTimingsOutsideTheRange_AreNotSent_AndTheScansGoOn(double window, double interval)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<IGapAdvertisement> running = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        await HearAsync(running, controller);
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            adapter.Observer.ConfigureAsync(
+                new BleScanParameters
+                {
+                    ScanWindow = TimeSpan.FromMilliseconds(window),
+                    ScanInterval = TimeSpan.FromMilliseconds(interval),
+                },
+                Token
+            )
+        );
+
+        controller.Commands.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ScanSettingsTheControllerRefuses_EndTheScans()
     {
         await using var controller = new FakeController();
         // The interval follows the opcode, the length, address type, filter policy, PHYs and scan type
@@ -136,15 +209,11 @@ public sealed class RefusedSettingsTests
         IAsyncEnumerator<IGapAdvertisement> running = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
         await HearAsync(running, controller);
 
-        Exception thrown = await Should.ThrowAsync<Exception>(() =>
-            adapter.Observer.ConfigureAsync(
-                new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(intervalSeconds) },
-                Token
-            )
+        BleException refusal = await Should.ThrowAsync<BleException>(() =>
+            adapter.Observer.ConfigureAsync(new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(20) }, Token)
         );
 
-        thrown.ShouldBeOfType(exception);
-        (await Should.ThrowAsync<Exception>(() => EndAsync(running).WithWatchdog())).ShouldBeSameAs(thrown);
+        (await Should.ThrowAsync<BleException>(() => EndAsync(running).WithWatchdog())).ShouldBeSameAs(refusal);
         await running.DisposeAsync();
         adapter.Observer.Parameters.ShouldBe(parameters);
         await using IAsyncEnumerator<IGapAdvertisement> later = adapter

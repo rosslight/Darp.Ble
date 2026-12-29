@@ -40,7 +40,8 @@ public sealed class BleObserver
     /// <param name="parameters"> The new radio settings </param>
     /// <param name="cancellationToken"> Cancels waiting for other scan commands </param>
     /// <returns> A task that completes once the settings apply </returns>
-    /// <exception cref="ArgumentException"> The interval or window is not positive, or the window is longer than the interval; or the controller has no such timing, while scans run </exception>
+    /// <exception cref="ArgumentOutOfRangeException"> The interval or window is shorter than 2.5 ms or longer than 40.959375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The window is longer than the interval; nothing changed </exception>
     /// <exception cref="BleException"> The radio did not take the settings while scans run; or the adapter is lost </exception>
     public Task ConfigureAsync(BleScanParameters parameters, CancellationToken cancellationToken = default) =>
         _coordinator.ConfigureAsync(parameters, cancellationToken);
