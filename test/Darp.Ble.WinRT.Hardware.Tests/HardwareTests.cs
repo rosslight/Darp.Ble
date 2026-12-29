@@ -17,6 +17,10 @@ namespace Darp.Ble.WinRT.Hardware.Tests;
 public sealed class HardwareTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+
+    // Windows gives up a request without an answer 30 s after it was sent
+    private static readonly TimeSpan UnansweredPatience = TimeSpan.FromSeconds(45);
+
     private static readonly BleUuid ServiceUuid = BleUuid.Parse("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", null);
     private static readonly BleUuid ValueUuid = BleUuid.Parse("6E400002-B5A3-F393-E0A9-E50E24DCCA9E", null);
 
@@ -184,7 +188,10 @@ public sealed class HardwareTests
         (await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token)).ShouldBe([9]);
     }
 
-    /// <summary> Windows never cancels a read it has. The connection and the adapter wait for it, so it has to end once the session is released </summary>
+    /// <summary>
+    /// Nothing ends a read that Windows has before its answer: Windows keeps it and the link until it gives up, also once the
+    /// session is released. The connection and the adapter wait for that and report the end when it is true
+    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -213,9 +220,10 @@ public sealed class HardwareTests
         Task<byte[]> read = remote.ReadAsync(Token);
         await isReading.Task.WaitAsync(Patience, Token);
 
+        // Whichever call ends the connection has the wait
         if (isDisconnectedFirst)
-            await connection.DisconnectAsync(Token).WaitAsync(Patience, Token);
-        await windows.DisposeAsync().AsTask().WaitAsync(Patience, Token);
+            await connection.DisconnectAsync(Token).WaitAsync(UnansweredPatience, Token);
+        await windows.DisposeAsync().AsTask().WaitAsync(isDisconnectedFirst ? Patience : UnansweredPatience, Token);
 
         await Should.ThrowAsync<BleDisconnectedException>(read.WaitAsync(Patience, Token));
         (await connection.Disconnected.WaitAsync(Patience, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
