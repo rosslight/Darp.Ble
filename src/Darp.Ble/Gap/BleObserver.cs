@@ -119,11 +119,15 @@ public sealed class BleObserver
     {
         try
         {
-            return await WaitForAdvertisementsAsync(listener, cancellationToken).ConfigureAwait(false);
+            return await listener.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
             span?.Fail(e);
+            // Logged here, in the app's loop, instead of on the driver's read loop. A radio that fails ends all scans at
+            // once, so the coordinator logs that
+            if (e is BleQueueOverflowException overflow)
+                _logger.LogScanQueueOverflow(overflow.Capacity);
             throw;
         }
     }
@@ -137,26 +141,4 @@ public sealed class BleObserver
 
     /// <summary> Ends one pause; throws only what a logger throws, as failures end the scans </summary>
     internal Task ResumeAsync() => _coordinator.ResumeAsync();
-
-    private async Task<bool> WaitForAdvertisementsAsync(
-        ItemQueue<IGapAdvertisement> listener,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            return await listener.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (BleQueueOverflowException e)
-        {
-            // Logged here, in the app's loop, instead of on the driver's read loop
-            _logger.LogScanQueueOverflow(e.Capacity);
-            throw;
-        }
-        catch (BleException e)
-        {
-            _logger.LogScanFailed(e);
-            throw;
-        }
-    }
 }

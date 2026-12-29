@@ -59,10 +59,42 @@ public sealed class ReportOrderTests
             adapter.Central.ConnectAsync(Address, cancellationToken: Token).WithWatchdog()
         );
 
-        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
         await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
         // The link had come up already, and the caller never got it
         (await _central.Connection).DisposeCount.ShouldBe(1);
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanFailed_EndsTheScanWhoseRadioReportedAFailure_AndTheNextOneRuns()
+    {
+        await using BleAdapter adapter = await OpenAsync("ScanFailed");
+        ScanSession scan = await StartScanAsync(adapter);
+
+        Should.Throw<InvalidOperationException>(() => _observer.Fail(new BleException("The radio stopped")));
+
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
+        await scan.DisposeAsync();
+        await using ScanSession next = await StartScanAsync(adapter);
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanFailed_StopsTheRadioOfALostAdapter()
+    {
+        var failed = new TaskCompletionSource<BleException>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Observer = _observer, Failed = failed.Task },
+            "ScanFailed"
+        );
+        ScanSession scan = await StartScanAsync(adapter);
+        failed.SetResult(new BleException("The adapter is lost"));
+        await adapter.Closed.WithWatchdog();
+
+        await Record.ExceptionAsync(() => adapter.DisposeAsync().AsTask().WithWatchdog());
+
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
+        _observer.IsScanning.ShouldBeFalse();
         _logFailures.ShouldBe(1);
     }
 

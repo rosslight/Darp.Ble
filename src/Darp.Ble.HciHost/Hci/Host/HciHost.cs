@@ -417,7 +417,8 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <remarks>
     /// State first: every link is down, so nothing goes out any more, whoever is told. Then the owners, each on its own, so
     /// one that throws takes nothing from the others. Then what waits fails, so whoever sees that finds the owners told.
-    /// The log comes last
+    /// The host's own log comes last. An owner logs the end of what it owns when it is told, e.g. of a scan, so the app's
+    /// logger may run before the owners after it are told
     /// </remarks>
     private void OnSessionOver(Exception failure)
     {

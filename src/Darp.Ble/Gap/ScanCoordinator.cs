@@ -213,9 +213,9 @@ internal sealed class ScanCoordinator(
             }
             catch (Exception e)
             {
-                // First: the scans wait for a radio that does not start again
+                // The scans wait for a radio that does not start again. When the driver reported a failure before, e.g. as
+                // the controller was lost meanwhile, that ended them already and is logged
                 Fail(run, e);
-                _logger.LogScanFailed(e);
                 return;
             }
             // Outside the try: the radio is on, so the scans go on
@@ -252,6 +252,9 @@ internal sealed class ScanCoordinator(
             foreach (ItemQueue<IGapAdvertisement> listener in listeners)
                 listener.Complete(loss);
             await TryStopRadioAsync().ConfigureAwait(false);
+            // A run that reported its failure left no scans; these waited for a connect, or their run never reported one
+            if (loss is not null && listeners.Length > 0)
+                _logger.LogScanFailed(loss);
         }
         finally
         {
@@ -359,6 +362,8 @@ internal sealed class ScanCoordinator(
         }
     }
 
+    /// <summary> Ends every scan of the run with the error and logs it once, however many scans shared the run </summary>
+    /// <remarks> Does nothing when the run failed, was stopped or was replaced before </remarks>
     private void Fail(RadioRun run, Exception error)
     {
         ItemQueue<IGapAdvertisement>[] listeners;
@@ -373,9 +378,11 @@ internal sealed class ScanCoordinator(
         }
         foreach (ItemQueue<IGapAdvertisement> listener in listeners)
             listener.Complete(error);
+        _logger.LogScanFailed(error);
     }
 
-    /// <summary> Ends every scan with the error; only called under <see cref="_commands"/>, so no scan joins meanwhile </summary>
+    /// <summary> Ends every scan with the error and logs it; only called under <see cref="_commands"/>, so no scan joins meanwhile </summary>
+    /// <remarks> Without scans nothing is logged: their run reported its own failure before, and the caller gets this one </remarks>
     private void FailListeners(Exception error)
     {
         ItemQueue<IGapAdvertisement>[] listeners;
@@ -387,6 +394,8 @@ internal sealed class ScanCoordinator(
         }
         foreach (ItemQueue<IGapAdvertisement> listener in listeners)
             listener.Complete(error);
+        if (listeners.Length > 0)
+            _logger.LogScanFailed(error);
     }
 
     private static ItemQueue<IGapAdvertisement>[] Without(
