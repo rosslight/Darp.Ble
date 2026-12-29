@@ -353,6 +353,102 @@ public sealed class ReportOrderTests
         _logFailures.ShouldBe(1);
     }
 
+    /// <summary> The steps after it are skipped, but the radio does not stay in use </summary>
+    [Fact]
+    public async Task ALogThatThrowsWhileTheAdapterCloses_ReleasesTheDriver_AndDisposeAsyncThrowsIt()
+    {
+        var driver = new TestAdapterDriver { Broadcaster = _broadcaster };
+        BleAdapter adapter = await OpenAsync(driver, "AdvertisingCleanupFailed");
+        await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _broadcaster.Failing.Add("stop");
+
+        await Should.ThrowAsync<InvalidOperationException>(() => adapter.DisposeAsync().AsTask().WithWatchdog());
+
+        driver.DisposeCount.ShouldBe(1);
+        adapter.Closed.IsCompletedSuccessfully.ShouldBeTrue();
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ALogThatThrowsWhileASetIsDisposed_LeavesNoCallOnTheSetWaiting()
+    {
+        BleAdapter adapter = await OpenAsync("AdvertisingCleanupFailed");
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        _broadcaster.Failing.Add("stop");
+        await Should.ThrowAsync<InvalidOperationException>(() => set.DisposeAsync().AsTask().WithWatchdog());
+
+        Task later = set.StartAsync(Token);
+
+        // Nobody holds the set any more, so the call ends without waiting
+        later.IsCompleted.ShouldBeTrue();
+        await Should.ThrowAsync<ObjectDisposedException>(() => later);
+        _logFailures.ShouldBe(1);
+        // The adapter waits for the same disposal of the set
+        await Should.ThrowAsync<InvalidOperationException>(() => adapter.DisposeAsync().AsTask().WithWatchdog());
+    }
+
+    /// <summary> Closing waits for the states, on a background task whose failure nobody else sees </summary>
+    [Fact]
+    public async Task ALogThatThrowsWhileAStateIsReleased_DoesNotHoldTheAdapter_AndDisposeAsyncThrowsIt()
+    {
+        var peripheral = new TestPeripheralDriver();
+        var driver = new TestAdapterDriver { Broadcaster = _broadcaster, Peripheral = peripheral };
+        BleAdapter adapter = await OpenAsync(driver, "StateDisposeFailed");
+        peripheral.Sink.OnCentralConnected(new TestCentralConnection(peripheral, Address));
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        central.GetOrAddState(() => new FailingState());
+
+        await central.DisconnectAsync(Token).WithWatchdog();
+        await Should.ThrowAsync<InvalidOperationException>(() => adapter.DisposeAsync().AsTask().WithWatchdog());
+
+        driver.DisposeCount.ShouldBe(1);
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ALogThatThrowsWhileASimulatedPeripheralCloses_LetsTheMockOpenAgain()
+    {
+        BleAdapter? simulated = null;
+        var logs = new RecordingLoggerFactory(entry => ThrowOnce(entry, "StateDisposeFailed"));
+        var manager = new BleManager(
+            builder =>
+                builder.AddMock(mock =>
+                    mock.AddPeripheral(
+                        (peripheral, _) =>
+                        {
+                            simulated = peripheral;
+                            return peripheral.Broadcaster.StartAdvertisingAsync(
+                                AdvertisingData.Empty,
+                                TimeSpan.FromMilliseconds(100),
+                                cancellationToken: Token
+                            );
+                        }
+                    )
+                ),
+            logs
+        );
+        BleAdapterInfo info = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
+        BleAdapter adapter = await info.OpenAsync(Token);
+        IGapAdvertisement device = await adapter.Observer.ScanAsync(Token).FirstAsync(Token);
+        await adapter.Central.ConnectAsync(device.Address, cancellationToken: Token);
+        simulated.ShouldNotBeNull();
+        ConnectedCentral central = simulated.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        central.GetOrAddState(() => new FailingState());
+
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+
+        _logFailures.ShouldBe(1);
+        await using BleAdapter again = await info.OpenAsync(Token);
+    }
+
     [Fact]
     public async Task ConnectFailed_LetsTheScansGoOn()
     {
@@ -451,22 +547,29 @@ public sealed class ReportOrderTests
         );
 
     private Task<BleAdapter> OpenAsync(TestAdapterDriver driver, string? failingEvent = null) =>
-        OpenAsync(driver, entry =>
+        OpenAsync(driver, entry => ThrowOnce(entry, failingEvent));
+
+    private void ThrowOnce(RecordingLoggerFactory.Entry entry, string? failingEvent)
+    {
+        if (
+            string.Equals(entry.EventId.Name, failingEvent, StringComparison.Ordinal)
+            && Interlocked.CompareExchange(ref _logFailures, 1, 0) == 0
+        )
         {
-            if (
-                string.Equals(entry.EventId.Name, failingEvent, StringComparison.Ordinal)
-                && Interlocked.CompareExchange(ref _logFailures, 1, 0) == 0
-            )
-            {
-                throw new InvalidOperationException("Logging failed");
-            }
-        });
+            throw new InvalidOperationException("Logging failed");
+        }
+    }
 
     private async Task<BleAdapter> OpenAsync(TestAdapterDriver driver, Action<RecordingLoggerFactory.Entry> onLog)
     {
         var logs = new RecordingLoggerFactory(onLog);
         var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), logs, _time);
         return await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+    }
+
+    private sealed class FailingState : IDisposable
+    {
+        public void Dispose() => throw new IOException("The state could not be released");
     }
 
     private static async Task<BleAdapter> OpenWithServiceAsync()

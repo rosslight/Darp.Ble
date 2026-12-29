@@ -554,22 +554,53 @@ public sealed class RequestQueueTests
     }
 
     [Fact]
-    public async Task GivingUpTheOnlyEnable_EndsAStreamThatIsBeingRead()
+    public async Task AStreamIsReadOnlyOnceNotificationsAreOn_AndHasWhatCameMeanwhile()
     {
         await using BleAdapter adapter = await OpenAsync();
         (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
         using NotificationStream<byte[]> stream = characteristic.Subscribe();
-        using var givesUp = new CancellationTokenSource();
-        Task enable = characteristic.EnableNotificationsAsync(givesUp.Token);
+        Task enable = characteristic.EnableNotificationsAsync(Token);
         PendingRequest cccd = await driver.NextRequestAsync(Token);
-        Task<byte[]> reading = stream.FirstAsync(Token).AsTask();
+        cccd.Send();
 
-        await givesUp.CancelAsync();
-        cccd.Fail(new OperationCanceledException());
-        await Should.ThrowAsync<OperationCanceledException>(() => enable);
+        Task<byte[]> tooEarly = stream.FirstAsync(Token).AsTask();
+        driver.Sink.OnNotification(driver.Characteristic, [7]);
+        cccd.Answer();
+        await enable;
 
-        // Otherwise it would wait for notifications nobody turns on
-        await Should.ThrowAsync<InvalidOperationException>(() => reading.WithWatchdog());
+        await Should.ThrowAsync<InvalidOperationException>(() => tooEarly.WithWatchdog());
+        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([7]);
+    }
+
+    [Fact]
+    public async Task AnEnableThatFails_EndsTheStreamsOfAll_AlsoWhileAnotherOneWaits()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using NotificationStream<byte[]> ofFirst = characteristic.Subscribe();
+        using NotificationStream<byte[]> ofSecond = characteristic.Subscribe();
+        Task first = characteristic.EnableNotificationsAsync(Token);
+        Task second = characteristic.EnableNotificationsAsync(Token);
+        PendingRequest failing = await driver.NextRequestAsync(Token);
+        failing.Send();
+        var refusal = new GattException(GattErrorKind.NotFound, "The characteristic is gone");
+
+        failing.Fail(refusal);
+        await AnswerNextAsync(driver);
+
+        await Should.ThrowAsync<GattException>(() => first);
+        await second;
+        foreach (NotificationStream<byte[]> stream in new[] { ofFirst, ofSecond })
+        {
+            InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() =>
+                stream.FirstAsync(Token).AsTask().WithWatchdog()
+            );
+            error.InnerException.ShouldBeSameAs(refusal);
+        }
+        // Those that come afterwards are not concerned
+        using NotificationStream<byte[]> later = characteristic.Subscribe();
+        driver.Sink.OnNotification(driver.Characteristic, [7]);
+        (await later.FirstAsync(Token)).ShouldBe([7]);
     }
 
     [Theory]
@@ -612,6 +643,29 @@ public sealed class RequestQueueTests
 
         await Should.ThrowAsync<GattException>(() => again);
         await Should.ThrowAsync<InvalidOperationException>(() => reading.WithWatchdog());
+        // Whether the peripheral still sends is unknown, so a new stream takes another enable
+        using NotificationStream<byte[]> later = characteristic.Subscribe();
+        await Should.ThrowAsync<InvalidOperationException>(() => later.FirstAsync(Token).AsTask().WithWatchdog());
+    }
+
+    [Fact]
+    public async Task ADisableThatFails_LeavesTheStreamsOpen()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        Task enabling = characteristic.EnableNotificationsAsync(Token);
+        await AnswerNextAsync(driver);
+        await enabling;
+
+        Task disabling = characteristic.DisableNotificationsAsync(Token);
+        PendingRequest request = await driver.NextRequestAsync(Token);
+        request.Send();
+        request.Fail(new GattException(GattErrorKind.NotFound, "The characteristic is gone"));
+
+        await Should.ThrowAsync<GattException>(() => disabling);
+        driver.Sink.OnNotification(driver.Characteristic, [7]);
+        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([7]);
     }
 
     private static async Task AnswerNextAsync(TestConnectionDriver driver, object? result = null)

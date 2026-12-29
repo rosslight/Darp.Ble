@@ -17,14 +17,8 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
     // Copy-on-write, so delivering a notification doesn't allocate beyond each stream's copy
     private ItemQueue<byte[]>[] _queues = [];
 
-    // The queues of the streams being read. A stream is only read while notifications are on or being enabled
-    private readonly HashSet<ItemQueue<byte[]>> _reading = [];
-
     // The peripheral's CCCD as the last write left it; off when enabling failed
     private bool _isOn;
-
-    // Enables still running
-    private int _enabling;
 
     // Why the connection ended, once it did
     private DisconnectInfo? _end;
@@ -62,27 +56,17 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
             _queues = Without(_queues, queue);
     }
 
-    /// <summary> Throws unless notifications are on or being enabled; a stream that already ended can always be read to its end </summary>
-    public void StartReading(ItemQueue<byte[]> queue)
+    /// <summary> Throws unless notifications are on; a stream that already ended can always be read to its end </summary>
+    public void EnsureReadable(ItemQueue<byte[]> queue)
     {
         lock (_lock)
         {
-            if (_isOn || _enabling > 0 || queue.IsCompleted)
-            {
-                _reading.Add(queue);
+            if (_isOn || queue.IsCompleted)
                 return;
-            }
         }
         throw new InvalidOperationException(
             "Notifications are not enabled; call EnableNotificationsAsync before enumerating the stream"
         );
-    }
-
-    /// <summary> The stream is not read anymore, for now or for good </summary>
-    public void StopReading(ItemQueue<byte[]> queue)
-    {
-        lock (_lock)
-            _reading.Remove(queue);
     }
 
     /// <summary> A notification arrived; every stream gets its own copy. Called on the driver's thread </summary>
@@ -122,86 +106,36 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
     private static BleDisconnectedException? ErrorOf(DisconnectInfo info) =>
         info.Reason is DisconnectReason.LocalRequest ? null : new BleDisconnectedException(info);
 
-    private async Task SetAsync(ConnectedPeripheral connection, bool enabled, CancellationToken cancellationToken)
-    {
-        var attempt = new Attempt();
-        if (enabled)
-        {
-            lock (_lock)
-                _enabling++;
-        }
-        try
-        {
-            await connection
-                .RunAsync(
-                    GattOperation.SetNotifications(_driver.Uuid, enabled),
-                    request => WriteCccdAsync(enabled, attempt, request),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            // A request that never reached the driver still has to give up its part in enabling
-            if (enabled && !attempt.Started)
-                EndEnabling(error: null);
-        }
-    }
+    private Task SetAsync(ConnectedPeripheral connection, bool enabled, CancellationToken cancellationToken) =>
+        connection.RunAsync(
+            GattOperation.SetNotifications(_driver.Uuid, enabled),
+            request => WriteCccdAsync(enabled, request),
+            cancellationToken
+        );
 
-    private async Task WriteCccdAsync(bool enabled, Attempt attempt, GattRequest request)
+    private async Task WriteCccdAsync(bool enabled, GattRequest request)
     {
-        attempt.Started = true;
-        Exception? error = null;
+        bool isOn;
+        lock (_lock)
+            isOn = _isOn;
         try
         {
-            bool isOn;
-            lock (_lock)
-                isOn = _isOn;
             if (isOn != enabled || (enabled && _driver.NotificationsMayBeOff))
                 await _driver.SetNotificationsAsync(enabled, request).ConfigureAwait(false);
-            // The device's actual state, also when the caller gave up meanwhile
-            lock (_lock)
-                _isOn = enabled;
         }
-        catch (Exception e)
+        catch (Exception e) when (enabled && e is not OperationCanceledException)
         {
-            error = e;
             // Notifications that were on before may be off by now, which is why the driver was asked again
-            if (enabled && e is not OperationCanceledException)
-            {
-                lock (_lock)
-                    _isOn = false;
-            }
+            lock (_lock)
+                _isOn = false;
+            EndStreams(new InvalidOperationException("Enabling notifications failed", e));
             throw;
         }
-        finally
-        {
-            if (enabled)
-                EndEnabling(error);
-            else if (error is null)
-                EndStreams(new InvalidOperationException("Notifications were disabled"));
-        }
-    }
-
-    /// <summary>
-    /// One enable ended. When it was the last one and notifications are off, a stream being read would wait for nothing, so it
-    /// ends. The others end only when enabling failed: a caller that gave up says nothing about the streams of other users,
-    /// who may still enable notifications themselves
-    /// </summary>
-    private void EndEnabling(Exception? error)
-    {
-        bool gaveUp = error is null or OperationCanceledException;
-        ItemQueue<byte[]>[] ending;
+        // The device's actual state, also when the caller gave up meanwhile
         lock (_lock)
-        {
-            _enabling--;
-            if (_isOn || _enabling > 0)
-                return;
-            ending = gaveUp ? [.. _queues.Where(_reading.Contains)] : _queues;
-            _queues = gaveUp ? [.. _queues.Except(ending)] : [];
-        }
-        string message = gaveUp ? "Enabling notifications was cancelled" : "Enabling notifications failed";
-        Complete(ending, new InvalidOperationException(message, error));
+            _isOn = enabled;
+        if (!enabled)
+            EndStreams(new InvalidOperationException("Notifications were disabled"));
     }
 
     private void EndStreams(Exception error)
@@ -223,10 +157,4 @@ internal sealed class NotificationChannel(IRemoteCharacteristicDriver driver, st
 
     private static ItemQueue<byte[]>[] Without(ItemQueue<byte[]>[] queues, ItemQueue<byte[]> queue) =>
         Array.IndexOf(queues, queue) < 0 ? queues : [.. queues.Where(q => !ReferenceEquals(q, queue))];
-
-    /// <summary> Whether a CCCD request reached the driver </summary>
-    private sealed class Attempt
-    {
-        public bool Started { get; set; }
-    }
 }

@@ -87,17 +87,21 @@ internal sealed class MockAdapterDriver : IBleAdapterDriver
     /// <summary> Stops the background work, then disposes the simulated peripherals </summary>
     public async ValueTask DisposeAsync()
     {
-        var steps = new DisposalSteps();
-        steps.Run(() => _range?.Quit(this));
-        steps.Run(PeripheralDriver.Close);
-        // The work may still use the peripherals, so it ends first
-        await steps.RunAsync(CancelBackgroundWorkAsync).ConfigureAwait(false);
-        await steps.RunAsync(Background.WhenStoppedAsync).ConfigureAwait(false);
-        _closing.Dispose();
-        foreach (BleAdapter peripheral in _peripherals)
-            await steps.RunAsync(() => peripheral.DisposeAsync().AsTask()).ConfigureAwait(false);
-        steps.Run(_closed);
-        steps.ThrowIfAnyFailed();
+        try
+        {
+            _range?.Quit(this);
+            PeripheralDriver.Close();
+            // The work may still use the peripherals, so it ends first
+            await CancelBackgroundWorkAsync().ConfigureAwait(false);
+            await Background.WhenStoppedAsync().ConfigureAwait(false);
+            _closing.Dispose();
+            foreach (BleAdapter peripheral in _peripherals)
+                await peripheral.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _closed();
+        }
     }
 
     private async Task CancelBackgroundWorkAsync()

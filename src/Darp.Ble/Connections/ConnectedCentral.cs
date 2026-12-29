@@ -446,18 +446,23 @@ public sealed class ConnectedCentral
     /// <summary> Waits for the app's code, which never delays the end of the link </summary>
     private async Task ReleaseAsync(Task handlersReturned, Task notificationsEnded, ITimer slowHandlers)
     {
-        // Every step runs: disposal waits for the end of this connection
-        var steps = new DisposalSteps();
-        await steps.RunAsync(() => handlersReturned).ConfigureAwait(false);
-        await steps.RunAsync(() => slowHandlers.DisposeAsync().AsTask()).ConfigureAwait(false);
-        await steps.RunAsync(() => notificationsEnded).ConfigureAwait(false);
-        await steps.RunAsync(DisposeStatesAsync).ConfigureAwait(false);
-        _lifetime.Dispose();
-        _notificationLifetime.Dispose();
-        _handlerTurn.Dispose();
-        _notifyTurn.Dispose();
-        _released.TrySetResult();
-        steps.ThrowIfAnyFailed();
+        try
+        {
+            await handlersReturned.ConfigureAwait(false);
+            await slowHandlers.DisposeAsync().ConfigureAwait(false);
+            await notificationsEnded.ConfigureAwait(false);
+            await DisposeStatesAsync().ConfigureAwait(false);
+            _lifetime.Dispose();
+            _notificationLifetime.Dispose();
+            _handlerTurn.Dispose();
+            _notifyTurn.Dispose();
+            _released.TrySetResult();
+        }
+        catch (Exception e)
+        {
+            // Nothing but a logger, a listener or the TimeProvider throws here. Closing the adapter waits for this and tells it
+            _released.TrySetException(e);
+        }
     }
 
     private async Task CancelAsync(CancellationTokenSource lifetime)
