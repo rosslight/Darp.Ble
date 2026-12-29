@@ -21,7 +21,11 @@ public sealed class HardwareTests
     // Windows gives up a request without an answer 30 s after it was sent
     private static readonly TimeSpan UnansweredPatience = TimeSpan.FromSeconds(45);
 
+    // The release of a session ends the link after about 3 s
+    private static readonly TimeSpan LinkLinger = TimeSpan.FromSeconds(8);
+
     private static readonly BleUuid ServiceUuid = BleUuid.Parse("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", null);
+    private static readonly BleUuid AddedServiceUuid = BleUuid.Parse("6E400003-B5A3-F393-E0A9-E50E24DCCA9E", null);
     private static readonly BleUuid ValueUuid = BleUuid.Parse("6E400002-B5A3-F393-E0A9-E50E24DCCA9E", null);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -184,6 +188,92 @@ public sealed class HardwareTests
     }
 
     /// <summary>
+    /// The dongle tells Windows that its services changed, and Windows closes its objects of the ones it knew. What the next
+    /// discovery returns has to work all the same, also for a service that was there before
+    /// </summary>
+    [Fact]
+    public async Task Windows_UsesOldAndNewServices_AfterTheDongleAddedOne()
+    {
+        await using BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        await HostAsync(dongle, ServiceUuid, [42]);
+        await using AdvertisingSet set = await AdvertiseAsync(dongle, 5);
+        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 5));
+        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
+        byte[] before = await (await FindValueAsync(connection)).ReadAsync(Token);
+
+        await HostAsync(dongle, AddedServiceUuid, [43]);
+        IReadOnlyList<RemoteGattService> services = await connection.DiscoverServicesAsync(Token);
+        byte[] old = await (await FindValueAsync(services, ServiceUuid)).ReadAsync(Token);
+        byte[] added = await (await FindValueAsync(services, AddedServiceUuid)).ReadAsync(Token);
+
+        before.ShouldBe([42]);
+        old.ShouldBe([42]);
+        added.ShouldBe([43]);
+    }
+
+    /// <summary>
+    /// Once the services and the characteristics were discovered again, what the app already had goes on: the characteristic
+    /// reads and writes, and its stream gets every value once. Only a change of the services makes the app turn
+    /// notifications on again
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Windows_GoesOnWithWhatItHad_AfterItDiscoveredAgain(bool isServiceAdded)
+    {
+        await using BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        byte[] stored = [42];
+        LocalGattCharacteristic value = await HostAsync(dongle, ServiceUuid, stored);
+        await using AdvertisingSet set = await AdvertiseAsync(dongle, 6);
+        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 6));
+        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
+        RemoteGattCharacteristic remote = await FindValueAsync(connection);
+        using NotificationStream<byte[]> notifications = remote.Subscribe();
+        await using IAsyncEnumerator<byte[]> values = notifications.GetAsyncEnumerator(Token);
+        await remote.EnableNotificationsAsync(Token);
+        await value.NotifyAllAsync(new byte[] { 1 }, Token);
+        List<byte> notified = [await NextAsync(values)];
+
+        if (isServiceAdded)
+            await HostAsync(dongle, AddedServiceUuid, [43]);
+        await FindValueAsync(connection);
+        if (isServiceAdded)
+            await remote.EnableNotificationsAsync(Token);
+        byte[] read = await remote.ReadAsync(Token);
+        await remote.WriteAsync(new byte[] { 7 }, Token);
+        for (byte i = 2; i <= 5; i++)
+            await value.NotifyAllAsync(new[] { i }, Token);
+        for (var i = 2; i <= 5; i++)
+            notified.Add(await NextAsync(values));
+
+        read.ShouldBe([42]);
+        stored.ShouldBe([7]);
+        notified.ShouldBe([1, 2, 3, 4, 5]);
+    }
+
+    /// <summary> Every discovery returns new objects of Windows, and one that is not released may keep the link </summary>
+    [Fact]
+    public async Task Windows_LetsTheLinkGo_AfterItDiscoveredTwice()
+    {
+        await using BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        await HostAsync(dongle, ServiceUuid, [42]);
+        await using AdvertisingSet set = await AdvertiseAsync(dongle, 7);
+        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 7));
+        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
+        int collections = GC.CollectionCount(0);
+        await FindValueAsync(connection);
+        await FindValueAsync(connection);
+        ConnectedCentral central = dongle.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+
+        await connection.DisconnectAsync(Token);
+
+        await LinkEndsAsync(central, collections);
+    }
+
+    /// <summary>
     /// Nothing ends a read that Windows has before its answer: Windows keeps it and the link until it gives up, also once the
     /// session is released. The connection and the adapter wait for that and report the end when it is true
     /// </summary>
@@ -321,9 +411,75 @@ public sealed class HardwareTests
         return first;
     }
 
-    private static async Task<RemoteGattCharacteristic> FindValueAsync(ConnectedPeripheral connection)
+    private static async Task<RemoteGattCharacteristic> FindValueAsync(ConnectedPeripheral connection) =>
+        await FindValueAsync(await connection.DiscoverServicesAsync(Token), ServiceUuid);
+
+    private static async Task<RemoteGattCharacteristic> FindValueAsync(
+        IReadOnlyList<RemoteGattService> services,
+        BleUuid uuid
+    )
     {
-        RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
+        RemoteGattService service = services.Single(service => service.Uuid.Value == uuid.Value);
         return (await service.DiscoverCharacteristicsAsync(Token)).Single(c => c.Uuid.Value == ValueUuid.Value);
+    }
+
+    /// <summary> Adds a service with a value of the length of <paramref name="stored"/>, which holds it </summary>
+    private static async Task<LocalGattCharacteristic> HostAsync(BleAdapter adapter, BleUuid uuid, byte[] stored)
+    {
+        var service = new LocalGattServiceBuilder(uuid);
+        LocalGattCharacteristic value = service.AddCharacteristic(
+            ValueUuid,
+            GattProperty.Read | GattProperty.Write | GattProperty.Notify,
+            onRead: (_, _) => ValueTask.FromResult(stored.ToArray()),
+            onWrite: (_, written, _) =>
+            {
+                written.CopyTo(stored);
+                return ValueTask.FromResult(GattProtocolStatus.Success);
+            }
+        );
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        return value;
+    }
+
+    private static Task<AdvertisingSet> AdvertiseAsync(BleAdapter dongle, byte marker) =>
+        dongle.Broadcaster.StartAdvertisingAsync(
+            Marker(marker),
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            autoRestart: true,
+            cancellationToken: Token
+        );
+
+    /// <summary>
+    /// Fails when Windows keeps the link, and says whether a garbage collection released it: then this process left an object.
+    /// Without that, the link stays for reasons of Windows' own
+    /// </summary>
+    /// <param name="central"> Windows, as the dongle sees it </param>
+    /// <param name="collections"> The count of collections before an object could be left; one since then may have released it </param>
+    private static async Task LinkEndsAsync(ConnectedCentral central, int collections)
+    {
+        if (await EndsAsync(central))
+        {
+            if (GC.CollectionCount(0) != collections)
+                TestContext.Current.AddWarning("A garbage collection ran, so this run proves nothing");
+            return;
+        }
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        bool isReleased = await EndsAsync(central);
+        Assert.Fail($"Windows kept the link; released by a garbage collection: {isReleased}");
+    }
+
+    private static async Task<bool> EndsAsync(ConnectedCentral central)
+    {
+        await Task.WhenAny(central.Disconnected, Task.Delay(LinkLinger, Token));
+        return central.Disconnected.IsCompleted;
+    }
+
+    private static async Task<byte> NextAsync(IAsyncEnumerator<byte[]> values)
+    {
+        (await values.MoveNextAsync().AsTask().WaitAsync(Patience, Token)).ShouldBeTrue();
+        return values.Current.ShouldHaveSingleItem();
     }
 }
