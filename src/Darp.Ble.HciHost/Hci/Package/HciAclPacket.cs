@@ -42,6 +42,9 @@ internal readonly struct HciAclPacket(
     /// <summary> The actual data </summary>
     public ReadOnlyMemory<byte> DataBytes { get; } = dataBytes;
 
+    /// <summary> The bytes of the packet. The warnings about a dropped frame (2010) and an unsupported flag (2011) show them; loggers call this for the text </summary>
+    public override string ToString() => Convert.ToHexString(this.ToArrayLittleEndian());
+
     /// <inheritdoc />
     public bool TryWriteLittleEndian(Span<byte> destination) => TryWriteLittleEndian(destination, out _);
 
