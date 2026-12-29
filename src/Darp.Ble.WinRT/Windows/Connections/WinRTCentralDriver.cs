@@ -19,18 +19,21 @@ internal sealed class WinRTCentralDriver : ICentralDriver
         CancellationToken cancellationToken
     )
     {
-        BluetoothLEDevice? device = await BluetoothLEDevice
-            .FromBluetoothAddressAsync(address.Value, WinRTMapping.ToWindows(address.Type))
-            .AsTask(cancellationToken)
+        BluetoothLEDevice? device = await NativeCreation
+            .WaitAsync(
+                BluetoothLEDevice
+                    .FromBluetoothAddressAsync(address.Value, WinRTMapping.ToWindows(address.Type))
+                    .AsTask(),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (device is null)
             throw new BleConnectException(BleConnectErrorKind.Unreachable, $"Windows does not know a device {address}");
         GattSession? session = null;
         try
         {
-            session = await GattSession
-                .FromDeviceIdAsync(device.BluetoothDeviceId)
-                .AsTask(cancellationToken)
+            session = await NativeCreation
+                .WaitAsync(GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(), cancellationToken)
                 .ConfigureAwait(false);
             var active = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnStatus(GattSession sender, GattSessionStatusChangedEventArgs args)
