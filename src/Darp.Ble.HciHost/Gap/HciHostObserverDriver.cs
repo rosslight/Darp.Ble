@@ -50,14 +50,14 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         lock (_lock)
             _sink = sink;
         await _device
-            .RunAsync<HciLeSetExtendedScanParametersCommand, HciStatusResult>(
+            .Host.RunAsync<HciLeSetExtendedScanParametersCommand, HciStatusResult>(
                 scanParameters,
                 "set the scan parameters",
                 cancellationToken
             )
             .ConfigureAwait(false);
         await _device
-            .RunAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
+            .Host.RunAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
                 Enable(enabled: true),
                 "start scanning",
                 cancellationToken
@@ -69,20 +69,15 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     {
         lock (_lock)
             _sink = null;
-        try
-        {
-            await _device
-                .RunAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
-                    Enable(enabled: false),
-                    "stop scanning",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        catch (BleException e) when (e.NativeCode is null or (int)HciCommandStatus.CommandDisallowed)
-        {
-            // The controller does not scan any more. Without a status it is lost, and the scan with it
-        }
+        (CommandOutcome outcome, _) = await _device
+            .Host.RunCommandAsync<HciLeSetExtendedScanEnableCommand, HciStatusResult>(
+                Enable(enabled: false),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        // With Command Disallowed the controller does not scan any more, and a lost one took the scan with it
+        if (!outcome.IsControllerLost && !outcome.IsRefusedWith(HciCommandStatus.CommandDisallowed))
+            outcome.ThrowIfFailed("stop scanning", cancellationToken);
     }
 
     /// <summary> The type the address was last heard with, if it was heard </summary>

@@ -73,6 +73,8 @@ public sealed class AdvertisingSetOutcomeTests
     {
         using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
+        // The controller has this one set
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets, "013B200001");
         var sets = new FakeAdvertisingSets(controller);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
         sets.Refuse(FakeAdvertisingSets.Remove, HciCommandStatus.UnknownAdvertisingIdentifier);
@@ -88,6 +90,10 @@ public sealed class AdvertisingSetOutcomeTests
 
         logs.Entries.Select(entry => entry.EventId.Name)
             .ShouldNotContain(name => name == "AdvertisingCleanupFailed" || name == "AdvertisingSetCleanupFailed");
+        // Its handle is free again
+        sets.Accept();
+        await using AdvertisingSet next = await StartAsync(adapter);
+        sets.OnAir.ShouldBe([0]);
     }
 
     [Fact]
@@ -113,7 +119,8 @@ public sealed class AdvertisingSetOutcomeTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         AdvertisingSet set = await StartAsync(adapter);
         sets.Refuse(FakeAdvertisingSets.Enable, HciCommandStatus.UnspecifiedError);
-        await Should.ThrowAsync<BleException>(() => set.StopAsync(Token));
+        BleException refusal = await Should.ThrowAsync<BleException>(() => set.StopAsync(Token));
+        refusal.NativeCode.ShouldBe((int)HciCommandStatus.UnspecifiedError);
         sets.Accept();
         sets.OnAir.ShouldBe([0]);
 
@@ -130,7 +137,8 @@ public sealed class AdvertisingSetOutcomeTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         AdvertisingSet set = await CreateAsync(adapter);
         sets.Refuse(FakeAdvertisingSets.Enable, HciCommandStatus.UnspecifiedError);
-        await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
+        BleException refusal = await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
+        refusal.NativeCode.ShouldBe((int)HciCommandStatus.UnspecifiedError);
         controller.StartRecording();
 
         await set.DisposeAsync();

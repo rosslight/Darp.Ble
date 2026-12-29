@@ -226,6 +226,58 @@ public sealed class AdapterTests
         adapter.RandomAddress.ShouldBe(HciAdapter.Address);
     }
 
+    /// <summary> What becomes of the controller while it has the command it may refuse </summary>
+    public enum Loss
+    {
+        NoAnswer,
+        UnreadableAnswer,
+        PortError,
+        HardwareError,
+        BytesThatAreNoPacket,
+    }
+
+    /// <summary> Only a refusal is fine: without an answer the controller is lost, whatever the command was for </summary>
+    [Theory]
+    [InlineData(Loss.NoAnswer, true)]
+    [InlineData(Loss.UnreadableAnswer, false)]
+    [InlineData(Loss.PortError, true)]
+    [InlineData(Loss.HardwareError, true)]
+    [InlineData(Loss.BytesThatAreNoPacket, true)]
+    public async Task LosingTheControllerAtACommandItMayRefuse_FailsOpening(Loss loss, bool isTransient)
+    {
+        const HciOpCode opCode = HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length;
+        await using var controller = new FakeController();
+        controller.Hold(opCode);
+        var time = new FakeTimeProvider();
+        Task<BleAdapter> opening = HciAdapter.OpenAsync(controller, time);
+        await controller.WaitForCommandAsync(opCode);
+
+        switch (loss)
+        {
+            case Loss.NoAnswer:
+                await HciAdapter.TimeOutAsync(opening, time);
+                break;
+            case Loss.UnreadableAnswer:
+                await controller.PushAsync(HciMessage.CommandCompleteEventToHost("012420"));
+                break;
+            case Loss.PortError:
+                controller.Fail(new IOException("The port is gone"));
+                break;
+            case Loss.HardwareError:
+                await controller.PushAsync(HciMessage.EventToHost(HciEventCode.HCI_Hardware_Error, [0x01]));
+                break;
+            case Loss.BytesThatAreNoPacket:
+                controller.Fail(new InvalidH4PacketTypeException((HciPacketType)0x20, []));
+                break;
+        }
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(opening.WithWatchdog());
+        exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
+        exception.IsTransient.ShouldBe(isTransient);
+        exception.NativeCode.ShouldBeNull();
+        controller.IsClosed.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task AControllerWithoutAnyAclBuffers_FailsOpening()
     {
@@ -274,7 +326,7 @@ public sealed class AdapterTests
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(opening.WithWatchdog());
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
         exception.IsTransient.ShouldBeTrue();
-        exception.InnerException.ShouldBeOfType<TimeoutException>();
+        exception.GetBaseException().ShouldBeOfType<TimeoutException>();
     }
 
     [Theory]

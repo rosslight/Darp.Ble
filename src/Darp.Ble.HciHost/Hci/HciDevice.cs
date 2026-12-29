@@ -102,7 +102,7 @@ internal sealed class HciDevice : IAsyncDisposable
     /// <summary>Initializes the host and prepares the controller for use.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the device has been initialized.</returns>
-    /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
+    /// <exception cref="BleException">A command the host depends on failed.</exception>
     public Task InitializeAsync(CancellationToken token) => Host.ResetAsync(token);
 
     /// <summary>Attempts to retrieve an active ACL connection by its handle.</summary>

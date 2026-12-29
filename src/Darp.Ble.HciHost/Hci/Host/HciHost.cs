@@ -9,6 +9,7 @@ using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.Hci.Transport;
+using Darp.Ble.HciHost;
 using Darp.Utils.Messaging;
 using Microsoft.Extensions.Logging;
 
@@ -85,7 +86,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary>Resets the controller and applies the required host configuration.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the host is ready for use.</returns>
-    /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
+    /// <exception cref="BleException">A command the host depends on failed.</exception>
     public async Task ResetAsync(CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(Device.IsDisposed, this);
@@ -97,12 +98,12 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         try
         {
             // Reset the controller
-            await QueryCommandCompletionAsync<HciResetCommand, HciStatusResult>(default, token).ConfigureAwait(false);
+            await this.RunAsync<HciResetCommand, HciStatusResult>(default, "reset", token).ConfigureAwait(false);
 
-            HciReadLocalVersionInformationResult version = await QueryCommandCompletionAsync<
+            HciReadLocalVersionInformationResult version = await this.RunAsync<
                 HciReadLocalVersionInformationCommand,
                 HciReadLocalVersionInformationResult
-            >(default, token)
+            >(default, "read its version", token)
                 .ConfigureAwait(false);
             if (version.HciVersion < CoreVersion.BluetoothCoreSpecification42)
             {
@@ -111,15 +112,17 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 );
             }
 
-            await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciStatusResult>(
+            await this.RunAsync<HciSetEventMaskCommand, HciStatusResult>(
                     new HciSetEventMaskCommand(0x3dbff807bffb9fff),
+                    "set the event mask",
                     token
                 )
                 .ConfigureAwait(false);
             // Without LE Remote Connection Parameter Request (bit 5): this host does not answer it, and while it is
             // masked the controller answers the peer's request itself (Core Vol 6 Part B 5.1.7)
-            await QueryCommandCompletionAsync<HciLeSetEventMaskCommand, HciStatusResult>(
+            await this.RunAsync<HciLeSetEventMaskCommand, HciStatusResult>(
                     new HciLeSetEventMaskCommand(0x00000007fff7ffdf),
+                    "set the LE event mask",
                     token
                 )
                 .ConfigureAwait(false);
@@ -149,16 +152,18 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary> Reads the length and number of the ACL packets the controller can buffer for LE links </summary>
     private async Task<(ushort PacketLength, int PacketCount)> ReadAclBufferSizeAsync(CancellationToken token)
     {
-        var le = await QueryCommandCompletionAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
+        var le = await this.RunAsync<HciLeReadBufferSizeCommandV1, HciLeReadBufferSizeResultV1>(
                 default,
+                "read its LE buffer sizes",
                 token
             )
             .ConfigureAwait(false);
         if (le is { LeAclDataPacketLength: > 0, TotalNumLeAclDataPackets: > 0 })
             return (le.LeAclDataPacketLength, le.TotalNumLeAclDataPackets);
         // Zero: LE links share the BR/EDR buffers (Core Vol 4 Part E 7.8.2)
-        var shared = await QueryCommandCompletionAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(
+        var shared = await this.RunAsync<HciReadBufferSizeCommand, HciReadBufferSizeResult>(
                 default,
+                "read its buffer sizes",
                 token
             )
             .ConfigureAwait(false);
@@ -170,22 +175,21 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     /// <summary> Asks for the longest packets on new links. A controller without the LE data packet length extension refuses it; links work without it, only slower </summary>
     private async Task WriteSuggestedDefaultDataLengthAsync(CancellationToken token)
     {
-        try
-        {
-            await QueryCommandCompletionAsync<HciLeWriteSuggestedDefaultDataLengthCommand, HciStatusResult>(
-                    new HciLeWriteSuggestedDefaultDataLengthCommand
-                    {
-                        SuggestedMaxTxOctets = 251,
-                        SuggestedMaxTxTime = 2120,
-                    },
-                    token
-                )
-                .ConfigureAwait(false);
-        }
-        catch (HciCommandFailedException)
-        {
-            // Whatever the reason, the setup goes on without it
-        }
+        (CommandOutcome outcome, _) = await RunCommandAsync<
+            HciLeWriteSuggestedDefaultDataLengthCommand,
+            HciStatusResult
+        >(
+                new HciLeWriteSuggestedDefaultDataLengthCommand
+                {
+                    SuggestedMaxTxOctets = 251,
+                    SuggestedMaxTxTime = 2120,
+                },
+                token
+            )
+            .ConfigureAwait(false);
+        // Whatever the reason of a refusal, the setup goes on without it
+        if (outcome.Result is not CommandResult.Refused)
+            outcome.ThrowIfFailed("set the suggested data length", token);
     }
 
     /// <summary> Sends a command the controller answers once it is done </summary>
@@ -255,27 +259,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             }
         }
         return outcome;
-    }
-
-    /// <summary> For the setup, which fails as a whole: sends a command and throws unless the controller accepts it </summary>
-    /// <param name="command"> The command to be sent </param>
-    /// <param name="cancellationToken"> The cancellation token to cancel the operation </param>
-    /// <typeparam name="TCommand"> The type of the command </typeparam>
-    /// <typeparam name="TResponse"> The type of the parameters of the response packet </typeparam>
-    /// <returns> The parameters of the response packet, of a command the controller accepted </returns>
-    public async Task<TResponse> QueryCommandCompletionAsync<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
-    >(TCommand command, CancellationToken cancellationToken)
-        where TCommand : IHciCommand
-        where TResponse : IBinaryReadable<TResponse>
-    {
-        (CommandOutcome outcome, TResponse? answer) = await RunCommandAsync<TCommand, TResponse>(
-                command,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        return outcome.IsAccepted && answer is not null ? answer : throw outcome.ToException(cancellationToken);
     }
 
     /// <summary>

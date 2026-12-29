@@ -143,6 +143,38 @@ public sealed class CancelledConnectTests
         controller.Commands.Contains(HciOpCode.HCI_LE_Create_Connection_Cancel).ShouldBe(isTakenBack);
     }
 
+    [Fact]
+    public async Task CancellingWhileTheSessionEnds_BeforeTheCommandIsSent_IsACancellationWithTheLossAsItsCause()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        await using var controller = new FakeController();
+        var isArmed = false;
+        // The log of the command runs right before it is sent
+        using var logs = new RecordingLoggerFactory(entry =>
+        {
+            if (!isArmed || !entry.Message.Contains("Create_Connection", StringComparison.OrdinalIgnoreCase))
+                return;
+            isArmed = false;
+            controller.Fail(new IOException("The port is gone"));
+            cancel.Cancel();
+        });
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
+        isArmed = true;
+
+        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token);
+        // Awaited itself afterwards: waiting for a cancelled task through another one loses the cause
+        await Testing.Watchdog.UntilAsync(() => connecting.IsCompleted);
+        OperationCanceledException exception = (await Record.ExceptionAsync(() => connecting))
+            .ShouldBeAssignableTo<OperationCanceledException>()
+            .ShouldNotBeNull();
+
+        isArmed.ShouldBeFalse();
+        exception.CancellationToken.ShouldBe(cancel.Token);
+        exception.InnerException.ShouldBeOfType<BleConnectException>().Kind.ShouldBe(BleConnectErrorKind.Unreachable);
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        logs.Entries.Count(entry => entry.EventId.Id == 1307).ShouldBe(1);
+    }
+
     /// <summary> Nobody knows then whether the attempt ended at the controller </summary>
     [Theory]
     [InlineData("010E2000", false)]

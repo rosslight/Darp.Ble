@@ -147,6 +147,33 @@ public sealed class CentralTests
         ]);
     }
 
+    /// <summary> The caller gave up while the controller had the command, which connected all the same </summary>
+    [Fact]
+    public async Task ALinkThatComesUpWithTheLateAnswer_IsTakenDown()
+    {
+        await using var controller = new FakeController();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
+        {
+            cancel.Cancel();
+            return
+            [
+                FakeController.CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1),
+                HciAdapter.ConnectionComplete(Handle),
+            ];
+        });
+        // Command Disallowed: there is nothing to cancel any more
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Create_Connection_Cancel, "010E200C");
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+
+        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(() =>
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token)
+        );
+
+        exception.InnerException.ShouldBeNull();
+        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
+    }
+
     [Fact]
     public async Task ALinkThatCameUpWhileCancelling_IsTakenDown()
     {

@@ -28,14 +28,13 @@ public sealed class RefusedCommandTests
         await using var transport = new H4TransportLayer(new MinimalController(), null);
         await using HciDevice device = await OpenAsync(transport, hasLogger ? NullLoggerFactory.Instance : null);
 
-        HciException failure = await Should.ThrowAsync<HciException>(() =>
-            device
-                .Host.QueryCommandCompletionAsync<UnencodableCommand, HciStatusResult>(default, Token)
-                .WaitAsync(TimeSpan.FromSeconds(10), Token)
-        );
+        (CommandOutcome outcome, _) = await device
+            .Host.RunCommandAsync<UnencodableCommand, HciStatusResult>(default, Token)
+            .WaitAsync(TimeSpan.FromSeconds(10), Token);
 
-        failure.InnerException.ShouldBeOfType<HciException>().Message.ShouldContain("could not be encoded");
-        (await device.Host.Over.WaitAsync(TimeSpan.FromSeconds(10), Token)).ShouldBeSameAs(failure.InnerException);
+        outcome.Result.ShouldBe(CommandResult.Unanswered);
+        outcome.Cause.ShouldBeOfType<HciException>().Message.ShouldContain("could not be encoded");
+        (await device.Host.Over.WaitAsync(TimeSpan.FromSeconds(10), Token)).ShouldBeSameAs(outcome.Cause);
     }
 
     /// <summary> The log of a command encodes it too, which is only for those who read it </summary>
@@ -59,7 +58,7 @@ public sealed class RefusedCommandTests
         HciSettings settings = HciSettings.Default with { CommandTimeout = TimeSpan.FromSeconds(2) };
         var device = new HciDevice(transport, 0xC0FFEEC0FFEE, settings, TimeProvider.System, loggerFactory);
         // The controller knows no command the setup needs, but once it was reset it answers
-        await Should.ThrowAsync<HciCommandFailedException>(() => device.InitializeAsync(Token));
+        await Should.ThrowAsync<BleException>(() => device.InitializeAsync(Token));
         return device;
     }
 
