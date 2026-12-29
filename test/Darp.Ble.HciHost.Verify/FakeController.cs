@@ -171,6 +171,9 @@ internal sealed class FakeController : ITransportLayer
         return delivered.Task;
     }
 
+    /// <summary> Hands a message to the host on the calling thread, without recording it, e.g. to measure what the host does. Only while nothing else is on its way to the host </summary>
+    public void Receive(HciMessage message) => _onReceived?.Invoke(new HciPacket(message.Type, message.PduBytes));
+
     /// <summary> Reports ACL packets of a link as sent, which frees the controller's buffers </summary>
     public Task CompletePacketsAsync(ushort connectionHandle, ushort count = 1) =>
         PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(connectionHandle, count));
