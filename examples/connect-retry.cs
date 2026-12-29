@@ -85,7 +85,7 @@ try
             await foreach (HeartRateMeasurement measurement in stream.WithCancellation(stop.Token))
                 Console.WriteLine($"Heart rate: {measurement.Value} bpm");
         }
-        catch (BleDisconnectedException e) when (e.IsTransient)
+        catch (BleDisconnectedException e) when (e.IsTransient && e.Info.Reason is not DisconnectReason.TransportLost)
         {
             // The link was lost, not ended by this app; an app that only holds the connection awaits Disconnected instead
             Console.WriteLine($"Link lost: {e.Info.Reason}; reconnecting");
@@ -95,6 +95,14 @@ try
 catch (OperationCanceledException) when (stop.IsCancellationRequested)
 {
     Console.WriteLine("Stopped");
+}
+// The link can end with the adapter before Closed completes
+catch (BleException e)
+    when (adapter.Closed.IsCompleted || e is BleDisconnectedException { Info.Reason: DisconnectReason.TransportLost })
+{
+    // No retry helps: an app that goes on disposes the adapter and opens it again
+    Console.Error.WriteLine($"The adapter was lost: {e.Message}");
+    return 1;
 }
 return 0;
 
@@ -125,5 +133,8 @@ static async Task<ConnectedPeripheral> ConnectWithRetryAsync(
             Console.WriteLine($"Attempt {attempt} timed out");
         }
         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+        // The adapter may have been lost meanwhile, also while the attempt timed out
+        if (central.Adapter.Closed.IsCompleted && await central.Adapter.Closed is { } loss)
+            throw loss;
     }
 }

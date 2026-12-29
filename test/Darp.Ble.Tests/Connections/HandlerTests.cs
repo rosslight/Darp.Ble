@@ -196,6 +196,52 @@ public sealed class HandlerTests
     }
 
     [Fact]
+    public async Task ARequestThatWaitsForItsTurn_IsCancelledWithTheConnection_AndItsHandlerNeverRuns()
+    {
+        var handled = new List<byte>();
+        var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Ignores its token, so it holds the turn until the test releases it
+        (BleAdapter adapter, TestPeripheralDriver driver) = await OpenTestAsync(
+            async (value, _) =>
+            {
+                handled.Add(value);
+                firstRunning.TrySetResult();
+                await releaseFirst.Task;
+            }
+        );
+        TestCentralConnection central = Connect(driver);
+        Task first = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 1 });
+        Task second = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 2 });
+        await firstRunning.Task.WithWatchdog();
+
+        driver.Sink.OnCentralDisconnected(central, new DisconnectInfo(DisconnectReason.RemoteRequest));
+
+        await Should.ThrowAsync<OperationCanceledException>(() => second.WithWatchdog());
+        releaseFirst.SetResult();
+        await first.WithWatchdog();
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        handled.ShouldBe([1]);
+    }
+
+    [Fact]
+    public async Task ACancellationOfTheAppsOwn_IsAFailedHandler_AndTheNextRequestRuns()
+    {
+        (BleAdapter adapter, TestPeripheralDriver driver) = await OpenTestAsync(
+            (value, _) => value is 1 ? throw new OperationCanceledException("The app gave up") : Task.CompletedTask
+        );
+        await using BleAdapter _ = adapter;
+        TestCentralConnection central = Connect(driver);
+
+        GattException exception = await Should.ThrowAsync<GattException>(() =>
+            driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 1 }).WithWatchdog()
+        );
+
+        exception.AttStatus.ShouldBe(GattProtocolStatus.UnlikelyError);
+        await driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 2 }).WithWatchdog();
+    }
+
+    [Fact]
     public async Task AHandlerThatBlocksForOneCentral_DoesNotDelayAnotherCentral()
     {
         var blocked = new TaskCompletionSource<byte[]>();
@@ -305,6 +351,30 @@ public sealed class HandlerTests
         ConnectedPeripheral connection = await central.Central.ConnectAsync(address, cancellationToken: Token);
         RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
         return (await service.DiscoverCharacteristicsAsync(Token)).Single();
+    }
+
+    private static TestCentralConnection Connect(TestPeripheralDriver driver)
+    {
+        var central = new TestCentralConnection(driver, new BleAddress(BleAddressType.Public, (UInt48)1));
+        driver.Sink.OnCentralConnected(central);
+        return central;
+    }
+
+    /// <summary> As below, with one characteristic whose writes of one byte go to the handler </summary>
+    private static async Task<(BleAdapter Adapter, TestPeripheralDriver Driver)> OpenTestAsync(
+        Func<byte, CancellationToken, Task> onWrite
+    )
+    {
+        var driver = new TestPeripheralDriver();
+        BleAdapter adapter = await OpenTestAsync(driver);
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        service.AddCharacteristic(ValueUuid, GattProperty.Write, onWrite: async (_, value, ct) =>
+        {
+            await onWrite(value.Span[0], ct);
+            return GattProtocolStatus.Success;
+        });
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        return (adapter, driver);
     }
 
     /// <summary> Opens an adapter whose centrals the test plays itself </summary>

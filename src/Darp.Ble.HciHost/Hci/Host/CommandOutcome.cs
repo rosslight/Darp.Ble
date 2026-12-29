@@ -10,7 +10,7 @@ internal enum CommandResult
     /// <summary> The controller accepted it </summary>
     Accepted,
 
-    /// <summary> The controller refused it, so it had no effect </summary>
+    /// <summary> The controller refused it. What it was to replace may be gone all the same, e.g. the earlier advertising data </summary>
     Refused,
 
     /// <summary> Not sent: its caller cancelled it first </summary>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Diagnostics;
@@ -416,8 +417,9 @@ internal sealed class RequestQueue
         }
         _sendOrder.Release();
         EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
+        // Keeps the stack of the driver's failure
         if (error is not null)
-            throw error;
+            ExceptionDispatchInfo.Throw(error);
     }
 
     /// <summary> Waits for the driver's task, then gives up the request's turn and ends its span, before the caller learns the result </summary>

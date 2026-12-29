@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
@@ -673,6 +674,35 @@ public sealed class RequestQueueTests
         next.Answer(new byte[] { 3 });
 
         (await read).ShouldBe([3]);
+    }
+
+    [Fact]
+    public async Task AWriteWithoutResponseTheDriverRefusesLater_KeepsTheStackOfTheDriver()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic characteristic, TestConnectionDriver driver) = await DiscoverAsync(adapter);
+        Task write = characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask();
+        IOException refusal = RefuseInTheDriver();
+        (await driver.NextRequestAsync(Token)).Fail(refusal);
+
+        IOException exception = await Should.ThrowAsync<IOException>(() => write.WithWatchdog());
+
+        exception.ShouldBeSameAs(refusal);
+        exception.StackTrace.ShouldNotBeNull().ShouldContain(nameof(RefuseInTheDriver));
+    }
+
+    /// <summary> A failure that was thrown, so it has a stack </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IOException RefuseInTheDriver()
+    {
+        try
+        {
+            throw new IOException("The backend refused the packet");
+        }
+        catch (IOException e)
+        {
+            return e;
+        }
     }
 
     [Fact]
