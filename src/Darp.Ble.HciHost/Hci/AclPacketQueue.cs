@@ -108,7 +108,9 @@ internal sealed class AclPacketQueue
         lock (_lock)
         {
             _links.Add(link);
-            _ticks.Change(TickInterval, Timeout.InfiniteTimeSpan);
+            // With other links the timer runs already, and links that come and go must not put its next tick off
+            if (_links.Count is 1)
+                _ticks.Change(TickInterval, Timeout.InfiniteTimeSpan);
         }
         return link;
     }

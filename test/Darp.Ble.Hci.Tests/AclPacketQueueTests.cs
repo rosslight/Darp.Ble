@@ -211,11 +211,11 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _reported.ShouldBe([Stalled]);
     }
 
-    /// <summary> The stall counts from the last progress, not from when the other link starts to wait </summary>
+    /// <summary> The stall counts from the last progress, not from when the other link comes up or starts to wait </summary>
     [Fact]
     public void ALinkThatStalledEarlier_IsReportedWithTheNextTick_OnceAnotherLinkWaits()
     {
-        AclPacketQueue queue = CreateQueue(buffers: 3, Stalled, Healthy);
+        AclPacketQueue queue = CreateQueue(buffers: 3, Stalled);
         Fill(queue, Stalled, 3);
         _time.Run(TimeSpan.FromMinutes(5));
         // Nobody else needs the buffers yet, also not the frames of the link itself
@@ -223,6 +223,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _time.Run(StallTimeout);
         _reported.ShouldBeEmpty();
 
+        AddLink(queue, Healthy, () => _reported.Add(Healthy));
         Post(queue, Healthy, [0x02]);
         _time.Run(TimeSpan.FromSeconds(1));
 
@@ -406,6 +407,43 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets[^1].ShouldBe(((ushort)3, "First:31"));
     }
 
+    /// <summary> The other link comes and goes more often than the timer ticks </summary>
+    [Fact]
+    public void AStalledLink_IsReportedInTime_WhileAnotherLinkComesAndGoes()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+        TimeSpan visit = TimeSpan.FromMilliseconds(500);
+
+        for (TimeSpan passed = TimeSpan.Zero; passed < StallTimeout; passed += visit)
+        {
+            _reported.ShouldBeEmpty();
+            AddLink(queue, 3, () => { });
+            _time.Run(visit);
+            Flush(queue, 3, new IOException("The link is down"));
+        }
+
+        _reported.ShouldBe([Stalled]);
+    }
+
+    [Fact]
+    public void TheTimer_OnlyRunsWhileThereIsALink()
+    {
+        var time = new CountingTimeProvider();
+        var queue = new AclPacketQueue(_transport, MaxPacketSize, 1, time, onTransportFailed: _ => { });
+        _queue = queue;
+        AddLink(queue, Healthy, () => { });
+        time.Run(TimeSpan.FromSeconds(10));
+        time.Ticks.ShouldBe(10);
+
+        Flush(queue, Healthy, new IOException("The link is down"));
+        time.Run(TimeSpan.FromMinutes(1));
+
+        // The tick that was due already finds no link
+        time.Ticks.ShouldBe(11);
+    }
+
     [Fact]
     public void AClosedQueue_ReportsNoStalledLink()
     {
@@ -420,7 +458,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _reported.ShouldBeEmpty();
     }
 
-    /// <summary> Taking a link down can fail, and the others still need its buffers </summary>
+    /// <summary> Until it is flushed: taking a link down may last longer than the limit </summary>
     [Fact]
     public void ALinkThatStaysUpStalled_IsReportedAgain()
     {
@@ -811,6 +849,24 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
                 }),
             ],
         };
+
+    /// <summary> Counts how often a timer fired </summary>
+    private sealed class CountingTimeProvider : FakeTimeProvider
+    {
+        public int Ticks { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(
+                s =>
+                {
+                    Ticks++;
+                    callback(s);
+                },
+                state,
+                dueTime,
+                period
+            );
+    }
 
     /// <summary> Runs the timers on other threads, as the clock of the system does </summary>
     private sealed class BackgroundTimeProvider : FakeTimeProvider
