@@ -50,6 +50,20 @@ public sealed class CommandFlowTests
             .ShouldBe([HciPacketType.HciEvent, HciPacketType.HciCommand, HciPacketType.HciEvent]);
     }
 
+    /// <summary> An answer that a dongle still had for an earlier session says nothing about the room for the reset </summary>
+    [Fact]
+    public async Task NoRoomReportedBeforeTheReset_DoesNotHoldItBack()
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), null);
+        device.Host.Commands.OnAnswer(HciOpCode.HCI_LE_Set_Random_Address, 0, HciCommandStatus.Success, []);
+
+        Task opening = device.InitializeAsync(Token);
+
+        controller.Commands.FirstOrDefault().ShouldBe(HciOpCode.HCI_Reset);
+        await opening.WithWatchdog();
+    }
+
     [Fact]
     public async Task TheTimeForAnAnswer_StartsWhenTheCommandIsSent_NotWhenItsTurnCame()
     {
@@ -333,7 +347,7 @@ public sealed class CommandFlowTests
             .Host.SendCommandAsync(
                 new SetRandomAddress(1),
                 link: null,
-                static parameters => (HciCommandStatus)parameters[0],
+                static _ => true,
                 _ => order.Add("answer"),
                 Token
             )

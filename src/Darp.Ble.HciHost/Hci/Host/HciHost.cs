@@ -37,10 +37,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     // Only the setup writes it, before any command that leads to a link
     private volatile bool _isSetUp;
 
-    // Packets before the reset are ignored. Only the transport's thread uses it, and sets it with the answer to the
-    // reset, so that nothing the controller sends right behind that answer is lost
-    private bool _isResetDone;
-
     private readonly TaskCompletionSource<Exception> _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // The end of a session that nothing went wrong in
@@ -201,19 +197,13 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TAnswer
     >(TCommand command, CancellationToken cancellationToken)
         where TCommand : IHciCommand
-        where TAnswer : ICommandStatusResult, IBinaryReadable<TAnswer>
+        where TAnswer : IBinaryReadable<TAnswer>
     {
         TAnswer? answer = default;
         CommandOutcome outcome = await SendCommandAsync(
                 command,
                 link: null,
-                parameters =>
-                {
-                    if (!TAnswer.TryReadLittleEndian(parameters, out TAnswer? read))
-                        return null;
-                    answer = read;
-                    return read.Status;
-                },
+                parameters => TAnswer.TryReadLittleEndian(parameters, out answer),
                 onAnswered: null,
                 cancellationToken
             )
@@ -278,7 +268,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
     >(TCommand command, CancellationToken cancellationToken)
         where TCommand : IHciCommand
-        where TResponse : ICommandStatusResult, IBinaryReadable<TResponse>
+        where TResponse : IBinaryReadable<TResponse>
     {
         (CommandOutcome outcome, TResponse? answer) = await RunCommandAsync<TCommand, TResponse>(
                 command,
@@ -301,8 +291,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     )
         where T : IHciEvent<T>
     {
-        if (opCode is HciOpCode.HCI_Reset)
-            _isResetDone = true;
         // Before the log: a failing one must not hide what the controller did
         bool isExpected = Commands.OnAnswer(opCode, numHciCommandPackets, status, parameters);
         // An answer that cannot be read ended the session, and everyone is told of that before the log
@@ -414,20 +402,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 break;
             case { PacketType: HciPacketType.HciAclData }
                 when HciAclPacket.TryReadLittleEndian(packet.Pdu, out HciAclPacket x):
-                if (!_isResetDone)
-                {
-                    using (_logger?.ForContext("PacketPayload", x.DataBytes.ToArray()))
-                    {
-                        _logger?.LogAttPacketTransmissionWarning(
-                            "Controller",
-                            "Host",
-                            "UNKNOWN",
-                            x.ConnectionHandle,
-                            "ignored because the host was not reset yet!"
-                        );
-                    }
-                    break;
-                }
                 if (!Device.TryGetConnection(x.ConnectionHandle, out AclConnection? connection))
                 {
                     // A link's connection event comes before its data and its end after it
@@ -506,26 +480,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 or HciEventCode.HCI_Disconnection_Complete
                 or HciEventCode.HCI_Number_Of_Completed_Packets;
 
-    /// <summary> Whether the event answers the reset, also when the controller refuses it with a Command Status </summary>
-    private static bool IsAnswerToReset(HciPacketEvent packet) =>
-        packet.EventCode switch
-        {
-            HciEventCode.HCI_Command_Complete => HciCommandCompleteEvent.TryReadLittleEndian(
-                packet.DataBytes.Span,
-                out var complete
-            )
-                && complete.CommandOpCode is HciOpCode.HCI_Reset,
-            HciEventCode.HCI_Command_Status => HciCommandStatusEvent.TryReadLittleEndian(
-                packet.DataBytes.Span,
-                out var status
-            )
-                && status.CommandOpCode is HciOpCode.HCI_Reset,
-            _ => false,
-        };
-
     private void OnReceivedHciEventPacket(HciPacketEvent packet)
     {
-        if ((!_isResetDone && !IsAnswerToReset(packet)) || (!_isSetUp && IsOfALink(packet)))
+        if (!_isSetUp && IsOfALink(packet))
         {
             using (_logger?.ForContext("PacketPayload", packet.DataBytes.ToArray()))
             {
@@ -640,10 +597,13 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     private void LogCommandHostToController<T>(HciCommandPacket<T> packet)
         where T : IHciCommand
     {
-        using (_logger?.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
-        using (_logger?.ForContext("@Packet", packet.Data))
+        // Encoding it for the log is only worth it when somebody reads it
+        if (_logger?.IsEnabled(LogLevel.Trace) is not true)
+            return;
+        using (_logger.ForContext("PacketPayload", packet.ToArrayLittleEndian()))
+        using (_logger.ForContext("@Packet", packet.Data))
         {
-            _logger?.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
+            _logger.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
     }
 

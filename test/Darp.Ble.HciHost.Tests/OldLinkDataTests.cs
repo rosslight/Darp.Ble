@@ -192,7 +192,7 @@ public sealed class OldLinkDataTests
         var wasWaiting = false;
         await using CancellationTokenRegistration _ = old.DisconnectToken.Register(() =>
         {
-            reason = old.LastDisconnectionReason;
+            reason = old.Ended.IsCompletedSuccessfully ? old.Ended.Result.Reason : null;
             wasWaiting = !waiting.IsCompleted;
         });
         controller.Answer(HciOpCode.HCI_Disconnect, _ =>

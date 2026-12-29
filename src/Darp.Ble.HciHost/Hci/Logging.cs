@@ -158,21 +158,6 @@ internal static partial class Logging
     );
 
     [LoggerMessage(
-        EventId = 2009,
-        EventName = "AttPacketTransmissionWarning",
-        Level = LogLevel.Warning,
-        Message = "{Source} to {Destination}: [0x{ConnectionHandle:X3}]: {PacketName} {Message}"
-    )]
-    public static partial void LogAttPacketTransmissionWarning(
-        this ILogger logger,
-        string source,
-        string destination,
-        string packetName,
-        ushort connectionHandle,
-        string message
-    );
-
-    [LoggerMessage(
         EventId = 2010,
         EventName = "L2CapFrameDropped",
         Level = LogLevel.Warning,

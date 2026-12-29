@@ -100,9 +100,6 @@ internal sealed class AclConnection : IDisposable
     /// <summary>Gets a token that is canceled when the connection is disconnected; valid after the connection was disposed too.</summary>
     public CancellationToken DisconnectToken { get; }
 
-    /// <summary>Gets the last disconnection reason reported by the controller, if available.</summary>
-    public HciCommandStatus? LastDisconnectionReason { get; private set; }
-
     /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
     public TimeSpan SupervisionTimeout { get; internal set; }
 
@@ -143,7 +140,6 @@ internal sealed class AclConnection : IDisposable
     /// <summary> The link is down; only the host calls this, once </summary>
     internal void End(LinkEnd end)
     {
-        LastDisconnectionReason = end.Reason;
         // Controllers differ in what they report when the peer never acknowledges the disconnect: 0x16 or 0x22. With any other
         // reason the link ended by itself first
         bool isEndedByHost = end.Reason is HciCommandStatus.ConnectionTerminatedByLocalHost or LlResponseTimeout;
@@ -236,9 +232,6 @@ internal sealed class AclConnection : IDisposable
         _disconnectSource.Dispose();
         _subscription.Dispose();
     }
-
-    internal HciConnectionDisconnectedException CreateDisconnectedException(string operation) =>
-        new(ConnectionHandle, operation, LastDisconnectionReason);
 }
 
 internal sealed partial class AclConnectionSubscription(AclConnection connection)
