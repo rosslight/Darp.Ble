@@ -108,6 +108,35 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:0203"]);
     }
 
+    /// <summary> The unfinished frame is the one that is lost, also when the packet that replaces it holds a whole one </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("03")]
+    [InlineData("0300400001")]
+    public void AWholeFrameInOnePacket_ReplacesAFrameThatWasNeverFinished(string unfinished)
+    {
+        Start(unfinished);
+        Start("0100400002");
+        // Continues neither of the two
+        Continue("03");
+        Start("0100400004");
+
+        _received.Pdus.ShouldBe(["0040:02", "0040:04"]);
+    }
+
+    /// <summary> A first packet with less than its header announces waits for the rest, however little is missing </summary>
+    [Theory]
+    [InlineData("02004000", "0102")]
+    [InlineData("0200400001", "02")]
+    public void AFirstPacketThatAnnouncesMoreThanItHolds_IsNoWholeFrame(string first, string rest)
+    {
+        Start(first);
+        _received.Pdus.ShouldBeEmpty();
+
+        Continue(rest);
+        _received.Pdus.ShouldBe(["0040:0102"]);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("02")]
@@ -279,6 +308,19 @@ public sealed class L2CapAssemblerTests
         Start("0100400002");
 
         _received.Pdus.ShouldBe(["0040:01", "0040:02"]);
+    }
+
+    /// <summary> The frame is over before the receivers get it, so nothing that comes later can continue it </summary>
+    [Fact]
+    public void AReceiverThatThrows_LeavesNoFrameOpen()
+    {
+        using IDisposable failing = _assembler.Subscribe(new FailingSink());
+        Should.Throw<InvalidOperationException>(() => Start("0100400001"));
+        failing.Dispose();
+
+        Continue("0100400002");
+
+        _received.Pdus.ShouldBe(["0040:01"]);
     }
 
     private void Start(string hexBytes, PacketBoundaryFlag flag = PacketBoundaryFlag.FirstAutoFlushable) =>

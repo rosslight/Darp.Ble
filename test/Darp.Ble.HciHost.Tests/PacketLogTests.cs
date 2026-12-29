@@ -142,8 +142,8 @@ public sealed class PacketLogTests
     }
 
     /// <summary>
-    /// The two packets that come most often on a link. Parsing them and delivering the value takes 208 and 64 bytes,
-    /// preparing their log another 328 and 488
+    /// The two packets that come most often on a link. Parsing them and delivering the value takes 152 and 64 bytes,
+    /// preparing their log another 328 and 488, copying the notification out of its packet once more another 56
     /// </summary>
     [Fact]
     public async Task AReceivedPacket_AllocatesNothingForThePacketLog_WhileNobodyLogs()
@@ -166,7 +166,7 @@ public sealed class PacketLogTests
         HciMessage notification = Notification(new byte[20]);
         HciMessage completedPackets = HciMessages.HciNumberOfCompletedPacketsEvent(Handle);
 
-        MeasureAllocations(controller, notification).ShouldBeLessThan(300);
+        MeasureAllocations(controller, notification).ShouldBeLessThan(180);
         MeasureAllocations(controller, completedPackets).ShouldBeLessThan(150);
     }
 

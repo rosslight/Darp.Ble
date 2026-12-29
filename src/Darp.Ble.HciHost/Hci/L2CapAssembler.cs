@@ -80,12 +80,20 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
             LogDropped("it is longer than its header announces", assembledLength, packet);
             return;
         }
-        _frame.AddRange(fragment);
         if (length < frameLength)
+        {
+            _frame.AddRange(fragment);
             return;
-        _hasStarted = false;
-        ReadOnlySpan<byte> frame = _frame.ToArray();
+        }
+        // Most frames come in one packet and go on from there. A subscriber gets a span, so it copies what it keeps
+        ReadOnlySpan<byte> frame = fragment;
+        if (_frame.Count > 0)
+        {
+            _frame.AddRange(fragment);
+            frame = _frame.ToArray();
+        }
         // Before the subscribers run, so one that throws does not leave the frame behind
+        _hasStarted = false;
         _frame.Clear();
         ushort channelId = BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]);
         PublishL2CapPdu(new L2CapPdu(channelId, frame[HeaderLength..]));
