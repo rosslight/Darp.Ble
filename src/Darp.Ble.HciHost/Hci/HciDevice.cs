@@ -143,18 +143,14 @@ internal sealed class HciDevice : IAsyncDisposable
         // A failed or cancelled attempt has no connection
         if (evt.Status is not HciCommandStatus.Success)
             return;
-        LinkParameters parameters = LinkParameters.FromUnits(
-            evt.ConnectionInterval,
-            evt.PeripheralLatency,
-            evt.SupervisionTimeout
-        );
+        TimeSpan supervisionTimeout = TimeSpan.FromMilliseconds(evt.SupervisionTimeout * 10L);
         var connection = new AclConnection(
             this,
             evt.ConnectionHandle,
             Address,
             evt.PeerAddress,
             evt.Role,
-            parameters,
+            supervisionTimeout,
             _loggerFactory
         );
         bool isAdded = _connections.TryAdd(evt.ConnectionHandle, connection);

@@ -20,24 +20,11 @@ using HciHost = Darp.Ble.Hci.Host.HciHost;
 /// reported while a frame of another link waits for a buffer. This queue ends no links: whoever owns the link takes it
 /// down, and <see cref="Flush"/> frees the buffers.
 /// <para/>
-/// A link stalled when the controller completed none of its packets for its <see cref="StallLimit"/>. The limit covers the
-/// interval and latency of the link and packets sent over the air in several parts. It does not cover parts that are sent
-/// again and again: a link whose packets do not get through for that long takes no data, whatever the cause.
-/// <para/>
-/// The process may stand still, e.g. in a debugger or in standby, while the controller goes on, and what it completed is
-/// only known once its waiting events are handled. So the queue looks at the links every <see cref="LookInterval"/> while
-/// the controller holds packets, and a look counts no more than that, however late it comes. A link is reported once
-/// <see cref="LooksToReport"/> looks in a row found it over its limit, so there is time to handle the events. A late look
-/// tells of a pause and reports nothing, unless <see cref="LateLooksToReport"/> found the same: then the threads of the
-/// process are busy, and the link did stall. A stalled link is reported two to three intervals after its limit if the
-/// looks are on time. In a busy process they are not, and as each counts one interval at most, the limit and the looks
-/// after it take longer in proportion to how late they come. A pause delays the report by its length.
-/// <para/>
-/// A link that works is still reported in two cases. The first is that only the thread that reads the events is blocked,
-/// e.g. by a logger, for longer than the limit. In the second, the process stands still several times in a row, with too
-/// little time in between to handle a single event. The queue counts looks and not the time the process ran. So if the
-/// link was already silent for nearly its whole limit, six long pauses are enough, or three if the last one is so short
-/// that its look is on time (up to <see cref="MaxLookInterval"/>). Each further pause makes up for one second of silence.
+/// A link stalled when <see cref="StallTicks"/> ticks in a row found that the controller holds packets of it and completed
+/// none meanwhile. That assumes that a link which works completes a packet in this time. A full packet may go out in parts
+/// of 27 bytes, one for each time the peer listens (Core Vol 6 Part B 4.5.10), so a peer that listens less often than about
+/// every 1.7 s can be reported although its link works. Ticks are counted and not time, so a pause of the process, e.g. in
+/// a debugger, counts as one.
 /// <para/>
 /// One thread at a time sends: it takes packets under the lock and hands them off and to the transport outside it, so
 /// the hand-off callbacks never run under the queue's lock and the packets keep their order. The callback of a frame always
@@ -51,31 +38,18 @@ using HciHost = Darp.Ble.Hci.Host.HciHost;
 /// reason before their sends fail. The mark is read right before a packet goes to the transport. A packet that is just
 /// being given to it is not held back, like one the transport already has: a lock would be held while foreign code runs
 /// </remarks>
-internal sealed class AclPacketQueue : IDisposable
+internal sealed class AclPacketQueue
 {
-    /// <summary> How long every link may go without completing a packet, so a short pause of the peer ends none </summary>
-    private static readonly TimeSpan MinStallLimit = TimeSpan.FromSeconds(10);
+    /// <summary> How many ticks a link may go without completing a packet; less than the 30 s a central waits for an answer that needs the buffer </summary>
+    private const int StallTicks = 20;
 
-    /// <summary> How often the queue looks for stalled links </summary>
-    private static readonly TimeSpan LookInterval = TimeSpan.FromSeconds(1);
-
-    /// <summary> A look that comes later than this after the last one is late </summary>
-    private static readonly TimeSpan MaxLookInterval = TimeSpan.FromSeconds(1.5);
-
-    /// <summary> How many looks in a row have to find a link over its limit when the last one is on time </summary>
-    private const int LooksToReport = 3;
-
-    /// <summary> How many looks in a row have to find a link over its limit when the last one is late </summary>
-    private const int LateLooksToReport = 6;
-
-    /// <summary> The data bytes every link can send in one packet over the air; more has to be agreed (Core Vol 6 Part B 4.5.10) </summary>
-    private const int MinAirPacketSize = 27;
+    /// <summary> The time between two looks at the links, while there are any </summary>
+    private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
 
     private readonly ITransportLayer _transportLayer;
     private readonly int _maxPacketsInFlight;
-    private readonly TimeProvider _timeProvider;
     private readonly Action<Exception> _onTransportFailed;
-    private readonly ITimer _lookTimer;
+    private readonly ITimer _ticks;
 
     // Guards the fields below and the links' frames: senders, the controller's completions and link ends all change them
     private readonly Lock _lock = new();
@@ -90,25 +64,13 @@ internal sealed class AclPacketQueue : IDisposable
     // Whether a thread sends; only one does, so the packets keep their order
     private bool _pumping;
 
-    // The frame whose packet the sending thread hands to the transport outside the lock; it returns the bytes then
-    private Frame? _transmitting;
-
-    // Whether the timer runs, which it does while the controller holds packets
-    private bool _isWatching;
-
-    // The time that counted up to the last look, and when that look was
-    private TimeSpan _countedTime;
-    private long _lookedAt;
-
-    private bool _isDisposed;
-
     // Why the transport is gone, once it is
     private Exception? _closed;
 
     /// <param name="transportLayer"> The transport of the packets </param>
     /// <param name="maxPacketSize"> The data bytes of one ACL packet </param>
     /// <param name="maxPacketsInFlight"> The controller's ACL buffers </param>
-    /// <param name="timeProvider"> The clock of the stall timeout </param>
+    /// <param name="timeProvider"> The clock of the ticks </param>
     /// <param name="onTransportFailed"> Called when the transport refused a packet; ends the links, then calls <see cref="Close"/> </param>
     internal AclPacketQueue(
         ITransportLayer transportLayer,
@@ -120,9 +82,8 @@ internal sealed class AclPacketQueue : IDisposable
     {
         // What the owner of a stalled link logs and traces does not belong to the start of the host
         using AsyncFlowControl _ = ExecutionContext.SuppressFlow();
-        _timeProvider = timeProvider;
-        _lookTimer = timeProvider.CreateTimer(
-            _ => Look(),
+        _ticks = timeProvider.CreateTimer(
+            _ => ReportStalledLinks(),
             state: null,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan
@@ -137,37 +98,19 @@ internal sealed class AclPacketQueue : IDisposable
     /// <summary> The data bytes of one ACL packet </summary>
     public ushort MaxPacketSize { get; }
 
-    /// <summary> The clock of the links' deadlines, which goes on by one <see cref="LookInterval"/> at most until the next look </summary>
-    private TimeSpan Now
-    {
-        get
-        {
-            TimeSpan sinceLook = _timeProvider.GetElapsedTime(_lookedAt);
-            return _countedTime + (sinceLook < LookInterval ? sinceLook : LookInterval);
-        }
-    }
-
     /// <summary> A link came up; frames for it are accepted until <see cref="Flush"/> </summary>
     /// <param name="connectionHandle"> The controller's handle of the link </param>
-    /// <param name="parameters"> The timing of the link; <see cref="UpdateLink"/> changes it </param>
     /// <param name="onStalled"> Called when the link stalled and another one waits, again after the same time. Must not block </param>
     /// <returns> The link, to which its frames are addressed </returns>
-    public Link AddLink(ushort connectionHandle, LinkParameters parameters, Action onStalled)
+    public Link AddLink(ushort connectionHandle, Action onStalled)
     {
-        var link = new Link(this, connectionHandle, StallLimit(parameters), onStalled);
-        lock (_lock)
-            _links.Add(link);
-        return link;
-    }
-
-    /// <summary> The link has a new timing, which also applies to the packets the controller holds </summary>
-    public void UpdateLink(Link link, LinkParameters parameters)
-    {
+        var link = new Link(this, connectionHandle, onStalled);
         lock (_lock)
         {
-            if (link.Queue == this)
-                link.ChangeLimit(StallLimit(parameters), Now);
+            _links.Add(link);
+            _ticks.Change(TickInterval, Timeout.InfiniteTimeSpan);
         }
+        return link;
     }
 
     /// <summary> Sends a frame of the link and waits until its first packet got a buffer </summary>
@@ -282,7 +225,7 @@ internal sealed class AclPacketQueue : IDisposable
                 int freed = Math.Min(completed.NumCompletedPackets, link.InFlight);
                 link.InFlight -= freed;
                 if (freed > 0)
-                    link.StartWaiting(Now);
+                    link.SilentTicks = 0;
                 _freeBuffers = Math.Min(_maxPacketsInFlight, _freeBuffers + freed);
             }
         }
@@ -326,25 +269,11 @@ internal sealed class AclPacketQueue : IDisposable
             _links.Clear();
         }
         Fail(dropped, TransportGone(reason));
-        _lookTimer.Dispose();
-    }
-
-    /// <summary> No link is reported as stalled any more </summary>
-    public void Dispose()
-    {
-        lock (_lock)
-            _isDisposed = true;
-        _lookTimer.Dispose();
+        _ticks.Dispose();
     }
 
     private void TakeBuffer(Link link)
     {
-        if (link.InFlight == 0)
-        {
-            if (!_isWatching)
-                WatchLinks();
-            link.StartWaiting(Now);
-        }
         link.InFlight++;
         _freeBuffers--;
     }
@@ -394,95 +323,38 @@ internal sealed class AclPacketQueue : IDisposable
                 last = frame.Offset >= frame.Length;
                 if (last)
                     link.Sending = null;
-                // A link that goes down meanwhile leaves the frame's bytes to this thread
-                _transmitting = frame;
             }
             HciException? failure = Transmit(link, packet, first ? frame.OnHandOff : null);
             if (failure is not null)
                 frame.Fail(failure);
             else if (first)
                 frame.CompleteHandOff();
-            bool returnBytes;
-            lock (_lock)
-            {
-                _transmitting = null;
-                returnBytes = last || frame.IsDropped;
-            }
-            if (returnBytes)
+            if (last)
                 ArrayPool<byte>.Shared.Return(frame.Bytes);
         }
     }
 
-    /// <summary> Looks at the links again after <see cref="LookInterval"/> </summary>
-    private void WatchLinks()
-    {
-        _isWatching = true;
-        _lookedAt = _timeProvider.GetTimestamp();
-        _lookTimer.Change(LookInterval, Timeout.InfiniteTimeSpan);
-    }
-
-    /// <summary> Reports the stalled links </summary>
-    private void Look()
+    /// <summary> Reports the links that stalled while another one waits for a buffer. Each counts from zero again, as it may stay up </summary>
+    private void ReportStalledLinks()
     {
         List<Link> stalled;
         lock (_lock)
         {
-            if (_isDisposed)
+            // One tick at a time, so a pause of the process counts as one
+            if (_links.Count > 0)
+                _ticks.Change(TickInterval, Timeout.InfiniteTimeSpan);
+            foreach (Link link in _links.Where(link => link.InFlight > 0))
+                link.SilentTicks++;
+            if (_freeBuffers > 0)
                 return;
-            _countedTime = Now;
-            bool isLate = _timeProvider.GetElapsedTime(_lookedAt) > MaxLookInterval;
-            stalled = TakeStalled(_countedTime, isLate ? LateLooksToReport : LooksToReport);
-            _isWatching = false;
-            if (_links.Exists(link => link.InFlight > 0))
-                WatchLinks();
+            stalled = _links.FindAll(link =>
+                link.SilentTicks >= StallTicks && _links.Exists(other => other != link && other.HasFrame)
+            );
+            foreach (Link link in stalled)
+                link.SilentTicks = 0;
         }
         foreach (Link link in stalled)
-        {
-            // The handler of another link may have disposed the queue, or the transport failed meanwhile
-            lock (_lock)
-            {
-                if (_isDisposed || _closed is not null)
-                    return;
-            }
             link.OnStalled();
-        }
-    }
-
-    /// <summary> Finds the stalled links whose buffers another link waits for. Each has its whole limit again, as it may stay up </summary>
-    private List<Link> TakeStalled(TimeSpan now, int looksToReport)
-    {
-        foreach (Link link in _links)
-            link.OverdueLooks = link.InFlight > 0 && link.Deadline <= now ? link.OverdueLooks + 1 : 0;
-        int waiting = _freeBuffers > 0 ? 0 : _links.Count(link => link.HasFrame);
-        List<Link> stalled = _links.FindAll(link =>
-            link.OverdueLooks >= looksToReport && waiting > (link.HasFrame ? 1 : 0)
-        );
-        foreach (Link link in stalled)
-            link.StartWaiting(now);
-        return stalled;
-    }
-
-    /// <summary>
-    /// How long the controller may hold packets of a link without completing any: the largest of
-    /// <see cref="MinStallLimit"/>, the supervision timeout, and interval × (latency + 1) × (the parts of a packet + 1)
-    /// </summary>
-    /// <remarks>
-    /// In the worst case a packet goes out in parts of <see cref="MinAirPacketSize"/> bytes, one for each connection event
-    /// the peripheral listens to: the central may continue an event for more, but does not have to (Core Vol 6 Part B 4.5.1
-    /// and 4.5.6). One more event is for the acknowledgement of the last part: the central gives the one for
-    /// a part of the peripheral only with its next packet (4.5.9).
-    /// <para/>
-    /// Subrating would multiply the interval by one more factor. It stays 1, because this host neither sets the feature bit
-    /// Connection Subrating (Host Support) nor allows other factors with LE Set Default Subrate (Core Vol 4 Part E 7.8.115
-    /// and 7.8.123). Without the bit a controller rejects the request of a peripheral, and a central may not start the
-    /// update (Core Vol 6 Part B 5.1.20 and 5.1.19)
-    /// </remarks>
-    private TimeSpan StallLimit(LinkParameters parameters)
-    {
-        int parts = (MaxPacketSize + MinAirPacketSize - 1) / MinAirPacketSize;
-        TimeSpan packetTime = parameters.Interval * (parameters.PeripheralLatency + 1) * (parts + 1);
-        TimeSpan limit = packetTime > parameters.SupervisionTimeout ? packetTime : parameters.SupervisionTimeout;
-        return limit > MinStallLimit ? limit : MinStallLimit;
     }
 
     /// <summary> Gives a packet to the transport, unless its link went down since it was taken: its handle may be another one's by now </summary>
@@ -548,7 +420,7 @@ internal sealed class AclPacketQueue : IDisposable
         return true;
     }
 
-    /// <summary> Takes the link's frames out of the queue and returns their bytes, except those the sending thread holds </summary>
+    /// <summary> Takes the waiting frames of a link that is gone out of the queue and returns their bytes to the pool. Those of a frame that is half sent never go back, as the sending thread may still read them </summary>
     private List<Frame> Drop(Link link)
     {
         List<Frame> dropped = [];
@@ -559,14 +431,6 @@ internal sealed class AclPacketQueue : IDisposable
         }
         foreach (Frame frame in dropped)
             ArrayPool<byte>.Shared.Return(frame.Bytes);
-        // The rest of a frame that is half sent belongs to the link that is gone
-        if (link.Sending is { } sending)
-        {
-            link.Sending = null;
-            sending.IsDropped = true;
-            if (!ReferenceEquals(_transmitting, sending))
-                ArrayPool<byte>.Shared.Return(sending.Bytes);
-        }
         return dropped;
     }
 
@@ -593,15 +457,10 @@ internal sealed class AclPacketQueue : IDisposable
     private static HciException TransportGone(Exception reason) => new("The HCI transport is gone", reason);
 
     /// <summary> A link that came up; only the queue uses what is in it </summary>
-    internal sealed class Link(AclPacketQueue queue, ushort connectionHandle, TimeSpan limit, Action onStalled)
+    internal sealed class Link(AclPacketQueue queue, ushort connectionHandle, Action onStalled)
     {
         // Set by the host, read by the sending thread
         private volatile bool _isDown;
-
-        // How long the link may go without completing a packet, and since when it does: the last packet it completed, the
-        // first one the controller holds, or the last report
-        private TimeSpan _limit = limit;
-        private TimeSpan _waitingSince;
 
         public Action OnStalled { get; } = onStalled;
         public ushort ConnectionHandle { get; } = connectionHandle;
@@ -611,11 +470,8 @@ internal sealed class AclPacketQueue : IDisposable
         /// <summary> The packets of this link in the controller's buffers </summary>
         public int InFlight { get; set; }
 
-        /// <summary> When the link counts as stalled, on the queue's clock. Only valid while the controller holds packets of it </summary>
-        public TimeSpan Deadline { get; private set; }
-
-        /// <summary> How many looks in a row found the link past its deadline </summary>
-        public int OverdueLooks { get; set; }
+        /// <summary> The ticks since the controller completed a packet of the link, as far as it held one </summary>
+        public int SilentTicks { get; set; }
 
         /// <summary> The frame being split into packets; only one link has one, and the next frame starts once it is sent completely </summary>
         public Frame? Sending { get; set; }
@@ -637,32 +493,6 @@ internal sealed class AclPacketQueue : IDisposable
         {
             _isDown = true;
             Queue = null;
-        }
-
-        /// <summary> The link has its whole limit from now on </summary>
-        public void StartWaiting(TimeSpan now)
-        {
-            _waitingSince = now;
-            Deadline = now + _limit;
-        }
-
-        /// <summary>
-        /// A lower limit counts from now on, as the packet was started under the old one, but gives no more time than there
-        /// was. A higher one counts from the start and takes no time away, also after a lower one
-        /// </summary>
-        public void ChangeLimit(TimeSpan limit, TimeSpan now)
-        {
-            TimeSpan fromNow = now + limit;
-            TimeSpan fromStart = _waitingSince + limit;
-            if (limit < _limit && fromNow < Deadline)
-                Deadline = fromNow;
-            else if (limit > _limit && fromStart > Deadline)
-            {
-                Deadline = fromStart;
-                // The looks so far only found the link past its old deadline
-                OverdueLooks = 0;
-            }
-            _limit = limit;
         }
 
         public void Enqueue(Frame frame) => (frame.IsAnswer ? Answers : Frames).AddLast(frame.Node);
@@ -719,9 +549,6 @@ internal sealed class AclPacketQueue : IDisposable
 
         /// <summary> Set under the queue's lock once the frame left the queue for the transport </summary>
         public bool IsHandedOff { get; private set; }
-
-        /// <summary> Set under the queue's lock when its link went down while it was half sent </summary>
-        public bool IsDropped { get; set; }
 
         public bool IsCancelled =>
             _registration.Token.IsCancellationRequested || _releasedRegistration.Token.IsCancellationRequested;

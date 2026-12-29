@@ -16,16 +16,12 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     private const ushort Stalled = 0x0001;
     private const ushort Healthy = 0x0002;
 
-    /// <summary> Two more looks at the links, one second apart, have to find the same </summary>
-    private static readonly TimeSpan Confirmation = TimeSpan.FromSeconds(2);
+    /// <summary> 20 ticks, one second apart </summary>
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(20);
 
-    /// <summary> The 10 s every link has, and the confirmation </summary>
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10) + Confirmation;
-    private static readonly TimeSpan Rest = TimeSpan.FromMilliseconds(1);
+    /// <summary> Progress between two ticks leaves the first one short </summary>
+    private static readonly TimeSpan Rest = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan AlmostStalled = StallTimeout - Rest;
-
-    /// <summary> 50 ms between two connection events, and a supervision timeout below the 10 s every link has </summary>
-    private static readonly LinkParameters Usual = Parameters(intervalMs: 50, latency: 0, supervisionMs: 5000);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -35,58 +31,24 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
     // The last link with each handle
     private readonly Dictionary<ushort, AclPacketQueue.Link> _links = [];
-    private LinkParameters _parameters = Usual;
     private AclPacketQueue? _queue;
 
     public ValueTask DisposeAsync()
     {
-        _queue?.Dispose();
+        _queue?.Close(new ObjectDisposedException("host"));
         return _transport.DisposeAsync();
     }
 
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
-    public void AStalledLink_IsReported_OnceItHeldItsPackets10s_WhileAnotherLinkWaits(int buffers)
+    public void AStalledLink_IsReported_OnceItHeldItsPackets20s_WhileAnotherLinkWaits(int buffers)
     {
         AclPacketQueue queue = CreateQueue(buffers, Stalled, Healthy);
         Fill(queue, Stalled, buffers);
         Post(queue, Healthy, [0x01]);
 
         _time.Run(AlmostStalled);
-        _reported.ShouldBeEmpty();
-        _time.Run(Rest);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
-    /// <summary> In the worst case, each connection event the peripheral listens to carries 27 bytes of the packet, and one more the last acknowledgement </summary>
-    [Theory]
-    // The supervision timeout is longer than 10 s
-    [InlineData(50, 0, 20_000, 251, 20)]
-    // 10 parts of a packet and the acknowledgement, each after 1 s, 2 s or 4 s
-    [InlineData(1000, 0, 2010, 251, 11)]
-    [InlineData(1000, 1, 4010, 251, 22)]
-    [InlineData(4000, 0, 8010, 251, 44)]
-    [InlineData(1000, 3, 8010, 251, 44)]
-    // The packets of the controller are smaller: 1, 4 and 5 parts, and the acknowledgement
-    [InlineData(4000, 0, 8010, 27, 10)]
-    [InlineData(4000, 0, 8010, 108, 20)]
-    [InlineData(4000, 0, 8010, 109, 24)]
-    public void ALink_HasTheTimeOnePacketCanTake(
-        int intervalMs,
-        int latency,
-        int supervisionMs,
-        ushort packetSize,
-        int limitSeconds
-    )
-    {
-        _parameters = Parameters(intervalMs, latency, supervisionMs);
-        AclPacketQueue queue = CreateQueue(buffers: 1, packetSize, [Stalled, Healthy]);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-
-        _time.Run(TimeSpan.FromSeconds(limitSeconds) + Confirmation - Rest);
         _reported.ShouldBeEmpty();
         _time.Run(Rest);
 
@@ -104,7 +66,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Post(queue, Healthy, [0x02]);
         _reported.ShouldBeEmpty();
 
-        _time.Run(TimeSpan.FromSeconds(1) + Confirmation);
+        _time.Run(TimeSpan.FromSeconds(11));
 
         _reported.ShouldBe([Stalled]);
     }
@@ -118,101 +80,6 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _time.Run(AlmostStalled);
 
         CompletePackets(queue, count: 0, Stalled);
-        _time.Run(Rest);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
-    [Fact]
-    public void AnUpdateThatRaisesTheLimit_AppliesToARunningStall()
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        // The packet starts later than the queue
-        _time.Run(TimeSpan.FromMinutes(1));
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-        _time.Run(AlmostStalled);
-
-        Update(queue, Parameters(intervalMs: 50, latency: 0, supervisionMs: 20_000));
-        _time.Run(TimeSpan.FromSeconds(10));
-        _reported.ShouldBeEmpty();
-        _time.Run(Rest);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
-    /// <summary> Two looks found the link over its limit of 10 s, which says nothing about the new one </summary>
-    [Fact]
-    public void AnUpdateThatRaisesTheLimitOfAnOverdueLink_NeedsEveryLookAfterTheNewLimit()
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-        _time.Run(TimeSpan.FromSeconds(11.5));
-
-        Update(queue, Usual with { SupervisionTimeout = TimeSpan.FromSeconds(12) });
-        _time.Run(TimeSpan.FromSeconds(0.5) + Confirmation - Rest);
-        _reported.ShouldBeEmpty();
-        _time.Run(Rest);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
-    /// <summary> The packet started when the link had 32 s for it, so it gets the new 10 s from the update on, but no more than 32 s </summary>
-    [Theory]
-    [InlineData(12, 22)]
-    [InlineData(25, 32)]
-    public void AnUpdateThatLowersTheLimit_GivesARunningStallTheNewLimitFromThenOn(int updateSeconds, int endSeconds)
-    {
-        _parameters = Parameters(intervalMs: 4000, latency: 0, supervisionMs: 32_000);
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-        _time.Run(TimeSpan.FromSeconds(updateSeconds));
-
-        Update(queue, Usual);
-        _time.Run(TimeSpan.FromSeconds(endSeconds - updateSeconds) + Confirmation - Rest);
-        _reported.ShouldBeEmpty();
-        _time.Run(Rest);
-        _reported.ShouldBe([Stalled]);
-
-        // From then on the old limit is gone
-        _time.Run(StallTimeout);
-        _reported.ShouldBe([Stalled, Stalled]);
-    }
-
-    /// <summary> Limits follow the supervision timeout here, but are 10 s at least. Times are since the packet started </summary>
-    [Theory]
-    // Lowered to 10 s, then a second update that keeps them
-    [InlineData(32, 12, 5, 15, 5, 22)]
-    // Lowered, then raised: back to the time from the start of the packet
-    [InlineData(32, 12, 5, 15, 32, 32)]
-    // Lowered, then raised to 20 s, which are over: a longer limit takes no time away
-    [InlineData(32, 25, 5, 26, 20, 32)]
-    // Raised, then lowered
-    [InlineData(5, 5, 32, 12, 5, 22)]
-    public void TwoUpdatesDuringOnePacket_BothCount(
-        int supervisionSeconds,
-        int firstAt,
-        int firstSupervisionSeconds,
-        int secondAt,
-        int secondSupervisionSeconds,
-        int endSeconds
-    )
-    {
-        _parameters = Usual with { SupervisionTimeout = TimeSpan.FromSeconds(supervisionSeconds) };
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        // The packet starts later than the queue
-        _time.Run(TimeSpan.FromMinutes(1));
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-
-        _time.Run(TimeSpan.FromSeconds(firstAt));
-        Update(queue, Usual with { SupervisionTimeout = TimeSpan.FromSeconds(firstSupervisionSeconds) });
-        _time.Run(TimeSpan.FromSeconds(secondAt - firstAt));
-        Update(queue, Usual with { SupervisionTimeout = TimeSpan.FromSeconds(secondSupervisionSeconds) });
-        _time.Run(TimeSpan.FromSeconds(endSeconds - secondAt) + Confirmation - Rest);
-        _reported.ShouldBeEmpty();
         _time.Run(Rest);
 
         _reported.ShouldBe([Stalled]);
@@ -248,40 +115,16 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         }
     }
 
-    /// <summary> The packet started after the update, so only the new limit applies </summary>
-    [Fact]
-    public void AnUpdateBeforeTheStall_LeavesOnlyTheNewLimit()
-    {
-        _parameters = Parameters(intervalMs: 4000, latency: 0, supervisionMs: 32_000);
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Update(queue, Usual);
-        _time.Run(TimeSpan.FromSeconds(1));
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-
-        _time.Run(StallTimeout);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
     /// <summary>
     /// The process stands still, e.g. in a debugger or in standby, while the controller completes packets. Their event is
     /// handled only after the queue looked at the links
     /// </summary>
     [Theory]
-    // Long before the deadline, and right before it
-    [InlineData(0, 11_000, 0)]
-    [InlineData(5000, 15_000, 0)]
-    [InlineData(9900, 2000, 0)]
-    [InlineData(9999, 600_000, 0)]
-    // Too short for a late look
-    [InlineData(9000, 1400, 0)]
-    [InlineData(9100, 940, 0)]
-    [InlineData(9500, 900, 0)]
-    // A short one right after a long one
-    [InlineData(9000, 15_000, 1400)]
-    // Between the looks that confirm the stall
-    [InlineData(11_500, 2000, 0)]
+    // At the start, and right before the last tick
+    [InlineData(0, 21_000, 0)]
+    [InlineData(18_500, 600_000, 0)]
+    // Two pauses in a row
+    [InlineData(17_500, 15_000, 15_000)]
     public void APause_IsNoStall(int silentMs, int pauseMs, int secondPauseMs)
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
@@ -297,32 +140,6 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Complete(queue, Stalled);
 
         _transport.Packets[^1].ShouldBe((Healthy, "First:02"));
-    }
-
-    /// <summary>
-    /// The threads of the process are busy, so every look comes later than planned. That delays the report but must not
-    /// hide the stall
-    /// </summary>
-    [Theory]
-    // On time up to 1.5 s: ten looks for the limit, as each counts one second, and two more to confirm it
-    [InlineData(1000, 12)]
-    [InlineData(1100, 12)]
-    [InlineData(1500, 12)]
-    // Late: five more to confirm it
-    [InlineData(1501, 15)]
-    [InlineData(5000, 15)]
-    public void AStall_IsReportedLater_WhenTheLooksComeLater(int intervalMs, int looks)
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-
-        for (var i = 0; i < looks - 1; i++)
-            _time.Advance(TimeSpan.FromMilliseconds(intervalMs));
-        _reported.ShouldBeEmpty();
-        _time.Advance(TimeSpan.FromMilliseconds(intervalMs));
-
-        _reported.ShouldBe([Stalled]);
     }
 
     /// <summary> Nobody waited during the pause, so a sender is the first to need the buffers </summary>
@@ -343,49 +160,6 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets[^1].ShouldBe((Healthy, "First:02"));
     }
 
-    /// <summary> One more would be a stall, see the next test </summary>
-    [Fact]
-    public void FiveLongPausesInARow_AreNoStall()
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-        _time.Run(TimeSpan.FromSeconds(9));
-
-        for (var i = 0; i < 5; i++)
-        {
-            _time.Advance(TimeSpan.FromSeconds(15));
-            _time.Run(TimeSpan.FromMilliseconds(200));
-        }
-
-        _reported.ShouldBeEmpty();
-    }
-
-    /// <summary>
-    /// A known limit: the queue counts looks and not the time the process ran. So it reports a link that was silent for
-    /// nearly its whole limit before several pauses, if the process has no time to handle an event in between
-    /// </summary>
-    [Theory]
-    [InlineData(15_000, 1400, 1400)]
-    [InlineData(15_000, 15_000, 1400)]
-    [InlineData(15_000, 15_000, 15_000, 15_000, 15_000, 15_000)]
-    public void PausesInARowWithHardlyAnyTimeInBetween_ReportALinkThatWasSilentBefore(params int[] pausesMs)
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Post(queue, Stalled, [0x01]);
-        Post(queue, Healthy, [0x02]);
-        _time.Run(TimeSpan.FromSeconds(9));
-
-        foreach (int pauseMs in pausesMs)
-        {
-            _reported.ShouldBeEmpty();
-            _time.Advance(TimeSpan.FromMilliseconds(pauseMs));
-            _time.Run(TimeSpan.FromMilliseconds(20));
-        }
-
-        _reported.ShouldBe([Stalled]);
-    }
-
     /// <summary> A link that really stalled still has the rest of its limit after the pause, and is reported then </summary>
     [Fact]
     public void AStallWithAPause_IsReported_OnceTheHostRanForTheLimit()
@@ -397,30 +171,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _time.Advance(TimeSpan.FromSeconds(15));
 
         // The pause itself counts as one second
-        _time.Run(TimeSpan.FromSeconds(5) + Confirmation - Rest);
-        _reported.ShouldBeEmpty();
-        _time.Run(Rest);
-
-        _reported.ShouldBe([Stalled]);
-    }
-
-    /// <summary> The host handles a waiting event before the queue looks, and nothing is completed after that </summary>
-    [Fact]
-    public void AStallAfterProgressAtTheEndOfAPause_IsNotReportedLaterByThePause()
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
-        Fill(queue, Stalled, 5);
-        // Due before the look, so it runs first after the pause
-        using ITimer waitingEvent = _time.CreateTimer(
-            _ => Complete(queue, Stalled),
-            state: null,
-            TimeSpan.FromMilliseconds(500),
-            Timeout.InfiniteTimeSpan
-        );
-        _time.Advance(TimeSpan.FromSeconds(60));
-        Post(queue, Healthy, [0x02]);
-
-        _time.Run(AlmostStalled);
+        _time.Run(TimeSpan.FromSeconds(15) - Rest);
         _reported.ShouldBeEmpty();
         _time.Run(Rest);
 
@@ -444,9 +195,25 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _reported.ShouldBe([Stalled]);
     }
 
+    [Fact]
+    public void AStallAfterATimeWithoutLinks_IsReported()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
+        Flush(queue, Stalled, new IOException("The link is down"));
+        _time.Run(TimeSpan.FromMinutes(1));
+
+        AddLink(queue, Stalled, () => _reported.Add(Stalled));
+        AddLink(queue, Healthy, () => _reported.Add(Healthy));
+        Post(queue, Stalled, [0x01]);
+        Post(queue, Healthy, [0x02]);
+        _time.Run(StallTimeout);
+
+        _reported.ShouldBe([Stalled]);
+    }
+
     /// <summary> The stall counts from the last progress, not from when the other link starts to wait </summary>
     [Fact]
-    public void ALinkThatStalledEarlier_IsReportedWithTheNextLook_OnceAnotherLinkWaits()
+    public void ALinkThatStalledEarlier_IsReportedWithTheNextTick_OnceAnotherLinkWaits()
     {
         AclPacketQueue queue = CreateQueue(buffers: 3, Stalled, Healthy);
         Fill(queue, Stalled, 3);
@@ -483,13 +250,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     {
         AclPacketQueue queue = CreateQueue(buffers: 1);
         var finished = false;
-        AddLink(queue, Stalled, Usual, () =>
+        AddLink(queue, Stalled, () =>
         {
             var sender = new Thread(() => Post(queue, Healthy, [0x03])) { IsBackground = true };
             sender.Start();
             finished = sender.Join(TimeSpan.FromSeconds(5));
         });
-        AddLink(queue, Healthy, Usual, () => { });
+        AddLink(queue, Healthy, () => { });
         Post(queue, Stalled, [0x01]);
         Post(queue, Healthy, [0x02]);
 
@@ -500,23 +267,23 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
     /// <summary> Other stalled links are still found meanwhile </summary>
     [Fact]
-    public async Task AHandlerThatDoesNotReturn_DoesNotStopTheLooks()
+    public async Task AHandlerThatDoesNotReturn_DoesNotStopTheTicks()
     {
-        // The looks need a thread of their own, as the clock of the other tests waits for the handler
+        // The ticks need a thread of their own, as the clock of the other tests waits for the handler
         var time = new BackgroundTimeProvider();
-        using var queue = new AclPacketQueue(_transport, MaxPacketSize, 2, time, onTransportFailed: _ => { });
+        var queue = new AclPacketQueue(_transport, MaxPacketSize, 2, time, onTransportFailed: _ => { });
         using var release = new ManualResetEventSlim();
         var blocked = new TaskCompletionSource();
         var second = new TaskCompletionSource();
-        AddLink(queue, 1, Usual, () =>
+        AddLink(queue, 1, () =>
         {
             blocked.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10), Token);
         });
-        AddLink(queue, 2, Usual, () => second.TrySetResult());
-        AddLink(queue, 3, Usual, () => { });
+        AddLink(queue, 2, () => second.TrySetResult());
+        AddLink(queue, 3, () => { });
         Post(queue, 1, [0x11]);
-        // Its limit ends later than that of the first link, so a later look has to report it
+        // Its limit ends later than that of the first link, so a later tick has to report it
         await RunUntil(Task.Delay(TimeSpan.FromSeconds(4), time, Token));
         Post(queue, 2, [0x21]);
         Post(queue, 3, [0x31]);
@@ -547,11 +314,25 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Post(queue, 2, [0x21]);
         Post(queue, 3, [0x31]);
 
-        _time.Run(TimeSpan.FromSeconds(6) + Confirmation);
+        _time.Run(TimeSpan.FromSeconds(16));
         _reported.ShouldBe(new ushort[] { 1 });
         _time.Run(TimeSpan.FromSeconds(4));
 
         _reported.ShouldBe(new ushort[] { 1, 2 });
+    }
+
+    /// <summary> The rest of the other link's frame goes next, so it does not wait for the stalled one </summary>
+    [Fact]
+    public void AStalledLink_IsNotReported_WhileABufferIsFree()
+    {
+        AclPacketQueue queue = CreateQueue(buffers: 3, Stalled, Healthy);
+        Post(queue, Stalled, [0x01]);
+        _time.Run(AlmostStalled);
+        _transport.OnEnqueue = () => _time.Run(Rest);
+
+        Post(queue, Healthy, new byte[MaxPacketSize * 2]);
+
+        _reported.ShouldBeEmpty();
     }
 
     [Fact]
@@ -608,13 +389,13 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     {
         AclPacketQueue queue = CreateQueue(buffers: 2);
         // While the first link is reported, the second one ends and its handle is used again
-        AddLink(queue, 1, Usual, () =>
+        AddLink(queue, 1, () =>
         {
             Flush(queue, 2, new IOException("The link is down"));
-            AddLink(queue, 2, Usual, () => _reported.Add(2));
+            AddLink(queue, 2, () => _reported.Add(2));
         });
-        AddLink(queue, 2, Usual, () => { });
-        AddLink(queue, 3, Usual, () => { });
+        AddLink(queue, 2, () => { });
+        AddLink(queue, 3, () => { });
         Post(queue, 1, [0x11]);
         Post(queue, 2, [0x21]);
         Post(queue, 3, [0x31]);
@@ -626,37 +407,17 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
     }
 
     [Fact]
-    public void ADisposedQueue_ReportsNoStalledLink()
+    public void AClosedQueue_ReportsNoStalledLink()
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled, Healthy);
         Post(queue, Stalled, [0x01]);
         Post(queue, Healthy, [0x02]);
         _time.Run(AlmostStalled);
 
-        queue.Dispose();
+        queue.Close(new ObjectDisposedException("host"));
         _time.Run(StallTimeout);
 
         _reported.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void AQueueDisposedWhileItReports_ReportsNoOtherLink()
-    {
-        AclPacketQueue queue = CreateQueue(buffers: 2);
-        AddLink(queue, 1, Usual, () =>
-        {
-            _reported.Add(1);
-            queue.Dispose();
-        });
-        AddLink(queue, 2, Usual, () => _reported.Add(2));
-        AddLink(queue, 3, Usual, () => _reported.Add(3));
-        Post(queue, 1, [0x11]);
-        Post(queue, 2, [0x21]);
-        Post(queue, 3, [0x31]);
-
-        _time.Run(StallTimeout);
-
-        _reported.ShouldBe(new ushort[] { 1 });
     }
 
     /// <summary> Taking a link down can fail, and the others still need its buffers </summary>
@@ -769,20 +530,23 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         _transport.Packets[1].ShouldBe(((ushort)1, "Continuing:E5"));
     }
 
+    /// <summary> The transport still reads the packet, so nobody else may write to its bytes </summary>
     [Fact]
-    public void ALinkThatGoesDownWhileItsPacketIsHandedOver_ReturnsTheFrameToThePoolOnce()
+    public void ALinkThatGoesDownWhileItsPacketIsHandedOver_KeepsTheFrameOutOfThePool()
     {
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
-        _transport.OnEnqueue = () => Flush(queue, Stalled, new IOException("The link is down"));
+        byte[] frame = Rent(new byte[MaxPacketSize * 2]);
+        byte[]? rented = null;
+        _transport.OnEnqueue = () =>
+        {
+            Flush(queue, Stalled, new IOException("The link is down"));
+            rented = ArrayPool<byte>.Shared.Rent(frame.Length);
+        };
 
-        Post(queue, Stalled, new byte[MaxPacketSize * 2]);
+        queue.Post(_links[Stalled], frame, frame.Length, isAnswer: false);
 
-        // An array that was returned twice would be handed out twice
-        byte[] first = ArrayPool<byte>.Shared.Rent(MaxPacketSize * 2);
-        byte[] second = ArrayPool<byte>.Shared.Rent(MaxPacketSize * 2);
-        second.ShouldNotBeSameAs(first);
-        ArrayPool<byte>.Shared.Return(first);
-        ArrayPool<byte>.Shared.Return(second);
+        rented.ShouldNotBeNull().ShouldNotBeSameAs(frame);
+        ArrayPool<byte>.Shared.Return(rented);
     }
 
     [Fact]
@@ -793,7 +557,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         Post(queue, 2, [0x21]);
         Post(queue, 1, [0x12]);
         Post(queue, 2, [0xEE], isAnswer: true);
-        AddLink(queue, 0x0003, Usual, () => _reported.Add(3));
+        AddLink(queue, 0x0003, () => _reported.Add(3));
         Post(queue, 3, [0x31]);
 
         CompleteAll(queue, 1, 2);
@@ -866,7 +630,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         AclPacketQueue queue = CreateQueue(buffers: 1, Stalled);
         AclPacketQueue.Link old = _links[Stalled];
         Flush(queue, Stalled, new IOException("The link is down"));
-        AddLink(queue, Stalled, Usual, () => { });
+        AddLink(queue, Stalled, () => { });
 
         ValueTask sending = queue.SendAsync(
             old,
@@ -921,7 +685,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
                 onHandOff: () =>
                 {
                     Flush(queue, Stalled, new IOException("The link is down"));
-                    AddLink(queue, Stalled, Usual, () => { });
+                    AddLink(queue, Stalled, () => { });
                 },
                 Token,
                 released: default
@@ -982,20 +746,14 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
         var queue = new AclPacketQueue(_transport, maxPacketSize, buffers, _time, onTransportFailed: _ => { });
         _queue = queue;
         foreach (ushort link in links)
-            AddLink(queue, link, _parameters, () => _reported.Add(link));
+            AddLink(queue, link, () => _reported.Add(link));
         return queue;
     }
 
-    private void AddLink(AclPacketQueue queue, ushort link, LinkParameters parameters, Action onStalled) =>
-        _links[link] = queue.AddLink(link, parameters, onStalled);
+    private void AddLink(AclPacketQueue queue, ushort link, Action onStalled) =>
+        _links[link] = queue.AddLink(link, onStalled);
 
     private void Flush(AclPacketQueue queue, ushort link, Exception reason) => queue.Flush(_links[link], reason);
-
-    private void Update(AclPacketQueue queue, LinkParameters parameters) =>
-        queue.UpdateLink(_links[Stalled], parameters);
-
-    private static LinkParameters Parameters(int intervalMs, int latency, int supervisionMs) =>
-        new(TimeSpan.FromMilliseconds(intervalMs), latency, TimeSpan.FromMilliseconds(supervisionMs));
 
     private void Fill(AclPacketQueue queue, ushort link, int frames)
     {

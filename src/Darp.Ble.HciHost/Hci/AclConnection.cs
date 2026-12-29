@@ -41,7 +41,7 @@ internal sealed class AclConnection : IDisposable
     /// <param name="address">The local device address used for the connection.</param>
     /// <param name="peerAddress">The remote peer address.</param>
     /// <param name="role">The local role on the connection.</param>
-    /// <param name="parameters">The timing of the link.</param>
+    /// <param name="supervisionTimeout">How long the link lasts without a packet from the peer.</param>
     /// <param name="loggerFactory">An optional logger factory.</param>
     internal AclConnection(
         HciDevice device,
@@ -49,7 +49,7 @@ internal sealed class AclConnection : IDisposable
         UInt48 address,
         UInt48 peerAddress,
         HciLeConnectionRole role,
-        LinkParameters parameters,
+        TimeSpan supervisionTimeout,
         ILoggerFactory? loggerFactory
     )
     {
@@ -58,12 +58,12 @@ internal sealed class AclConnection : IDisposable
         Address = address;
         PeerAddress = peerAddress;
         Role = role;
-        SupervisionTimeout = parameters.SupervisionTimeout;
+        SupervisionTimeout = supervisionTimeout;
         Logger = loggerFactory?.CreateLogger<AclConnection>();
         DisconnectToken = _disconnectSource.Token;
         Assembler = new L2CapAssembler(connectionHandle, loggerFactory?.CreateLogger<L2CapAssembler>());
         _subscription = Assembler.Subscribe(new AclConnectionSubscription(this));
-        Link = AclPacketQueue.AddLink(connectionHandle, parameters, OnStalled);
+        Link = AclPacketQueue.AddLink(connectionHandle, OnStalled);
     }
 
     /// <summary>Gets the device that owns this connection.</summary>
@@ -119,11 +119,9 @@ internal sealed class AclConnection : IDisposable
     internal Task<LinkEnd> Ended => _ended.Task;
 
     /// <summary>
-    /// Raised when the controller completed no packet of this connection for 10 s, or longer if the interval, latency or
-    /// supervision timeout of the connection is long, while another connection waits for one of its buffers. They only
-    /// become free when this connection ends, so its owner should disconnect it. Raised again after the same time if
-    /// nothing changed. A pause of the process does not count, unless several follow each other with no time to handle the
-    /// controller's events in between. A busy process raises it later. A handler must not block or throw.
+    /// Raised when the controller completed no packet of this connection for 20 s, while another connection waits for one of
+    /// its buffers. They only become free when this connection ends, so its owner should disconnect it. Raised again after
+    /// the same time if nothing changed. A handler must not block or throw.
     /// </summary>
     public event EventHandler? Stalled;
 
@@ -139,13 +137,7 @@ internal sealed class AclConnection : IDisposable
     {
         if (hciEvent.Status is not HciCommandStatus.Success)
             return;
-        LinkParameters parameters = LinkParameters.FromUnits(
-            hciEvent.ConnectionInterval,
-            hciEvent.PeripheralLatency,
-            hciEvent.SupervisionTimeout
-        );
-        SupervisionTimeout = parameters.SupervisionTimeout;
-        AclPacketQueue.UpdateLink(Link, parameters);
+        SupervisionTimeout = TimeSpan.FromMilliseconds(hciEvent.SupervisionTimeout * 10L);
     }
 
     /// <summary> The link is down; only the host calls this, once </summary>
