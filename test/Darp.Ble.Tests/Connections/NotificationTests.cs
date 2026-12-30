@@ -1,128 +1,78 @@
 using Darp.Ble.Connections;
-using Darp.Ble.Data;
-using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Mock;
-using Microsoft.Extensions.Time.Testing;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
 
-/// <summary> Notifications from a mock peripheral through the public API </summary>
+/// <summary> The notification streams of a central: what they yield, and when and how they end </summary>
 public sealed class NotificationTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
-
-    private static readonly BleUuid ServiceUuid = BleUuid.FromUInt16(0x180D);
-    private static readonly BleUuid MeasurementUuid = BleUuid.FromUInt16(0x2A37);
-
-    private readonly FakeTimeProvider _time = new();
-    private readonly TaskCompletionSource<(BleAdapter Peripheral, AdvertisingSet Set)> _peripheral = new();
-    private LocalGattCharacteristic? _measurement;
-
-    [Fact]
-    public async Task AStreamSubscribedBeforeEnabling_GetsWhatThePeripheralNotifiesAfterwards()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 1);
-
-        (await stream.FirstAsync(Token)).ShouldBe([1]);
-    }
-
     [Fact]
     public async Task EnumeratingAStream_WithoutEnablingNotifications_Throws()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, _) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> stream = host.Level.Subscribe();
 
-        await Should.ThrowAsync<InvalidOperationException>(() => stream.FirstAsync(Token).AsTask());
+        await Should.ThrowAsync<InvalidOperationException>(() => NextAsync(stream));
     }
 
     [Fact]
     public async Task TwoStreams_EachGetEveryNotification_AsTheirOwnCopy()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> first = measurement.Subscribe();
-        using NotificationStream<byte[]> second = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> first = host.Level.Subscribe();
+        using NotificationStream<byte[]> second = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
 
-        await NotifyAsync(central, 1);
-        await NotifyAsync(central, 2);
+        await host.NotifyAsync(1);
+        await host.NotifyAsync(2);
 
-        byte[][] fromFirst = await first.Take(2).ToArrayAsync(Token);
-        fromFirst[0][0] = 99;
-        (await second.Take(2).ToArrayAsync(Token)).ShouldBe([
-            [1],
-            [2],
-        ]);
+        (await NextAsync(first))[0] = 99;
+        (await NextAsync(second)).ShouldBe([1]);
+        (await NextAsync(first)).ShouldBe([2]);
+        (await NextAsync(second)).ShouldBe([2]);
     }
 
     [Fact]
-    public async Task EnumerationsOneAfterAnother_ContinueOnTheSameQueue_AndConcurrentOnesThrow()
+    public async Task ACancelledEnumeration_LosesNoQueuedValue_AndTheNextOneContinues_ButTwoAtOnceThrow()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 1);
-        await NotifyAsync(central, 2);
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> stream = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
+        for (byte value = 1; value <= 3; value++)
+            await host.NotifyAsync(value);
+        using var cancellation = new CancellationTokenSource();
 
-        (await stream.FirstAsync(Token)).ShouldBe([1]);
-        await using IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(Token);
-        (await enumerator.MoveNextAsync()).ShouldBeTrue();
-        enumerator.Current.ShouldBe([2]);
-
-        await Should.ThrowAsync<InvalidOperationException>(() => stream.FirstAsync(Token).AsTask());
-    }
-
-    [Fact]
-    public async Task CancellingAnEnumeration_LosesNoQueuedValue_AndTheNextOneContinuesWithIt()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 1);
-        await NotifyAsync(central, 2);
-        await NotifyAsync(central, 3);
-
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        await using (IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(cancel.Token))
+        await using (IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(cancellation.Token))
         {
             (await enumerator.MoveNextAsync()).ShouldBeTrue();
             enumerator.Current.ShouldBe([1]);
-            await cancel.CancelAsync();
+            await Should.ThrowAsync<InvalidOperationException>(() => NextAsync(stream));
+            await cancellation.CancelAsync();
             await Should.ThrowAsync<OperationCanceledException>(() => enumerator.MoveNextAsync().AsTask());
         }
 
-        (await stream.FirstAsync(Token)).ShouldBe([2]);
+        (await NextAsync(stream)).ShouldBe([2]);
     }
 
     [Fact]
     public async Task DisablingNotifications_EndsTheStreamsAfterTheirQueuedValues_AndEnablingAgainDoesNotReviveThem()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 1);
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> stream = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
+        await host.NotifyAsync(1);
 
-        await measurement.DisableNotificationsAsync(Token);
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 2);
+        await host.Level.DisableNotificationsAsync(Token);
+        await host.Level.EnableNotificationsAsync(Token);
+        await host.NotifyAsync(2);
 
-        await using IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(Token);
-        (await enumerator.MoveNextAsync()).ShouldBeTrue();
-        enumerator.Current.ShouldBe([1]);
-        await Should.ThrowAsync<InvalidOperationException>(() => enumerator.MoveNextAsync().AsTask());
+        (byte[] values, Exception? end) = await ReadToEndAsync(stream);
+        values.ShouldBe([1]);
+        end.ShouldBeOfType<InvalidOperationException>();
     }
 
     [Theory]
@@ -130,158 +80,173 @@ public sealed class NotificationTests
     [InlineData(true)]
     public async Task StreamsEndWithTheirConnection_NormallyAfterALocalEnd_WithTheDisconnectionOtherwise(bool remoteEnd)
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 1);
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> stream = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
+        await host.NotifyAsync(1);
 
         if (remoteEnd)
-            await central.DisconnectAsync(Token);
+            await host.Mock.Central.DisconnectAsync(Token);
         else
-            await adapter.Central.Connections.Single().DisposeAsync();
+            await host.Mock.Adapter.Central.Connections[0].DisposeAsync();
 
-        await using IAsyncEnumerator<byte[]> enumerator = stream.GetAsyncEnumerator(Token);
-        (await enumerator.MoveNextAsync()).ShouldBeTrue();
-        enumerator.Current.ShouldBe([1]);
+        (byte[] values, Exception? end) = await ReadToEndAsync(stream);
+        values.ShouldBe([1]);
         if (remoteEnd)
-        {
-            BleDisconnectedException exception = await Should.ThrowAsync<BleDisconnectedException>(() =>
-                enumerator.MoveNextAsync().AsTask()
-            );
-            exception.Info.Reason.ShouldBe(DisconnectReason.RemoteRequest);
-        }
+            end.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.RemoteRequest);
         else
-        {
-            (await enumerator.MoveNextAsync()).ShouldBeFalse();
-        }
+            end.ShouldBeNull();
     }
 
     [Fact]
     public async Task AFullQueue_EndsOnlyThatStream_AfterItsQueuedValues()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> small = measurement.Subscribe(new QueueOptions(1, QueueFullMode.Fail));
-        using NotificationStream<byte[]> other = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> small = host.Level.Subscribe(new QueueOptions(1, QueueFullMode.Fail));
+        using NotificationStream<byte[]> other = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
 
-        await NotifyAsync(central, 1);
-        await NotifyAsync(central, 2);
+        await host.NotifyAsync(1);
+        await host.NotifyAsync(2);
 
-        await using IAsyncEnumerator<byte[]> enumerator = small.GetAsyncEnumerator(Token);
-        (await enumerator.MoveNextAsync()).ShouldBeTrue();
-        await Should.ThrowAsync<BleQueueOverflowException>(() => enumerator.MoveNextAsync().AsTask());
-        (await other.Take(2).ToArrayAsync(Token)).ShouldBe([
-            [1],
-            [2],
-        ]);
+        (byte[] values, Exception? end) = await ReadToEndAsync(small);
+        values.ShouldBe([1]);
+        end.ShouldBeOfType<BleQueueOverflowException>();
+        (await NextAsync(other)).ShouldBe([1]);
+        (await NextAsync(other)).ShouldBe([2]);
     }
 
     [Fact]
     public async Task AConfiguredQueue_IsUsedByStreamsThatDoNotBringTheirOwn()
     {
-        await using BleAdapter adapter = await OpenAsync(queues =>
+        await using NotifyingHost host = await NotifyingHost.OpenAsync(queues =>
             queues.Notifications = new QueueOptions(2, QueueFullMode.DropOldest)
         );
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> configured = measurement.Subscribe();
-        using NotificationStream<byte[]> own = measurement.Subscribe(new QueueOptions(3, QueueFullMode.DropNewest));
-        await measurement.EnableNotificationsAsync(Token);
+        using NotificationStream<byte[]> configured = host.Level.Subscribe();
+        using NotificationStream<byte[]> own = host.Level.Subscribe(new QueueOptions(3, QueueFullMode.DropNewest));
+        await host.Level.EnableNotificationsAsync(Token);
 
         for (byte value = 1; value <= 4; value++)
-            await NotifyAsync(central, value);
-
+            await host.NotifyAsync(value);
         // Ends the streams after what they kept
-        await measurement.DisableNotificationsAsync(Token);
-        (await KeptAsync(configured)).ShouldBe([3, 4]);
-        (await KeptAsync(own)).ShouldBe([1, 2, 3]);
+        await host.Level.DisableNotificationsAsync(Token);
 
-        static async Task<List<byte>> KeptAsync(NotificationStream<byte[]> stream)
-        {
-            List<byte> kept = [];
-            await Should.ThrowAsync<InvalidOperationException>(async () =>
-            {
-                await foreach (byte[] value in stream.WithCancellation(Token))
-                    kept.Add(value[0]);
-            });
-            return kept;
-        }
+        (await ReadToEndAsync(configured)).Values.ShouldBe([3, 4]);
+        (await ReadToEndAsync(own)).Values.ShouldBe([1, 2, 3]);
     }
 
     [Fact]
-    public async Task AValueTheDeclarationCannotDecode_FailsThatEnumerationAsInvalidValue_AndTheNextOneContinues()
+    public async Task AValueTheDeclarationCannotDecode_FailsThatEnumeration_AndTheNextOneContinuesAfterIt()
     {
-        await using BleAdapter adapter = await OpenAsync();
-        (_, ConnectedCentral central) = await ConnectAsync(adapter);
-        RemoteGattService service = await adapter.Central.Connections.Single().DiscoverServiceAsync(ServiceUuid, Token);
-        TypedRemoteCharacteristic<ushort, Properties.Notify> measurement = await service.DiscoverCharacteristicAsync(
-            CharacteristicDeclaration.Create<ushort, Properties.Notify>(MeasurementUuid),
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        RemoteGattService service = await host
+            .Mock.Adapter.Central.Connections[0]
+            .DiscoverServiceAsync(MockHost.ServiceUuid, Token);
+        TypedRemoteCharacteristic<ushort, Properties.Notify> level = await service.DiscoverCharacteristicAsync(
+            CharacteristicDeclaration.Create<ushort, Properties.Notify>(NotifyingHost.LevelUuid),
             Token
         );
-        using NotificationStream<ushort> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, [1, 0]);
-        await NotifyAsync(central, [2]);
-        await NotifyAsync(central, [3, 0]);
+        using NotificationStream<ushort> stream = level.Subscribe();
+        await level.EnableNotificationsAsync(Token);
+        await host.NotifyAsync(2);
+        await host.NotifyAsync(3, 0);
 
-        await using (IAsyncEnumerator<ushort> enumerator = stream.GetAsyncEnumerator(Token))
+        GattException exception = await Should.ThrowAsync<GattException>(() => NextAsync(stream));
+
+        exception.Kind.ShouldBe(GattErrorKind.InvalidValue);
+        (await NextAsync(stream)).ShouldBe((ushort)3);
+    }
+
+    /// <summary> Some devices send a value right after the CCCD write, before its answer </summary>
+    [Fact]
+    public async Task AValueThatComesWhileNotificationsAreTurnedOn_IsReadOnceTheyAreOn()
+    {
+        await using TestLink link = await TestLink.OpenAsync();
+        using NotificationStream<byte[]> stream = link.Characteristic.Subscribe();
+        Task enabling = link.Characteristic.EnableNotificationsAsync(Token);
+        PendingRequest enable = await link.Driver.NextRequestAsync();
+        enable.Send();
+
+        link.Driver.Sink.OnNotification(link.Driver.Characteristic, [7]);
+        await Should.ThrowAsync<InvalidOperationException>(() => NextAsync(stream));
+        enable.Answer();
+        await enabling.WithWatchdog();
+
+        (await NextAsync(stream)).ShouldBe([7]);
+    }
+
+    [Fact]
+    public async Task AnEnableThatFails_EndsTheStreamsWithItsError_AndALaterOneWorks()
+    {
+        await using TestLink link = await TestLink.OpenAsync();
+        using NotificationStream<byte[]> stream = link.Characteristic.Subscribe();
+        var refusal = new GattException(GattProtocolStatus.InsufficientAuthentication, "Pair first");
+        Task failing = link.Characteristic.EnableNotificationsAsync(Token);
+        (await link.Driver.NextRequestAsync()).Fail(refusal);
+        await Should.ThrowAsync<GattException>(failing.WithWatchdog());
+
+        Task enabling = link.Characteristic.EnableNotificationsAsync(Token);
+        PendingRequest enable = await link.Driver.NextRequestAsync();
+        enable.Send();
+        enable.Answer();
+        await enabling.WithWatchdog();
+        using NotificationStream<byte[]> later = link.Characteristic.Subscribe();
+        link.Driver.Sink.OnNotification(link.Driver.Characteristic, [7]);
+
+        (byte[] values, Exception? end) = await ReadToEndAsync(stream);
+        values.ShouldBeEmpty();
+        end.ShouldBeOfType<InvalidOperationException>().InnerException.ShouldBeSameAs(refusal);
+        (await NextAsync(later)).ShouldBe([7]);
+    }
+
+    private static Task<T> NextAsync<T>(NotificationStream<T> stream) =>
+        stream.FirstAsync(Token).AsTask().WithWatchdog();
+
+    /// <summary> Reads the values of one byte until the stream ends, and what it ends with </summary>
+    private static async Task<(byte[] Values, Exception? End)> ReadToEndAsync(NotificationStream<byte[]> stream)
+    {
+        List<byte> values = [];
+        Exception? end = await Record.ExceptionAsync(() => ReadAsync().WithWatchdog());
+        return ([.. values], end);
+
+        async Task ReadAsync()
         {
-            (await enumerator.MoveNextAsync()).ShouldBeTrue();
-            enumerator.Current.ShouldBe((ushort)1);
-            GattException exception = await Should.ThrowAsync<GattException>(() => enumerator.MoveNextAsync().AsTask());
-            exception.Kind.ShouldBe(GattErrorKind.InvalidValue);
-            exception.AttStatus.ShouldBeNull();
+            await foreach (byte[] value in stream.WithCancellation(Token))
+                values.Add(value.Single());
         }
-        (await stream.FirstAsync(Token)).ShouldBe((ushort)3);
     }
 
-    private ValueTask NotifyAsync(ConnectedCentral central, byte value) => NotifyAsync(central, [value]);
-
-    private ValueTask NotifyAsync(ConnectedCentral central, byte[] value) =>
-        (_measurement ?? throw new InvalidOperationException("Not hosted")).NotifyAsync(central, value, Token);
-
-    private async Task<(RemoteGattCharacteristic Measurement, ConnectedCentral Central)> ConnectAsync(
-        BleAdapter adapter
-    )
+    /// <summary> A mock peripheral with a notifying characteristic, connected and discovered </summary>
+    private sealed class NotifyingHost : IAsyncDisposable
     {
-        (BleAdapter peripheral, AdvertisingSet set) = await _peripheral.Task;
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            set.RandomAddress,
-            cancellationToken: Token
-        );
-        RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
-        IReadOnlyList<RemoteGattCharacteristic> characteristics = await service.DiscoverCharacteristicsAsync(Token);
-        return (characteristics.Single(), peripheral.Peripheral.ConnectedCentrals.Single());
-    }
+        public const ushort LevelUuid = 0x2A19;
 
-    /// <summary> Opens the mock adapter with one peripheral that hosts a notifying characteristic and advertises </summary>
-    private async Task<BleAdapter> OpenAsync(Action<BleQueueDefaults>? configureQueues = null)
-    {
-        var manager = new BleManager(
-            builder =>
-            {
-                if (configureQueues is not null)
-                    builder.ConfigureQueues(configureQueues);
-                builder.AddMock(options =>
-                    options.AddPeripheral(
-                        async (peripheral, _) =>
-                        {
-                            var service = new LocalGattServiceBuilder(ServiceUuid);
-                            _measurement = service.AddCharacteristic(MeasurementUuid, GattProperty.Notify);
-                            await peripheral.Peripheral.AddServiceAsync(service);
-                            AdvertisingSet set = await peripheral.Broadcaster.StartAdvertisingAsync(
-                                AdvertisingData.Empty,
-                                Interval
-                            );
-                            _peripheral.SetResult((peripheral, set));
-                        }
-                    )
-                );
-            },
-            timeProvider: _time
-        );
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-        return await adapters[0].OpenAsync(Token);
+        private readonly LocalGattCharacteristic _hosted;
+
+        private NotifyingHost(MockHost mock, RemoteGattCharacteristic level, LocalGattCharacteristic hosted)
+        {
+            Mock = mock;
+            Level = level;
+            _hosted = hosted;
+        }
+
+        public MockHost Mock { get; }
+
+        public RemoteGattCharacteristic Level { get; }
+
+        public static async Task<NotifyingHost> OpenAsync(Action<BleQueueDefaults>? configureQueues = null)
+        {
+            LocalGattCharacteristic? hosted = null;
+            MockHost mock = await MockHost.OpenAsync(
+                service => hosted = service.AddCharacteristic(LevelUuid, GattProperty.Notify),
+                configure: builder => builder.ConfigureQueues(configureQueues ?? (_ => { }))
+            );
+            RemoteGattCharacteristic level = await mock.ConnectToCharacteristicAsync();
+            return new NotifyingHost(mock, level, hosted ?? throw new InvalidOperationException("Not hosted"));
+        }
+
+        public ValueTask NotifyAsync(params byte[] value) => _hosted.NotifyAsync(Mock.Central, value, Token);
+
+        public ValueTask DisposeAsync() => Mock.DisposeAsync();
     }
 }

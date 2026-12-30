@@ -1,216 +1,309 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
-using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Mock;
-using Microsoft.Extensions.Time.Testing;
+using Darp.Ble.Testing;
+using Darp.Ble.Tests.Advertising;
+using Darp.Ble.Tests.Lifecycle;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
 
-/// <summary> Typed and marker hosted characteristics and hosted descriptors through the Mock </summary>
+/// <summary> Hosting services: how handlers run per central, their state, and whom notifications reach </summary>
 public sealed class HostingTests
 {
+    private const ushort ValueUuid = 0xFFF1;
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
-
-    private static readonly ServiceDeclaration Service = new(0xFFF0);
-
-    private static readonly TypedCharacteristicDeclaration<ushort, Properties.Read, Properties.Write> Setpoint =
-        CharacteristicDeclaration.Create<ushort, Properties.Read, Properties.Write>(0xFFF1);
-
-    private static readonly TypedCharacteristicDeclaration<byte, Properties.Notify> Level =
-        CharacteristicDeclaration.Create<byte, Properties.Notify>(0xFFF2);
-
-    private static readonly CharacteristicDeclaration<Properties.Write> Control = new(0xFFF3);
-
-    private readonly FakeTimeProvider _time = new();
-    private readonly TaskCompletionSource<(BleAdapter Host, AdvertisingSet Set)> _host = new();
-
     [Fact]
-    public async Task ATypedHostedCharacteristic_DecodesWritesAndEncodesReads_ThroughItsDeclaration()
+    public async Task HandlersOfOneCentral_RunOneAtATime_InTheOrderOfItsWrites()
     {
-        ushort stored = 20;
-        await using BleAdapter adapter = await OpenAsync(service =>
+        var events = new List<string>();
+        var firstRuns = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using MockHost mock = await MockHost.OpenAsync(service =>
             service.AddCharacteristic(
-                Setpoint,
-                onWrite: (_, value, _) =>
+                ValueUuid,
+                GattProperty.Write | GattProperty.WriteWithoutResponse,
+                onWrite: async (_, value, ct) =>
                 {
-                    stored = value;
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                },
-                onRead: (_, _) => ValueTask.FromResult(stored)
+                    byte write = value.Span[0];
+                    events.Add($"{write} entered");
+                    if (write is 0)
+                    {
+                        firstRuns.SetResult();
+                        await release.Task.WaitAsync(ct);
+                    }
+                    events.Add($"{write} returned");
+                    return GattProtocolStatus.Success;
+                }
             )
         );
-        RemoteGattService service = await ConnectAsync(adapter);
-        TypedRemoteCharacteristic<ushort, Properties.Read, Properties.Write> setpoint =
-            await service.DiscoverCharacteristicAsync(Setpoint, Token);
+        RemoteGattCharacteristic characteristic = await mock.ConnectToCharacteristicAsync();
 
-        await setpoint.WriteAsync((ushort)500, Token);
+        for (byte write = 0; write < 20; write++)
+            await characteristic.WriteWithoutResponseAsync(new[] { write }, Token);
+        await firstRuns.Task.WithWatchdog();
+        Task request = characteristic.WriteAsync(new byte[] { 20 }, Token);
+        Task command = characteristic.WriteWithoutResponseAsync(new byte[] { 21 }, Token).AsTask();
+        // Its answer says that every write before it was handled
+        Task last = characteristic.WriteAsync(new byte[] { 22 }, Token);
+        release.SetResult();
+        await Task.WhenAll(request, command, last).WithWatchdog();
 
-        stored.ShouldBe((ushort)500);
-        (await setpoint.ReadAsync(Token)).ShouldBe((ushort)500);
+        events.ShouldBe(Enumerable.Range(0, 23).SelectMany(write => new[] { $"{write} entered", $"{write} returned" }));
     }
 
     [Fact]
-    public async Task AWriteWithTheWrongLength_IsAnsweredWithInvalidAttributeValueLength()
+    public async Task AHandlerThatWaits_DoesNotDelayAnotherCentral()
     {
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
-        await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(Setpoint, onWrite: (_, _, _) =>
+        await using MockHost mock = await MockHost.OpenAsync(
+            service => service.AddCharacteristic(ValueUuid, GattProperty.Read, onRead: async (_, ct) =>
+                {
+                    if (calls++ > 0)
+                        return [2];
+                    waits.SetResult();
+                    return await release.Task.WaitAsync(ct);
+                }),
+            hasSecondCentral: true
+        );
+        RemoteGattCharacteristic first = await mock.ConnectToCharacteristicAsync();
+        RemoteGattCharacteristic second = (await MockHost.DiscoverAsync(await mock.ConnectSecondAsync()))[0];
+        Task<byte[]> waiting = first.ReadAsync(Token);
+        await waits.Task.WithWatchdog();
+
+        (await second.ReadAsync(Token).WithWatchdog()).ShouldBe([2]);
+
+        waiting.IsCompleted.ShouldBeFalse();
+        release.SetResult([1]);
+        (await waiting.WithWatchdog()).ShouldBe([1]);
+    }
+
+    [Fact]
+    public async Task AHandler_CanDisconnectItsOwnCentral_AndClosingTheHostWaitsForItToReturn()
+    {
+        var disconnected = new TaskCompletionSource<DisconnectInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using MockHost mock = await MockHost.OpenAsync(service =>
+            service.AddCharacteristic(ValueUuid, GattProperty.Read, onRead: async (central, _) =>
             {
-                calls++;
-                return ValueTask.FromResult(GattProtocolStatus.Success);
+                await central.DisconnectAsync(Token);
+                disconnected.SetResult(await central.Disconnected);
+                await release.Task;
+                return [];
             })
         );
-        RemoteGattService service = await ConnectAsync(adapter);
-        RemoteGattCharacteristic setpoint = (await service.DiscoverCharacteristicsAsync(Token)).Single();
+        RemoteGattCharacteristic characteristic = await mock.ConnectToCharacteristicAsync();
 
-        GattException exception = await Should.ThrowAsync<GattException>(() =>
-            setpoint.WriteAsync(new byte[] { 1, 2, 3 }, Token)
-        );
+        Task<byte[]> read = characteristic.ReadAsync(Token);
 
-        exception.AttStatus.ShouldBe(GattProtocolStatus.InvalidAttributeValueLength);
-        calls.ShouldBe(0);
+        (await disconnected.Task.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        // The handler ignores its token and still runs, but the link is down for both sides
+        await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
+        mock.Host.Peripheral.ConnectedCentrals.ShouldBeEmpty();
+        Task closing = mock.Host.DisposeAsync().AsTask();
+        closing.IsCompleted.ShouldBeFalse();
+        release.SetResult();
+        await closing.WithWatchdog();
     }
 
     [Fact]
-    public async Task AMarkerAndATypedNotifyingCharacteristic_ReachTheirCentral()
+    public async Task AState_IsOnePerCentral_AndIsDisposedOnceItsRunningHandlerReturned()
     {
-        var hosted =
-            new TaskCompletionSource<(
-                LocalCharacteristic<Properties.Write> Control,
-                TypedLocalCharacteristic<byte, Properties.Notify> Level
-            )>();
-        var written = new TaskCompletionSource<byte[]>();
-        await using BleAdapter adapter = await OpenAsync(service =>
-            hosted.SetResult((service.AddCharacteristic(Control, onWrite: (_, value, _) =>
-                    {
-                        written.SetResult(value.ToArray());
-                        return ValueTask.FromResult(GattProtocolStatus.Success);
-                    }), service.AddCharacteristic(Level)))
-        );
-        RemoteGattService service = await ConnectAsync(adapter);
-        RemoteCharacteristic<Properties.Write> control = await service.DiscoverCharacteristicAsync(Control, Token);
-        TypedRemoteCharacteristic<byte, Properties.Notify> level = await service.DiscoverCharacteristicAsync(
-            Level,
-            Token
-        );
-        using NotificationStream<byte> levels = level.Subscribe();
-        await level.EnableNotificationsAsync(Token);
-        (_, TypedLocalCharacteristic<byte, Properties.Notify> localLevel) = await hosted.Task;
-        ConnectedCentral central = (await _host.Task).Host.Peripheral.ConnectedCentrals.Single();
-
-        await control.WriteAsync(new byte[] { 9 }, Token);
-        await localLevel.NotifyAsync(central, (byte)77, Token);
-
-        (await written.Task).ShouldBe([9]);
-        (await levels.FirstAsync(Token)).ShouldBe((byte)77);
-    }
-
-    [Fact]
-    public async Task HostedDescriptors_AnswerThroughTheirOwnHandlers_AndAUserDescriptionIsReadOnly()
-    {
-        byte[] stored = [0];
-        await using BleAdapter adapter = await OpenAsync(service =>
-        {
-            LocalGattCharacteristic level = service.AddCharacteristic(0xFFF4, GattProperty.Read, onRead: (_, _) =>
-                ValueTask.FromResult<byte[]>([50])
-            );
-            level.AddUserDescription("main");
-            level.AddDescriptor(
-                0xFFFA,
-                onRead: (_, _) => ValueTask.FromResult(stored),
-                onWrite: (_, value, _) =>
+        var sessions = new List<Session>();
+        var waits = new TaskCompletionSource<ConnectedCentral>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using MockHost mock = await MockHost.OpenAsync(
+            service => service.AddCharacteristic(ValueUuid, GattProperty.Write, onWrite: async (central, value, _) =>
                 {
-                    stored = value.ToArray();
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            );
-        });
-        RemoteGattService service = await ConnectAsync(adapter);
-        RemoteGattCharacteristic level = (await service.DiscoverCharacteristicsAsync(Token)).Single();
+                    central.GetOrAddState(NewSession).Writes++;
+                    if (value.Span[0] is 2)
+                    {
+                        waits.SetResult(central);
+                        // Ignores its token: the state must outlive the connection until this returns
+                        await release.Task;
+                    }
+                    return GattProtocolStatus.Success;
+                }),
+            hasSecondCentral: true
+        );
+        ConnectedPeripheral connection = await mock.ConnectAsync();
+        RemoteGattCharacteristic first = (await MockHost.DiscoverAsync(connection))[0];
+        RemoteGattCharacteristic second = (await MockHost.DiscoverAsync(await mock.ConnectSecondAsync()))[0];
 
-        IReadOnlyList<RemoteDescriptor> descriptors = await level.DiscoverDescriptorsAsync(Token);
-        RemoteDescriptor description = descriptors.Single(d => d.Uuid == BleUuid.FromUInt16(0x2901));
-        RemoteDescriptor custom = descriptors.Single(d => d.Uuid == BleUuid.FromUInt16(0xFFFA));
-        await custom.WriteAsync(new byte[] { 7 }, Token);
+        await first.WriteAsync(new byte[] { 1 }, Token);
+        await second.WriteAsync(new byte[] { 1 }, Token);
+        Task held = first.WriteAsync(new byte[] { 2 }, Token);
+        ConnectedCentral central = await waits.Task.WithWatchdog();
+        await connection.DisposeAsync();
+        await Should.ThrowAsync<BleDisconnectedException>(held.WithWatchdog());
+        await central.Disconnected.WithWatchdog();
 
-        byte[] firstRead = await description.ReadAsync(Token);
-        // Changing what a read returned changes nothing on the peripheral
-        firstRead[0] = (byte)'X';
-        (await description.ReadAsync(Token)).ShouldBe("main"u8.ToArray());
-        (await custom.ReadAsync(Token)).ShouldBe([7]);
-        (
-            await Should.ThrowAsync<GattException>(() => description.WriteAsync(new byte[] { 1 }, Token))
-        ).AttStatus.ShouldBe(GattProtocolStatus.WriteNotPermitted);
+        sessions.Select(session => session.Writes).ShouldBe([2, 1]);
+        central.GetOrAddState(NewSession).ShouldBeSameAs(sessions[0]);
+        sessions[0].Disposals.ShouldBe(0);
+        release.SetResult();
+        await mock.Host.DisposeAsync().AsTask().WithWatchdog();
+        sessions.Select(session => session.Disposals).ShouldBe([1, 1]);
+        Should.Throw<ObjectDisposedException>(() => central.GetOrAddState(NewSession));
+
+        Session NewSession()
+        {
+            var session = new Session();
+            sessions.Add(session);
+            return session;
+        }
     }
 
     [Fact]
-    public async Task TwoCharacteristicsWithTheSameUuid_EachAnswerThroughTheirOwnHandler()
+    public async Task Notifications_ReachTheCentralsThatTurnedThemOn_AllOrTheOneNamed()
     {
-        await using BleAdapter adapter = await OpenAsync(service =>
+        LocalGattCharacteristic? hosted = null;
+        await using MockHost mock = await MockHost.OpenAsync(
+            service => hosted = service.AddCharacteristic(ValueUuid, GattProperty.Notify),
+            hasSecondCentral: true
+        );
+        LocalGattCharacteristic level = hosted ?? throw new InvalidOperationException("Not hosted");
+        RemoteGattCharacteristic first = await mock.ConnectToCharacteristicAsync();
+        ConnectedCentral firstCentral = mock.Central;
+        RemoteGattCharacteristic second = (await MockHost.DiscoverAsync(await mock.ConnectSecondAsync()))[0];
+        ConnectedCentral secondCentral = mock.Host.Peripheral.ConnectedCentrals.Single(c => c != firstCentral);
+        using NotificationStream<byte[]> ofFirst = first.Subscribe();
+        using NotificationStream<byte[]> ofSecond = second.Subscribe();
+
+        await first.EnableNotificationsAsync(Token);
+        await level.NotifyAllAsync(new byte[] { 1 }, Token);
+        await second.EnableNotificationsAsync(Token);
+        await level.NotifyAsync(firstCentral, new byte[] { 2 }, Token);
+        await level.NotifyAsync(secondCentral, new byte[] { 3 }, Token);
+        await level.NotifyAllAsync(new byte[] { 4 }, Token);
+
+        byte[][] atFirst = await ofFirst.Take(3).ToArrayAsync(Token).AsTask().WithWatchdog();
+        byte[][] atSecond = await ofSecond.Take(2).ToArrayAsync(Token).AsTask().WithWatchdog();
+        atFirst.Select(value => value.Single()).ShouldBe(new byte[] { 1, 2, 4 });
+        atSecond.Select(value => value.Single()).ShouldBe(new byte[] { 3, 4 });
+    }
+
+    [Fact]
+    public async Task NotifyAllAsync_SkipsCentralsThatFailOrTakeLess_WaitsForSlowOnes_AndThrowsWhenItsCallerCancels()
+    {
+        var driver = new TestPeripheralDriver();
+        (BleAdapter adapter, LocalGattCharacteristic level) = await HostNotifyingAsync(driver);
+        await using BleAdapter owned = adapter;
+        var value = new byte[21];
+        TestCentralConnection slow = driver.ConnectSubscribed(1);
+        TestCentralConnection failing = driver.ConnectSubscribed(2);
+        TestCentralConnection small = driver.ConnectSubscribed(3);
+        TestCentralConnection good = driver.ConnectSubscribed(4);
+        // Three bytes are for the header
+        slow.Mtu = failing.Mtu = good.Mtu = value.Length + 3;
+        small.Mtu = value.Length + 2;
+        driver.Failing.Add(failing);
+        TaskCompletionSource release = driver.Hold(slow);
+
+        Task notifying = level.NotifyAllAsync(value, Token).AsTask();
+        await Watchdog.UntilAsync(() => driver.Accepted.Count is 1);
+
+        driver.Accepted[0].Central.ShouldBe(good.Address);
+        notifying.IsCompleted.ShouldBeFalse();
+        release.SetResult();
+        await notifying.WithWatchdog();
+        driver.Accepted.Select(accepted => accepted.Central).ShouldBe([good.Address, slow.Address]);
+        driver.Accepted.ShouldAllBe(accepted => accepted.Value.Length == value.Length);
+
+        driver.Hold(slow);
+        using var cancellation = new CancellationTokenSource();
+        Task cancelled = level.NotifyAllAsync(value, cancellation.Token).AsTask();
+        await cancellation.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(cancelled.WithWatchdog());
+    }
+
+    [Fact]
+    public async Task ANotificationThatWaits_FailsWithTheDisconnection_WhenItsCentralLeaves()
+    {
+        var driver = new TestPeripheralDriver();
+        (BleAdapter adapter, LocalGattCharacteristic level) = await HostNotifyingAsync(driver);
+        await using BleAdapter owned = adapter;
+        TestCentralConnection peer = driver.ConnectSubscribed(1);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.Single();
+        driver.Hold(peer);
+        Task[] waiting =
+        [
+            level.NotifyAsync(central, new byte[] { 1 }, Token).AsTask(),
+            level.NotifyAsync(central, new byte[] { 2 }, Token).AsTask(),
+        ];
+
+        driver.Leave(peer);
+
+        foreach (Task notifying in waiting.Append(level.NotifyAsync(central, new byte[] { 3 }, Token).AsTask()))
         {
-            service.AddCharacteristic(0xFFF5, GattProperty.Read, onRead: (_, _) => ValueTask.FromResult<byte[]>([1]));
-            service.AddCharacteristic(0xFFF5, GattProperty.Read, onRead: (_, _) => ValueTask.FromResult<byte[]>([2]));
-        });
-        RemoteGattService service = await ConnectAsync(adapter);
+            BleDisconnectedException exception = await Should.ThrowAsync<BleDisconnectedException>(
+                notifying.WithWatchdog()
+            );
+            exception.Info.Reason.ShouldBe(DisconnectReason.RemoteRequest);
+        }
+        driver.Accepted.ShouldBeEmpty();
+    }
 
-        IReadOnlyList<RemoteGattCharacteristic> characteristics = await service.DiscoverCharacteristicsAsync(Token);
+    public static TheoryData<BleUuid> ServicesOfTheBackend =>
+        [BleUuid.FromUInt16(0x1800), BleUuid.FromGuid(BleUuid.FromUInt16(0x1800).Value), BleUuid.FromUInt16(0x1801)];
 
-        (await characteristics[0].ReadAsync(Token)).ShouldBe([1]);
-        (await characteristics[1].ReadAsync(Token)).ShouldBe([2]);
+    [Theory]
+    [MemberData(nameof(ServicesOfTheBackend), DisableDiscoveryEnumeration = true)]
+    public async Task AddingAServiceTheBackendServesItself_Throws(BleUuid uuid)
+    {
+        await using MockHost mock = await MockHost.OpenAsync(_ => { });
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            mock.Host.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(uuid), Token)
+        );
     }
 
     [Fact]
     public async Task ABuilder_CannotChangeOrBeAddedAgain_OnceAdded()
     {
-        var builder = new LocalGattServiceBuilder(Service);
-        LocalGattCharacteristic characteristic = builder.AddCharacteristic(0xFFF6, GattProperty.Read);
-        await using BleAdapter adapter = await OpenAsync(_ => { });
+        await using MockHost mock = await MockHost.OpenAsync(_ => { });
+        var builder = new LocalGattServiceBuilder(0xFFF0);
+        LocalGattCharacteristic characteristic = builder.AddCharacteristic(ValueUuid, GattProperty.Read);
 
-        await adapter.Peripheral.AddServiceAsync(builder, Token);
+        await mock.Host.Peripheral.AddServiceAsync(builder, Token);
 
-        Should.Throw<InvalidOperationException>(() => builder.AddCharacteristic(0xFFF7, GattProperty.Read));
+        Should.Throw<InvalidOperationException>(() => builder.AddCharacteristic(0xFFF2, GattProperty.Read));
         Should.Throw<InvalidOperationException>(() => characteristic.AddUserDescription("late"));
-        await Should.ThrowAsync<InvalidOperationException>(() => adapter.Peripheral.AddServiceAsync(builder, Token));
+        await Should.ThrowAsync<InvalidOperationException>(() => mock.Host.Peripheral.AddServiceAsync(builder, Token));
     }
 
-    private async Task<RemoteGattService> ConnectAsync(BleAdapter adapter)
+    /// <summary> Hosts a notifying characteristic whose centrals the test plays, for what the mock never does </summary>
+    private static async Task<(BleAdapter Adapter, LocalGattCharacteristic Level)> HostNotifyingAsync(
+        TestPeripheralDriver driver
+    )
     {
-        (_, AdvertisingSet set) = await _host.Task;
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            set.RandomAddress,
-            cancellationToken: Token
+        BleAdapter adapter = await TestBackend.OpenAsync(
+            // A peripheral can always advertise too
+            new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = driver }
         );
-        return await connection.DiscoverServiceAsync(Service, Token);
+        var service = new LocalGattServiceBuilder(0xFFF0);
+        LocalGattCharacteristic level = service.AddCharacteristic(ValueUuid, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        return (adapter, level);
     }
 
-    /// <summary> Opens the mock adapter with one peripheral that hosts the service and advertises </summary>
-    private async Task<BleAdapter> OpenAsync(Action<LocalGattServiceBuilder> host)
+    /// <summary> A state that can be disposed both ways, of which the library uses one </summary>
+    private sealed class Session : IAsyncDisposable, IDisposable
     {
-        var manager = new BleManager(
-            builder =>
-                builder.AddMock(options =>
-                    options.AddPeripheral(
-                        async (peripheral, _) =>
-                        {
-                            var service = new LocalGattServiceBuilder(Service);
-                            host(service);
-                            await peripheral.Peripheral.AddServiceAsync(service);
-                            _host.SetResult(
-                                (
-                                    peripheral,
-                                    await peripheral.Broadcaster.StartAdvertisingAsync(AdvertisingData.Empty, Interval)
-                                )
-                            );
-                        }
-                    )
-                ),
-            timeProvider: _time
-        );
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-        return await adapters[0].OpenAsync(Token);
+        public int Writes { get; set; }
+
+        public int Disposals { get; private set; }
+
+        public ValueTask DisposeAsync()
+        {
+            Disposals++;
+            return ValueTask.CompletedTask;
+        }
+
+        public void Dispose() => Disposals++;
     }
 }
