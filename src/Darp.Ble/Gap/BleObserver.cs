@@ -16,7 +16,9 @@ public sealed class BleObserver
     internal BleObserver(BleAdapter adapter, IObserverDriver driver, QueueOptions defaultQueue, ILogger logger)
     {
         Adapter = adapter;
-        _coordinator = new ScanCoordinator(driver, adapter.Backend, logger);
+        _coordinator = new ScanCoordinator(driver, adapter.Backend, logger, () =>
+            adapter.NotAdmitted(typeof(BleObserver))
+        );
         _defaultQueue = defaultQueue;
         _logger = logger;
     }
@@ -40,7 +42,7 @@ public sealed class BleObserver
     /// <param name="cancellationToken"> Cancels waiting for other scan commands </param>
     /// <returns> A task that completes once the settings apply </returns>
     /// <exception cref="ArgumentException"> The interval or window is not positive, or the window is longer than the interval; or the controller has no such timing, while scans run </exception>
-    /// <exception cref="BleException"> The radio did not take the settings while scans run </exception>
+    /// <exception cref="BleException"> The radio did not take the settings while scans run; or the adapter is lost </exception>
     public Task ConfigureAsync(BleScanParameters parameters, CancellationToken cancellationToken = default) =>
         _coordinator.ConfigureAsync(parameters, cancellationToken);
 
@@ -48,7 +50,7 @@ public sealed class BleObserver
     /// <param name="cancellationToken"> Ends the scan </param>
     /// <returns> The advertisements, in the order they were received </returns>
     /// <exception cref="BleQueueOverflowException"> The queue was full and has <see cref="QueueFullMode.Fail"/> </exception>
-    /// <exception cref="BleException"> The radio stopped scanning; thrown after the queued advertisements </exception>
+    /// <exception cref="BleException"> The radio did not start, or stopped scanning, e.g. because the adapter was lost; thrown after the queued advertisements </exception>
     [SuppressMessage(
         "ApiDesign",
         "RS0027:API with optional parameter(s) should have the most parameters amongst its public overloads",
@@ -63,7 +65,7 @@ public sealed class BleObserver
     /// <param name="cancellationToken"> Ends the scan </param>
     /// <returns> The advertisements, in the order they were received </returns>
     /// <exception cref="BleQueueOverflowException"> The queue was full and has <see cref="QueueFullMode.Fail"/> </exception>
-    /// <exception cref="BleException"> The radio stopped scanning; thrown after the queued advertisements </exception>
+    /// <exception cref="BleException"> The radio did not start, or stopped scanning, e.g. because the adapter was lost; thrown after the queued advertisements </exception>
     public async IAsyncEnumerable<IGapAdvertisement> ScanAsync(
         QueueOptions queue,
         [EnumeratorCancellation] CancellationToken cancellationToken
@@ -128,7 +130,7 @@ public sealed class BleObserver
 
     internal void CloseAdmission() => _coordinator.CloseAdmission();
 
-    internal Task DisposeAsync() => _coordinator.DisposeAsync();
+    internal Task DisposeAsync() => _coordinator.DisposeAsync(Adapter.Loss);
 
     /// <summary> Stops the radio scan while the adapter connects; scans stay registered </summary>
     internal Task PauseAsync(CancellationToken cancellationToken) => _coordinator.PauseAsync(cancellationToken);

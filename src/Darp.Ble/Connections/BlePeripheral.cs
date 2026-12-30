@@ -102,6 +102,7 @@ public sealed class BlePeripheral
     /// <param name="cancellationToken"> Cancels adding </param>
     /// <returns> The service, once centrals can discover it </returns>
     /// <exception cref="InvalidOperationException"> The builder's service was already added </exception>
+    /// <exception cref="BleException"> The backend could not add the service, or the adapter is lost </exception>
     public async Task<LocalGattService> AddServiceAsync(
         LocalGattServiceBuilder service,
         CancellationToken cancellationToken = default
@@ -112,7 +113,7 @@ public sealed class BlePeripheral
             throw new InvalidOperationException(
                 "The backend serves the GAP service; set BlePeripheral.DeviceName and Appearance instead"
             );
-        _operations.Enter(typeof(BlePeripheral));
+        _operations.Enter(typeof(BlePeripheral), Adapter);
         try
         {
             (GattServiceDefinition definition, IHostedAttribute[] attributes) = service.Build();
@@ -153,7 +154,7 @@ public sealed class BlePeripheral
         }
     }
 
-    /// <summary> The centrals connected now, then each new one once its connection is up; ends when the adapter is disposed </summary>
+    /// <summary> The centrals connected now, then each new one once its connection is up; ends when the adapter is disposed or lost </summary>
     /// <remarks>
     /// Each loop has its own queue. A central may send requests before the loop reads it; handlers get the central
     /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that this app
@@ -162,6 +163,7 @@ public sealed class BlePeripheral
     /// <param name="cancellationToken"> Ends the loop </param>
     /// <returns> The centrals, in the order they connected </returns>
     /// <exception cref="ObjectDisposedException"> The adapter is disposed </exception>
+    /// <exception cref="BleException"> The adapter was lost before the loop started </exception>
     public async IAsyncEnumerable<ConnectedCentral> WatchCentralsAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default
     )
@@ -171,7 +173,8 @@ public sealed class BlePeripheral
         lock (_lock)
         {
             // In one step with the snapshot, so no central is missed or yielded twice
-            ObjectDisposedException.ThrowIf(_operations.IsClosed, typeof(BlePeripheral));
+            if (_operations.IsClosed)
+                throw Adapter.NotAdmitted(typeof(BlePeripheral));
             foreach (ConnectedCentral central in _centrals.Values.Where(central => central.Lifetime.Ending is null))
                 watcher.TryWrite(central);
             _watchers.Add(watcher);
@@ -473,7 +476,7 @@ public sealed class BlePeripheral
     private void SetIdentity(string? deviceName, AppearanceValues? appearance)
     {
         EnsureGapIdentity();
-        _operations.Enter(typeof(BlePeripheral));
+        _operations.Enter(typeof(BlePeripheral), Adapter);
         try
         {
             lock (_identityLock)

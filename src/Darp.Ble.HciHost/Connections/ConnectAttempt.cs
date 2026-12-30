@@ -18,7 +18,7 @@ internal sealed class ConnectAttempt(IConnectionSink sink, BleAddress peer)
     /// <summary> Whether the controller reported the end of the attempt, or is lost </summary>
     public bool HasEnded => _end.Task.IsCompleted;
 
-    /// <summary> Whether the controller was asked to connect and did not refuse, so it reports the end of the attempt at some point </summary>
+    /// <summary> Whether the controller accepted to connect, so it reports the end of the attempt at some point </summary>
     public bool IsStarted { get; set; }
 
     /// <summary> Whether the controller may still connect </summary>
@@ -29,7 +29,12 @@ internal sealed class ConnectAttempt(IConnectionSink sink, BleAddress peer)
 
     /// <summary> Whether a link the controller reports as up is the one this attempt waits for </summary>
     public bool WaitsFor(HciLeEnhancedConnectionCompleteV1Event hciEvent) =>
-        !HasEnded && hciEvent.PeerAddress.ToUInt64() == _peer.Value.ToUInt64();
+        !HasEnded
+        && hciEvent.PeerAddress.ToUInt64() == _peer.Value.ToUInt64()
+        && IsRandom(hciEvent.PeerAddressType) == IsRandom((byte)_peer.Type);
+
+    // A peer the controller knows by its identity has the types 0x02 and 0x03 for public and random
+    private static bool IsRandom(byte addressType) => (addressType & 0x01) != 0;
 
     public void Succeed(HciHostConnectionDriver link)
     {

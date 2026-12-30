@@ -100,6 +100,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <remarks> When it fails, a set with autoRestart tries again once the last central disconnected, unless it is stopped before. A start that is cancelled changes nothing </remarks>
     /// <param name="cancellationToken"> Cancels starting </param>
     /// <returns> A task that completes once the set advertises </returns>
+    /// <exception cref="BleException"> The backend did not start the set, or the adapter is lost </exception>
     public Task StartAsync(CancellationToken cancellationToken = default) =>
         RunAsync(
             async () =>
@@ -132,6 +133,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// </remarks>
     /// <param name="cancellationToken"> Cancels stopping. A stop that still waits for an earlier call changes nothing then; a later one ends the automatic restarts all the same </param>
     /// <returns> A task that completes once the set stopped </returns>
+    /// <exception cref="BleException"> The backend did not stop the set, or the adapter is lost </exception>
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         RunAsync(
             () =>
@@ -149,6 +151,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the parameters apply </returns>
     /// <exception cref="InvalidOperationException"> The set advertises; use <see cref="SetAdvertisingParametersAndRestartAsync"/> </exception>
+    /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
     public Task SetAdvertisingParametersAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -179,6 +182,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels the change; a set that advertised then still goes on as before, which the call waits for </param>
     /// <returns> A task that completes once the parameters apply. When it fails, a set that advertised goes on as before; only when that fails too, which is logged, it may stay stopped </returns>
+    /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -223,6 +227,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="data"> The new data </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the data apply </returns>
+    /// <exception cref="BleException"> The backend did not take the data, or the adapter is lost </exception>
     public Task SetAdvertisingDataAsync(AdvertisingData data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -240,6 +245,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="data"> The new data </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the data apply </returns>
+    /// <exception cref="BleException"> The backend did not take the data, or the adapter is lost </exception>
     public Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -260,6 +266,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <returns> A task that completes once the address applies </returns>
     /// <exception cref="InvalidOperationException"> The set advertises; stop it first </exception>
     /// <exception cref="NotSupportedException"> The adapter cannot set random addresses; see <see cref="BleAdapter.Capabilities"/> </exception>
+    /// <exception cref="BleException"> The backend did not take the address, or the adapter is lost </exception>
     public Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(address);
@@ -430,7 +437,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         {
             return true;
         }
-        catch (ObjectDisposedException) when (IsDisposed)
+        catch (Exception e) when (e is ObjectDisposedException or BleException && IsDisposed)
         {
             return true;
         }
@@ -558,7 +565,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
         await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (IsDisposed)
+                throw _broadcaster.Adapter.NotAdmitted(typeof(AdvertisingSet));
             await operation().ConfigureAwait(false);
         }
         finally

@@ -27,7 +27,8 @@ public sealed class BleCentral
     // disposal waits for every one, and tries again to end the links that stayed up
     private readonly List<ConnectedPeripheral> _connections = [];
 
-    // Disposal cancels the connection attempts it admitted and waits for them
+    // Disposal cancels the connection attempts it admitted and waits for them. The source has no timer, and the disposal of
+    // a lost adapter may still cancel it, so it is not disposed
     private readonly OperationTracker _attempts = new();
     private readonly CancellationTokenSource _closing = new();
 
@@ -91,7 +92,7 @@ public sealed class BleCentral
     /// exception is the <see cref="BleException"/> that says why; the adapter may then still connect to the peripheral.
     /// HciHost takes such a link down once it comes up, unless the controller stopped taking commands
     /// </exception>
-    /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting </exception>
+    /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting. One that was lost before throws a <see cref="BleConnectException"/> with <see cref="BleConnectErrorKind.Unreachable"/> </exception>
     public async Task<ConnectedPeripheral> ConnectAsync(
         BleAddress address,
         BleConnectionParameters? parameters = null,
@@ -101,7 +102,8 @@ public sealed class BleCentral
         ArgumentNullException.ThrowIfNull(address);
         parameters ??= new BleConnectionParameters();
         parameters.Validate(nameof(parameters));
-        _attempts.Enter(typeof(BleCentral));
+        if (!_attempts.TryEnter())
+            throw Lost() ?? (Exception)new ObjectDisposedException(typeof(BleCentral).FullName);
         try
         {
             return await ConnectTracedAsync(address, parameters, cancellationToken).ConfigureAwait(false);
@@ -115,6 +117,16 @@ public sealed class BleCentral
             _attempts.Exit();
         }
     }
+
+    /// <summary> What connecting fails with once the adapter is lost; null when it is not </summary>
+    private BleConnectException? Lost() =>
+        Adapter.Loss is { } loss
+            ? new BleConnectException(
+                BleConnectErrorKind.Unreachable,
+                $"The adapter is lost: {loss.Message}",
+                innerException: loss
+            )
+            : null;
 
     private async Task<ConnectedPeripheral> ConnectTracedAsync(
         BleAddress address,
@@ -139,7 +151,8 @@ public sealed class BleCentral
             }
             catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new ObjectDisposedException("The adapter was disposed while connecting", e);
+                // The disposal of a lost adapter cancels too, but the loss came first
+                throw Lost() ?? (Exception)new ObjectDisposedException("The adapter was disposed while connecting", e);
             }
             catch (OperationCanceledException e) when (e.LacksTokenOf(cancellationToken))
             {
@@ -265,8 +278,13 @@ public sealed class BleCentral
     internal void CloseAdmission()
     {
         _attempts.Close();
-        _closing.Cancel();
+        // Those of a lost adapter fail by themselves, with the reason
+        if (Adapter.Loss is null)
+            CancelAttempts();
     }
+
+    /// <summary> Cancels the connection attempts in flight; harmless once none is left </summary>
+    internal void CancelAttempts() => _closing.Cancel();
 
     /// <summary> Cancels connection attempts in flight and ends every connection, then waits until the attempts returned and the backend released the connections. Links that stayed up when their connection ended get one last try </summary>
     internal async Task DisposeAsync()
@@ -277,7 +295,6 @@ public sealed class BleCentral
         await Task.WhenAll(CloseConnections().Append(_attempts.CloseAndWaitAsync())).ConfigureAwait(false);
         // Links that came up while their attempt was cancelled, if they stayed up then
         await Task.WhenAll(CloseConnections()).ConfigureAwait(false);
-        _closing.Dispose();
     }
 
     private Task[] CloseConnections()

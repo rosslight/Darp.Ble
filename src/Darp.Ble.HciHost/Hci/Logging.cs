@@ -267,14 +267,6 @@ internal static partial class Logging
     public static partial void LogUnknownPacketType(this ILogger logger, HciPacketType packetType);
 
     [LoggerMessage(
-        EventId = 2094,
-        EventName = "AclPacketBeforeConnection",
-        Level = LogLevel.Debug,
-        Message = "Received acl packet for {ConnectionHandle} before its connection; keeping it for a moment"
-    )]
-    public static partial void LogAclPacketBeforeConnection(this ILogger logger, ushort connectionHandle);
-
-    [LoggerMessage(
         EventId = 2100,
         EventName = "HardwareError",
         Level = LogLevel.Critical,
@@ -284,11 +276,11 @@ internal static partial class Logging
 
     [LoggerMessage(
         EventId = 2103,
-        EventName = "LateCommandAnswer",
+        EventName = "UnexpectedCommandAnswer",
         Level = LogLevel.Warning,
-        Message = "The controller answered {OpCode} only after the command had timed out; the answer is ignored"
+        Message = "The controller answered {OpCode}, but no such command waits for an answer; the answer is ignored"
     )]
-    public static partial void LogLateCommandAnswer(this ILogger logger, HciOpCode opCode);
+    public static partial void LogUnexpectedCommandAnswer(this ILogger logger, HciOpCode opCode);
 
     [LoggerMessage(
         EventId = 2105,
@@ -308,11 +300,19 @@ internal static partial class Logging
 
     [LoggerMessage(
         EventId = 2107,
-        EventName = "LinkReportedAgain",
-        Level = LogLevel.Warning,
-        Message = "The controller reported the link 0x{ConnectionHandle:X3} to the same peer again without its end; the report is ignored"
+        EventName = "ControllerLost",
+        Level = LogLevel.Critical,
+        Message = "The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened"
     )]
-    public static partial void LogLinkReportedAgain(this ILogger logger, ushort connectionHandle);
+    public static partial void LogControllerLost(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 2122,
+        EventName = "TransportFailureNotHandled",
+        Level = LogLevel.Error,
+        Message = "A part of the host threw when it learned that the transport failed"
+    )]
+    public static partial void LogTransportFailureNotHandled(this ILogger logger, Exception exception);
 
     public static IDisposable? ForContext<T>(this ILogger logger, string name, T value)
     {

@@ -18,6 +18,13 @@ internal sealed class TestAdapterDriver : IBleAdapterDriver
 
     public IPeripheralDriver? Peripheral { get; init; }
 
+    public Task<BleException>? Failed { get; init; }
+
+    public BleException? KnownLoss { get; init; }
+
+    BleException? IBleAdapterDriver.Loss =>
+        KnownLoss ?? (Failed is { IsCompletedSuccessfully: true } failed ? failed.Result : null);
+
     /// <summary> When set, changing the address waits until the test completes it </summary>
     public TaskCompletionSource? HoldAddressChange { get; init; }
 

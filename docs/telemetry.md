@@ -109,20 +109,20 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2091 | DataLengthChanged | Debug | Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData} |
 | 2092 | AclPacketWithoutConnection | Warning | Received acl packet for {ConnectionHandle} without an associated connection |
 | 2093 | UnknownPacketType | Warning | Unknown packet type {PacketType} |
-| 2094 | AclPacketBeforeConnection | Debug | Received acl packet for {ConnectionHandle} before its connection; keeping it for a moment |
 | 2100 | HardwareError | Critical | The controller reported the hardware error 0x{HardwareCode:X2}. It lost its links and works again once the adapter is closed and opened |
 | 2101 | UnownedLink | Debug | The link 0x{ConnectionHandle:X3} came up, but no attempt to connect waits for it; taking it down |
 | 2102 | UnownedLinkStaysUp | Warning | The link 0x{ConnectionHandle:X3}, which no attempt to connect waits for, could not be taken down |
-| 2103 | LateCommandAnswer | Warning | The controller answered {OpCode} only after the command had timed out; the answer is ignored |
+| 2103 | UnexpectedCommandAnswer | Warning | The controller answered {OpCode}, but no such command waits for an answer; the answer is ignored |
 | 2104 | AttemptNotTakenBack | Warning | An attempt to connect failed and could not be taken back; the controller may go on with it |
 | 2105 | UnknownLink | Warning | The controller does not know the link 0x{ConnectionHandle:X3} it should take down, and has not reported its end; the link counts as down |
 | 2106 | LinkEndMissed | Warning | The controller gave the handle 0x{ConnectionHandle:X3} to a new link, but has not reported the end of the one before; that link counts as down |
-| 2107 | LinkReportedAgain | Warning | The controller reported the link 0x{ConnectionHandle:X3} to the same peer again without its end; the report is ignored |
+| 2107 | ControllerLost | Critical | The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened |
 | 2110 | AdvertisingSetCleanupFailed | Warning | Advertising set {AdvertisingHandle} could not be created, and removing it from the controller failed too |
 | 2111 | ControllerCleanupFailed | Warning | HCI controller {ControllerName} could not be set up, and closing its transport failed too |
 | 2112 | LeftoverAdvertisingSetStays | Warning | Advertising set {AdvertisingHandle}, which the app is done with, could again not be removed from the controller; it may still advertise |
 | 2120 | StalledLink | Warning | The link 0x{ConnectionHandle:X3} accepts no data while another link waits for its buffers in the controller; taking it down |
 | 2121 | StalledLinkStaysUp | Warning | The stalled link 0x{ConnectionHandle:X3} could not be taken down and still holds buffers in the controller |
+| 2122 | TransportFailureNotHandled | Error | A part of the host threw when it learned that the transport failed |
 | 2135 | AdvertisingSettingNotPutBack | Warning | Advertising set {AdvertisingHandle} did not take a new {Setting}, and the earlier one could not be put back; until it starts again, what it advertises with is unknown |
 
 ## WinRT backend (`Darp.Ble.WinRT`)

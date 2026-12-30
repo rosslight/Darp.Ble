@@ -125,7 +125,6 @@ public sealed class CallerCancellationTests : IDisposable
     ) =>
         device.Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
             new HciLeSetRandomAddressCommand(1),
-            timeout: null,
             cancellationToken
         );
 

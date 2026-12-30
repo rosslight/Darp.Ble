@@ -15,9 +15,23 @@ namespace Darp.Ble.Hci;
 /// </summary>
 internal sealed class AclConnection : IDisposable
 {
+    private const HciCommandStatus LlResponseTimeout = (HciCommandStatus)0x22;
+
     private readonly CancellationTokenSource _disconnectSource = new();
     private readonly IDisposable _subscription;
     private bool _isDisposed;
+
+    // Completes once, when the link is down; its owner is told right after, on the same thread
+    private readonly TaskCompletionSource<LinkEnd> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Guards the disconnect: the app and timers ask for it
+    private readonly Lock _endLock = new();
+
+    // The disconnect that runs or ran last. One on its way is shared: the controller may refuse a second one
+    private Task<DisconnectOutcome>? _disconnect;
+
+    // Only written and read while an event is handled: whether the controller accepted a disconnect because the link stalled
+    private bool _isEndingForStall;
 
     /// <summary>
     /// Initializes a new ACL connection for a link that came up; its packets are accepted from now on.
@@ -64,9 +78,6 @@ internal sealed class AclConnection : IDisposable
     /// <summary>Gets the remote peer address.</summary>
     public UInt48 PeerAddress { get; }
 
-    /// <summary>Gets the type of <see cref="PeerAddress"/>: a public and a random address with the same value are different peers.</summary>
-    internal byte PeerAddressType { get; init; }
-
     /// <summary>Gets the local role on the connection.</summary>
     public HciLeConnectionRole Role { get; }
 
@@ -92,6 +103,18 @@ internal sealed class AclConnection : IDisposable
     /// <summary>Gets the last disconnection reason reported by the controller, if available.</summary>
     public HciCommandStatus? LastDisconnectionReason { get; private set; }
 
+    /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
+    public TimeSpan SupervisionTimeout { get; internal set; }
+
+    /// <summary> How long the end of the link may take: a peer that does not acknowledge the request lets it end only after its supervision timeout </summary>
+    private TimeSpan DisconnectTimeout => SupervisionTimeout + Device.Settings.CommandTimeout;
+
+    /// <summary> Told once on the read loop, or with the end of the session, why the link ended; set by its owner when the link came up </summary>
+    internal Action<LinkEnd>? OnEnded { private get; set; }
+
+    /// <summary> Completes once the link is down </summary>
+    internal Task<LinkEnd> Ended => _ended.Task;
+
     /// <summary>
     /// Raised when the controller completed no packet of this connection for 10 s, or longer if the interval, latency or
     /// supervision timeout of the connection is long, while another connection waits for one of its buffers. They only
@@ -107,22 +130,7 @@ internal sealed class AclConnection : IDisposable
     /// <summary>The link is down, so nothing is sent on it any more; called under the host's lock, which guards its disconnects.</summary>
     internal void GoDown() => Link.GoDown();
 
-    // Set by the owner on any thread, read on the thread that handles the events
-    private volatile bool _isGivenUp;
-
-    /// <summary>Gets whether the owner of the connection is done with it, see <see cref="GiveUp"/>.</summary>
-    internal bool IsGivenUp => _isGivenUp;
-
-    /// <summary>
-    /// Tells that the owner of the connection is done with it; called before it asks for the disconnect. The link may still
-    /// be up, but when the controller reports its peer on the same handle again, that counts as a new link.
-    /// </summary>
-    public void GiveUp() => _isGivenUp = true;
-
     internal void OnStalled() => Stalled?.Invoke(this, EventArgs.Empty);
-
-    /// <summary>Gets how long the link lasts without a packet from the peer, as last agreed with it.</summary>
-    public TimeSpan SupervisionTimeout { get; internal set; }
 
     internal void OnConnectionUpdateCompleteEvent(HciLeConnectionUpdateCompleteEvent hciEvent)
     {
@@ -137,19 +145,87 @@ internal sealed class AclConnection : IDisposable
         AclPacketQueue.UpdateLink(Link, parameters);
     }
 
-    internal void OnDisconnectEvent(HciDisconnectionCompleteEvent hciEvent)
+    /// <summary> The link is down; only the host calls this, once </summary>
+    internal void End(LinkEnd end)
     {
-        if (hciEvent.ConnectionHandle != ConnectionHandle)
-            return;
-        LastDisconnectionReason = hciEvent.Reason;
+        LastDisconnectionReason = end.Reason;
+        // Controllers differ in what they report when the peer never acknowledges the disconnect: 0x16 or 0x22. With any other
+        // reason the link ended by itself first
+        bool isEndedByHost = end.Reason is HciCommandStatus.ConnectionTerminatedByLocalHost or LlResponseTimeout;
+        if (_isEndingForStall && isEndedByHost)
+            end = end with { IsStalled = true };
+        _ended.TrySetResult(end);
         try
         {
-            Logger?.LogConnectionDisconnected(hciEvent.ConnectionHandle, hciEvent.Reason);
+            OnEnded?.Invoke(end);
         }
         finally
         {
-            // Also when the app's logger throws: the token is cancelled before the sends that wait fail
+            // The token is cancelled before the sends that wait fail, whatever the owner throws
             _disconnectSource.Cancel();
+        }
+    }
+
+    /// <summary> Takes the link down and waits until it is. Whoever asks meanwhile shares the same try; after one that failed, the next starts another </summary>
+    /// <param name="isStalled"> Whether the reason is that the link blocks others </param>
+    internal Task<DisconnectOutcome> DisconnectAsync(bool isStalled = false)
+    {
+        lock (_endLock)
+        {
+            // Off the lock: sending runs the app's logger
+            if (_disconnect is null or { IsCompleted: true })
+                _disconnect = Task.Run(() => DisconnectCoreAsync(isStalled));
+            return _disconnect;
+        }
+    }
+
+    private async Task<DisconnectOutcome> DisconnectCoreAsync(bool isStalled)
+    {
+        var command = new HciDisconnectCommand
+        {
+            ConnectionHandle = ConnectionHandle,
+            Reason = HciCommandStatus.RemoteUserTerminatedConnection,
+        };
+        Task<CommandOutcome> sending = Device.Host.SendCommandAsync(
+            command,
+            link: this,
+            read: null,
+            onAnswered: outcome => OnDisconnectAnswered(outcome, isStalled),
+            // The end of the link withdraws a command that still waits: nobody needs it, so it must not end the session
+            DisconnectToken
+        );
+        // The link may also end before the answer to a command that was sent
+        await Task.WhenAny(Ended, sending).ConfigureAwait(false);
+        if (!Ended.IsCompleted)
+        {
+            CommandOutcome outcome = await sending.ConfigureAwait(false);
+            if (outcome.Result is CommandResult.Refused && !Ended.IsCompleted)
+                return new DisconnectOutcome(DisconnectResult.Refused, outcome.Status);
+        }
+        // Accepted, or the link or the session ended before that, which ends the link too
+        try
+        {
+            await Ended.WaitAsync(DisconnectTimeout, Device.TimeProvider).ConfigureAwait(false);
+            return new DisconnectOutcome(DisconnectResult.Down);
+        }
+        catch (TimeoutException)
+        {
+            return new DisconnectOutcome(DisconnectResult.NotReported);
+        }
+    }
+
+    /// <summary> On the read loop, so the end of the link is still to come, and no later link can have its handle yet </summary>
+    private void OnDisconnectAnswered(CommandOutcome outcome, bool isStalled)
+    {
+        if (outcome.IsRefusedWith(HciCommandStatus.UnknownConnectionIdentifier))
+        {
+            // The controller has no such link any more, so the report of its end is missing or on its way
+            Device.Host.EndLink(this, new LinkEnd(HciCommandStatus.UnknownConnectionIdentifier));
+            Logger?.LogUnknownLink(ConnectionHandle);
+        }
+        else if (outcome.IsAccepted && isStalled)
+        {
+            _isEndingForStall = true;
         }
     }
 

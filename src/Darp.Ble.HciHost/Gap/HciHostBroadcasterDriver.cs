@@ -130,10 +130,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
             leftovers = [.. _leftovers];
             _leftovers.Clear();
         }
-        // At once, so the caller does not wait for a timeout per set when the controller does not answer
-        await Task.WhenAll(leftovers.Select(RemoveLeftoverAsync)).ConfigureAwait(false);
-
-        async Task RemoveLeftoverAsync(HciHostAdvertisingSetDriver set)
+        foreach (HciHostAdvertisingSetDriver set in leftovers)
         {
             try
             {

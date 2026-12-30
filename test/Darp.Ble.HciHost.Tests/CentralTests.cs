@@ -4,11 +4,13 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -293,22 +295,13 @@ public sealed class CentralTests
         );
 
         Task disposing = connection.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-        // The command timeout after the link's supervision timeout of 720 ms
-        time.Advance(TimeSpan.FromSeconds(5.72));
+        await HciAdapter.TimeOutAsync(disposing, time);
 
-        // The disconnect ends the requests itself; one that goes on would only keep the connection from closing
-        await Should.ThrowAsync<BleDisconnectedException>(read.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        await disposing;
-        // The link may still be up, until the adapter goes
-        connection.Disconnected.IsCompleted.ShouldBeFalse();
-        Task closing = adapter.DisposeAsync().AsTask();
-        await Darp.Ble.Testing.Watchdog.UntilAsync(
-            () => connection.Disconnected.IsCompleted,
-            () => time.Advance(TimeSpan.FromSeconds(6))
-        );
-        (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
-        await closing;
+        await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
+        await disposing.WithWatchdog();
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        // What the controller still does is not known
+        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
     }
 
     [Fact]

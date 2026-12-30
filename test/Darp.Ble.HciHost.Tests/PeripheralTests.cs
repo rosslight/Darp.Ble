@@ -707,7 +707,7 @@ public sealed class PeripheralTests
         bool sentAnything = central.HasPending;
 
         // The link ends before anything is asserted, so a failure cannot hang the adapter's disposal
-        bool disconnectRequested = controller.Commands.Contains(HciOpCode.HCI_Disconnect);
+        bool disconnectRequested = await IsDisconnectSentAsync(controller);
         await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
         await central.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
         DisconnectInfo info = await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
@@ -740,7 +740,7 @@ public sealed class PeripheralTests
         await central.SendAsync(0x0A, LevelCccd, 0x00);
         time.Advance(TimeSpan.FromSeconds(30));
         Exception? notifyError = await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        bool disconnectRequested = controller.Commands.Contains(HciOpCode.HCI_Disconnect);
+        bool disconnectRequested = await IsDisconnectSentAsync(controller);
         await controller.CompletePacketsAsync(central.Handle, 3);
         await Task.Delay(100, Token);
         for (var i = 0; i < 3; i++)
@@ -753,6 +753,13 @@ public sealed class PeripheralTests
         disconnectRequested.ShouldBeTrue();
         sentMore.ShouldBeFalse();
         notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+    }
+
+    /// <summary> The disconnect is sent on its own, so it may come right after what it ends </summary>
+    private static async Task<bool> IsDisconnectSentAsync(FakeController controller)
+    {
+        Task sent = controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
+        return await Task.WhenAny(sent, Task.Delay(TimeSpan.FromSeconds(5), Token)) == sent;
     }
 
     [Fact]

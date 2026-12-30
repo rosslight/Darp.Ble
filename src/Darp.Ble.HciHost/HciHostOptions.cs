@@ -12,10 +12,12 @@ public sealed class HciHostOptions
     /// <summary> The random address the adapter starts with; a new random static address when null </summary>
     public BleAddress? RandomAddress { get; set; }
 
-    /// <summary> How long the controller may take to answer a command, including the wait for its turn; 5 s by default </summary>
+    /// <summary> How long the controller may take to answer a command it got; 2 s by default </summary>
     /// <remarks>
-    /// Has to be more than zero and at most 30 days. A command may take longer when an earlier one of the same kind got no
-    /// answer: it is held back up to one and a half times as long, which does not count
+    /// Has to be more than zero and at most 30 days. A controller that takes longer counts as lost: the adapter is over with
+    /// everything on it, see <see cref="BleAdapter.Closed"/>. The wait of a command for its turn does not count.
+    /// The time runs on while the process is stopped, e.g. at a breakpoint, or while a callback blocks. When that takes longer
+    /// than this, the adapter can be over although the controller works
     /// </remarks>
     public TimeSpan CommandTimeout { get; set; } = HciSettings.Default.CommandTimeout;
 

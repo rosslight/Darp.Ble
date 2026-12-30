@@ -40,7 +40,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     // How to put back the settings the controller may not hold any more. It has to take them before the set starts again
     private readonly SortedDictionary<Setting, Func<CancellationToken, Task>> _putBacks = [];
 
-    // Not after a creation without an answer: such a set never advertises, and the next one on its handle configures it anew
+    // Whether the controller took the set, so there is one to remove
     private bool _created;
 
     // Whether a start was sent and not refused; until a stop succeeds, the controller may advertise
@@ -74,7 +74,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         }
         catch (Exception e) when (e is BleException { NativeCode: not null } or OperationCanceledException)
         {
-            // Refused, or cancelled before it was sent; after any other failure the controller may advertise
+            // Refused, or cancelled before it was sent; with any other failure the controller is lost
             _mayAdvertise = false;
             throw;
         }
@@ -196,8 +196,8 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     /// <summary> Sends a new setting. When that fails and the controller may not hold the earlier one any more, that has to be put back: at once while the set may advertise, else before it starts </summary>
     /// <remarks>
-    /// A controller that does not answer may have taken the new one. One that refuses keeps the earlier one, except for
-    /// data: when they are too long, it discards the earlier ones too (Core Vol 4 Part E 7.8.54 and 7.8.55)
+    /// A controller that refuses keeps the earlier one, except for data: when they are too long, it discards the earlier
+    /// ones too (Core Vol 4 Part E 7.8.54 and 7.8.55). Without a status the controller is lost, and the set with it
     /// </remarks>
     private async Task ChangeAsync<T>(
         Func<T, CancellationToken, Task> send,
@@ -329,7 +329,7 @@ internal sealed class HciHostAdvertisingSetDriver(
         catch (BleException e)
             when (_transportFailed || e.NativeCode is (int)HciCommandStatus.UnknownAdvertisingIdentifier)
         {
-            // The set went with the controller, or with an earlier removal whose answer did not come
+            // The set went with the controller, or the controller has none on the handle
         }
     }
 

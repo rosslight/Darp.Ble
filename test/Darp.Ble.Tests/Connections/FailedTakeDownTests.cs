@@ -157,13 +157,17 @@ public sealed class FailedTakeDownTests
         await Should.ThrowAsync<BleException>(central.DisconnectAsync(Token).WithWatchdog());
         await central.Released.WithWatchdog();
 
+        // It is still connected, whatever the app wants
         adapter.Peripheral.ConnectedCentrals.ShouldBe([central]);
+        central.Disconnected.IsCompleted.ShouldBeFalse();
         // Its requests get an answer instead of running into the ATT timeout
         GattException refused = await Should.ThrowAsync<GattException>(
             peripheral.Sink.OnWriteRequest(connection, peripheral.AddedCharacteristic, new byte[] { 1 }).WithWatchdog()
         );
         refused.AttStatus.ShouldBe(GattProtocolStatus.UnlikelyError);
         await central.DisconnectAsync(Token).WithWatchdog();
+        adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
+        (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }
 
     /// <summary> E.g. a handler that reacts to the end of its central while the core still ends the connection </summary>

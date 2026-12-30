@@ -18,13 +18,10 @@ namespace Darp.Ble.HciHost.Connections;
 /// <summary> This adapter's link to one peripheral </summary>
 internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 {
-    private readonly HciDevice _device;
     private readonly AclConnection _connection;
-    private readonly LinkDisconnector _disconnector;
 
     // Null for a link nobody waits for, which is only there to be taken down
     private readonly IConnectionSink? _sink;
-    private readonly IDisposable _hostSubscription;
     private readonly IDisposable _assemblerSubscription;
     private const int MinimumMtu = 23;
 
@@ -34,25 +31,19 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     // How often the peer exchanged the MTU. Only the read loop changes it, before it passes on any later answer
     private int _peerMtuExchanges;
 
-    private readonly TaskCompletionSource<DisconnectInfo> _down = new(
-        TaskCreationOptions.RunContinuationsAsynchronously
-    );
-
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
-    public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink, ILogger logger)
+    public HciHostConnectionDriver(AclConnection connection, IConnectionSink? sink, ILogger logger)
     {
-        _disconnector = new LinkDisconnector(connection, _down.Task, logger);
-        _device = device;
         _connection = connection;
         _sink = sink;
         Client = new AttClient(connection);
-        _hostSubscription = device.Host.Subscribe(this);
         _assemblerSubscription = connection.Assembler.Subscribe(this);
-        device.Host.TransportFailed += OnTransportFailed;
+        connection.OnEnded = OnEnded;
+        connection.EndWhenStalled(logger);
     }
 
     /// <summary> Whether the link is down </summary>
-    public bool IsDown => _down.Task.IsCompleted;
+    public bool IsDown => _connection.Ended.IsCompleted;
 
     /// <summary> The controller's handle of the link </summary>
     public ushort ConnectionHandle => _connection.ConnectionHandle;
@@ -219,31 +210,11 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         _sink?.OnMtuChanged(_connection.AttMtu);
     }
 
-    [MessageSink]
-    private void OnDisconnectionComplete(HciDisconnectionCompleteEvent hciEvent)
-    {
-        // With another status the link is still up
-        if (
-            hciEvent.ConnectionHandle != _connection.ConnectionHandle
-            || hciEvent.Status is not HciCommandStatus.Success
-        )
-            return;
-        LinkDown(
-            _disconnector.ToInfo(hciEvent.Reason),
-            new BleException($"The link went down: {hciEvent.Reason}", false, (int)hciEvent.Reason, null)
-        );
-    }
-
-    private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args) =>
-        LinkDown(new DisconnectInfo(DisconnectReason.TransportLost), args.Exception);
-
     /// <summary> The core learns that the link is down before anything waiting on it fails </summary>
-    private void LinkDown(DisconnectInfo info, Exception reason)
+    private void OnEnded(LinkEnd end)
     {
-        if (!_down.TrySetResult(info))
-            return;
-        _sink?.OnDisconnected(info);
-        Client.End(reason);
+        _sink?.OnDisconnected(HciDisconnects.ToInfo(end));
+        Client.End(end.Failure ?? new BleException($"The link went down: {end.Reason}", false, (int?)end.Reason, null));
     }
 
     // Requests of the peripheral to this adapter's GATT server. There are no services to serve on this side yet
@@ -322,20 +293,17 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         _connection.EnqueueGattErrorResponse(opCode, handle, code, null);
 
     /// <summary> Takes the link down unless it is down already. A link that stays up still reports its end, so another try learns of it before the handle can go to the next link </summary>
-    public Task DisconnectAsync()
+    /// <exception cref="BleException"> The link stays up </exception>
+    public async Task DisconnectAsync()
     {
         // At once: disconnecting a peer that is out of range takes as long as its supervision timeout
         Client.End(new BleException("The connection was released"));
-        return _disconnector.DisconnectAsync();
+        DisconnectOutcome outcome = await _connection.DisconnectAsync().ConfigureAwait(false);
+        outcome.ThrowIfUp();
     }
 
-    /// <summary> The link is down or given up: nothing listens to it any more </summary>
-    public void Release()
-    {
-        _assemblerSubscription.Dispose();
-        _hostSubscription.Dispose();
-        _device.Host.TransportFailed -= OnTransportFailed;
-    }
+    /// <summary> The link is down or given up: nothing it receives is handled any more </summary>
+    public void Release() => _assemblerSubscription.Dispose();
 
     public ValueTask DisposeAsync()
     {

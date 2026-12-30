@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
+using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
@@ -131,7 +132,10 @@ internal sealed class HciDevice : IAsyncDisposable
         return _connections.TryGetValue(connectionHandle, out connection);
     }
 
-    internal void RemoveConnection(ushort connectionHandle, HciCommandStatus reason)
+    /// <summary> The links that are up </summary>
+    internal IReadOnlyCollection<AclConnection> Connections => [.. _connections.Values];
+
+    internal void RemoveConnection(ushort connectionHandle, HciCommandStatus? reason)
     {
         if (!_connections.TryRemove(connectionHandle, out AclConnection? removedConnection))
             return;
@@ -141,6 +145,15 @@ internal sealed class HciDevice : IAsyncDisposable
             new HciException($"The link 0x{connectionHandle:X3} went down: {reason}")
         );
         removedConnection.Dispose();
+    }
+
+    /// <summary> Forgets every link, as the session is over; their data failed already </summary>
+    internal void RemoveAllConnections()
+    {
+        AclConnection[] connections = [.. _connections.Values];
+        _connections.Clear();
+        foreach (AclConnection connection in connections)
+            connection.Dispose();
     }
 
     internal void OnHciLeEnhancedConnectionCompleteV1EventPacket(HciLeEnhancedConnectionCompleteV1Event evt)
@@ -161,33 +174,31 @@ internal sealed class HciDevice : IAsyncDisposable
             evt.Role,
             parameters,
             _loggerFactory
-        )
-        {
-            PeerAddressType = evt.PeerAddressType,
-        };
+        );
         bool isAdded = _connections.TryAdd(evt.ConnectionHandle, connection);
         Debug.Assert(isAdded, $"Connection {connection.ConnectionHandle} could not be registered at host!");
     }
 
-    /// <summary>Sets the random device address used by the controller.</summary>
-    /// <param name="randomAddress">The new random address to configure.</param>
-    /// <param name="cancellationToken">Cancels the command while waiting for the controller response.</param>
-    /// <returns>A task that completes when the address has been applied.</returns>
-    /// <exception cref="HciCommandFailedException">The controller rejected the address, e.g. while it scans or connects; <see cref="Address"/> is unchanged.</exception>
-    public async Task SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
+    /// <summary> Sets the random address; <see cref="Address"/> stays as it is unless the controller accepts it </summary>
+    /// <param name="randomAddress"> The new address </param>
+    /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
+    /// <returns> What became of the command; the controller refuses it, e.g. while it scans or connects </returns>
+    public async Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (!_isInitializing)
         {
             Address = randomAddress;
-            return;
+            return new CommandOutcome(HciOpCode.HCI_LE_Set_Random_Address, CommandResult.Accepted);
         }
-        await Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
-                new HciLeSetRandomAddressCommand(randomAddress),
-                cancellationToken: cancellationToken
-            )
+        (CommandOutcome outcome, _) = await Host.RunCommandAsync<
+            HciLeSetRandomAddressCommand,
+            HciLeSetRandomAddressResult
+        >(new HciLeSetRandomAddressCommand(randomAddress), onAnswered: null, cancellationToken)
             .ConfigureAwait(false);
-        Address = randomAddress;
+        if (outcome.IsAccepted)
+            Address = randomAddress;
+        return outcome;
     }
 
     /// <inheritdoc />
@@ -196,7 +207,7 @@ internal sealed class HciDevice : IAsyncDisposable
         IsDisposed = true;
         try
         {
-            Host.StopWatchingLinks();
+            Host.Dispose();
         }
         finally
         {

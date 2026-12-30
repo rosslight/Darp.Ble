@@ -126,7 +126,7 @@ public sealed class CommandFailureTests
         // Only a controller that refuses gives a status
         failed.NativeCode.ShouldBeNull();
         // Trying to connect again may always help
-        failed.IsTransient.ShouldBe(failure is Failure.NoAnswer || failed is BleConnectException);
+        failed.IsTransient.ShouldBe(failed is BleConnectException);
     }
 
     [Theory]
@@ -139,10 +139,10 @@ public sealed class CommandFailureTests
 
         exception.ShouldBeNull();
         string warning = operation is RemoveSet ? "AdvertisingCleanupFailed" : "ScanStopFailed";
-        // A scan and an advertising set end with the transport, so nothing is left behind then
+        // Each of these failures ends the adapter, and its scans and sets with it, so nothing is left behind
         loggerFactory
             .Entries.Count(entry => string.Equals(entry.EventId.Name, warning, StringComparison.Ordinal))
-            .ShouldBe(failure is Failure.TransportLost ? 0 : 1);
+            .ShouldBe(0);
     }
 
     /// <summary> Runs the operation while its command fails </summary>

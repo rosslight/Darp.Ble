@@ -16,8 +16,14 @@ namespace Darp.Ble.Gap;
     "CA1001:Types that own disposable fields should be disposable",
     Justification = "The semaphore outlives disposal: scans that end afterwards still wait on it. It holds no wait handle"
 )]
-internal sealed class ScanCoordinator(IObserverDriver driver, string backend, ILogger logger)
+internal sealed class ScanCoordinator(
+    IObserverDriver driver,
+    string backend,
+    ILogger logger,
+    Func<Exception> notAdmitted
+)
 {
+    private readonly Func<Exception> _notAdmitted = notAdmitted;
     private readonly IObserverDriver _driver = driver;
     private readonly string _backend = backend;
     private readonly ILogger _logger = logger;
@@ -64,7 +70,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             RadioRun? runToStart = null;
             lock (_lock)
             {
-                ObjectDisposedException.ThrowIf(_closed, typeof(BleObserver));
+                if (_closed)
+                    throw _notAdmitted();
                 _listeners = [.. _listeners, listener];
                 if (_run is null && _pauses == 0)
                 {
@@ -127,7 +134,8 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             bool isScanning;
             lock (_lock)
             {
-                ObjectDisposedException.ThrowIf(_closed, typeof(BleObserver));
+                if (_closed)
+                    throw _notAdmitted();
                 isScanning = _run is not null;
             }
             if (!isScanning)
@@ -241,8 +249,9 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
             _closed = true;
     }
 
-    /// <summary> Closes admission, ends every scan normally and stops the radio </summary>
-    public async Task DisposeAsync()
+    /// <summary> Closes admission, ends every scan and stops the radio </summary>
+    /// <param name="loss"> Why the adapter was lost, which a scan that did not run meanwhile learns here; null ends the scans normally </param>
+    public async Task DisposeAsync(BleException? loss)
     {
         CloseAdmission();
         await _commands.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -256,7 +265,7 @@ internal sealed class ScanCoordinator(IObserverDriver driver, string backend, IL
                 _run = null;
             }
             foreach (ItemQueue<IGapAdvertisement> listener in listeners)
-                listener.Complete();
+                listener.Complete(loss);
             await TryStopRadioAsync().ConfigureAwait(false);
         }
         finally

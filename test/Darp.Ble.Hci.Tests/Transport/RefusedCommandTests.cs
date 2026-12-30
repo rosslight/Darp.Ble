@@ -27,16 +27,13 @@ public sealed class RefusedCommandTests
         // The controller knows no command the setup needs, but once it was reset it answers
         await Should.ThrowAsync<HciCommandFailedException>(() => device.InitializeAsync(Token));
 
-        await Should.ThrowAsync<HciException>(() =>
-            device.Host.QueryCommandCompletionAsync<UnencodableCommand, HciLeSetRandomAddressResult>(
-                default,
-                cancellationToken: Token
-            )
+        await Should.ThrowAsync<ArgumentException>(() =>
+            device.Host.QueryCommandCompletionAsync<UnencodableCommand, HciLeSetRandomAddressResult>(default, Token)
         );
         HciLeSetRandomAddressResult next = await device.Host.QueryCommandCompletionAsync<
             HciLeSetRandomAddressCommand,
             HciLeSetRandomAddressResult
-        >(new HciLeSetRandomAddressCommand(0xC0FFEEC0FFE1), cancellationToken: Token);
+        >(new HciLeSetRandomAddressCommand(0xC0FFEEC0FFE1), Token);
 
         next.Status.ShouldBe(HciCommandStatus.Success);
     }

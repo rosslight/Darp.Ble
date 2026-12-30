@@ -154,11 +154,10 @@ public sealed class FlowControlTests
         ValueTask waiting = characteristic.WriteWithoutResponseAsync(new byte[] { 4 }, Token);
 
         Task disposing = connection.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-        time.Advance(TimeSpan.FromSeconds(5));
+        await HciAdapter.TimeOutAsync(disposing, time);
 
-        await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask());
-        await disposing;
+        await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask().WithWatchdog());
+        await disposing.WithWatchdog();
     }
 
     [Fact]
@@ -267,16 +266,12 @@ public sealed class FlowControlTests
         };
         controller.AclFailure = new IOException("The port is gone");
 
-        await Should.ThrowAsync<InvalidOperationException>(async () =>
-            await link.SendGattPacketAsync(Command(1), onHandOff: null, Token)
-        );
+        for (byte i = 1; i <= 2; i++)
+        {
+            Task sending = link.SendGattPacketAsync(Command(i), onHandOff: null, Token).AsTask();
+            await Should.ThrowAsync<HciException>(sending.WithWatchdog());
+        }
 
-        // Fails instead of waiting for the first write
-        await Should.ThrowAsync<HciException>(() =>
-            link.SendGattPacketAsync(Command(2), onHandOff: null, Token)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5), Token)
-        );
         failures.ShouldBe(1);
     }
 

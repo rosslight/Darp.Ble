@@ -78,6 +78,22 @@ IReadOnlyList<BleAdapterInfo> adapters = await bleManager.EnumerateAdaptersAsync
 await using BleAdapter adapter = await adapters[0].OpenAsync();
 ```
 
+An open adapter can be lost, e.g. when its dongle is unplugged or does not answer any more. All its connections, scans and advertising sets end then, and further calls throw. `Closed` tells once that is done, and why; dispose the lost adapter and open it again:
+
+```csharp
+BleAdapter adapter = await adapters[0].OpenAsync();
+// Completes with null when you dispose the adapter yourself
+if (await adapter.Closed is { } loss)
+{
+    Console.WriteLine(loss.Message);
+    await adapter.DisposeAsync();
+    // Throws while the dongle is still unplugged
+    adapter = await adapters[0].OpenAsync();
+}
+```
+
+Only the HciHost backend can tell a loss so far; on the others `Closed` completes when the adapter is disposed.
+
 `builder.AddSerialHciHost()` adds an adapter for every HCI controller on a USB serial port whose USB ids are in `DeviceNameMapping`; by default those of an nRF52840 dongle with the [ZephyrH4HciTransport](https://github.com/rosslight/ZephyrH4HciTransport) firmware. A dongle with other USB ids, e.g. with the firmware it is shipped with, is not found; a port that matches still needs HCI firmware to open. `builder.AddSerialHciHost("COM3")` adds the one on that port.
 [docs/hcihost.md](https://github.com/rosslight/Darp.Ble/blob/main/docs/hcihost.md) says which firmware to flash, how to add other controllers and what Linux needs, e.g. access to the port through the `dialout` group.
 `builder.AddWinRT()` adds Windows' Bluetooth adapter and `builder.AddAndroid()` Android's; see [Backends](#backends) for what each one supports.

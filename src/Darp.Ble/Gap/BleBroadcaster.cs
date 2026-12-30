@@ -33,6 +33,7 @@ public sealed class BleBroadcaster
     /// <param name="cancellationToken"> Cancels creating </param>
     /// <returns> The set. Disposing it stops and removes it; disposing the adapter disposes it too </returns>
     /// <exception cref="ArgumentException"> The intervals are not positive, or the maximum is shorter than the minimum </exception>
+    /// <exception cref="BleException"> The backend did not create the set, or the adapter is lost </exception>
     public Task<AdvertisingSet> CreateAdvertisingSetAsync(
         AdvertisingParameters parameters,
         AdvertisingData? data = null,
@@ -51,7 +52,7 @@ public sealed class BleBroadcaster
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate(nameof(parameters));
         data ??= AdvertisingData.Empty;
-        _creations.Enter(typeof(BleBroadcaster));
+        _creations.Enter(typeof(BleBroadcaster), Adapter);
         try
         {
             var events = new AdvertisingSetEvents();
@@ -80,7 +81,7 @@ public sealed class BleBroadcaster
             {
                 // The adapter closed while the set was being created; release it before disposal continues
                 await set.DisposeAsync().ConfigureAwait(false);
-                throw new ObjectDisposedException(nameof(BleBroadcaster));
+                throw Adapter.NotAdmitted(typeof(BleBroadcaster));
             }
             return set;
         }
@@ -100,6 +101,7 @@ public sealed class BleBroadcaster
     /// while no central is connected, until the set is stopped </param>
     /// <param name="cancellationToken"> Cancels creating and starting </param>
     /// <returns> The advertising set. Disposing it stops advertising </returns>
+    /// <exception cref="BleException"> The backend did not create or start the set, or the adapter is lost </exception>
     public async Task<AdvertisingSet> StartAdvertisingAsync(
         AdvertisingData data,
         TimeSpan interval,

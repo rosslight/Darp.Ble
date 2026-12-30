@@ -1,5 +1,6 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Transport;
@@ -228,19 +229,21 @@ public sealed class AdapterTests
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
     }
 
+    /// <summary> A transport that does not take a packet has failed, so the adapter is lost </summary>
     [Fact]
-    public async Task ACommandTheTransportRefuses_DoesNotBlockTheNextCommand()
+    public async Task ACommandTheTransportRefuses_IsTheEndOfTheAdapter()
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         var address = BleAddress.CreateRandomAddress((UInt48)0xC1C2C3C4C5C6);
         controller.Answer(HciOpCode.HCI_LE_Set_Random_Address, _ => throw new IOException("The port is busy"));
+        controller.StartRecording();
+
         await Should.ThrowAsync<BleException>(() => adapter.SetRandomAddressAsync(address, Token));
-        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Random_Address, "01052000");
 
-        await adapter.SetRandomAddressAsync(address, Token);
-
-        adapter.RandomAddress.ShouldBe(address);
+        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull().Message.ShouldContain("The port is busy");
+        await Should.ThrowAsync<BleException>(() => adapter.SetRandomAddressAsync(address, Token));
+        controller.Commands.ShouldBe([HciOpCode.HCI_LE_Set_Random_Address]);
     }
 
     [Fact]
@@ -254,12 +257,12 @@ public sealed class AdapterTests
             .EnumerateAdaptersAsync(Token);
 
         Task<BleAdapter> opening = adapters[0].OpenAsync(Token);
-        time.Advance(TimeSpan.FromSeconds(4.9));
+        time.Run(TimeSpan.FromSeconds(1.9));
         await Task.Delay(50, Token);
         opening.IsCompleted.ShouldBeFalse();
-        time.Advance(TimeSpan.FromSeconds(0.1));
+        time.Run(TimeSpan.FromSeconds(0.1));
 
-        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(opening);
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(opening.WithWatchdog());
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
         exception.IsTransient.ShouldBeTrue();
         exception.InnerException.ShouldBeOfType<TimeoutException>();
@@ -288,7 +291,7 @@ public sealed class AdapterTests
         if (isAnswered)
             await controller.PushAsync(HciMessage.CommandCompleteEventToHost("013B200004"));
         else
-            time.Advance(TimeSpan.FromSeconds(5));
+            time.Run(HciSettings.Default.CommandTimeout);
 
         (await Should.ThrowAsync<OperationCanceledException>(opening)).CancellationToken.ShouldBe(source.Token);
         controller.IsClosed.ShouldBeTrue();
