@@ -51,15 +51,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         _logger = logger;
         _link = new Link(this, driver, backend, diagnostics, logger);
         // An ATT timeout leaves the link up; the driver has to take it down
-        _requests = new RequestQueue(
-            address,
-            backend,
-            diagnostics,
-            timeProvider,
-            info => _ = _link.EndAsync(info),
-            _link.Lock,
-            logger
-        );
+        _requests = new RequestQueue(address, backend, diagnostics, timeProvider, _link.TryEnd, _link.Lock, logger);
         Address = address;
     }
 

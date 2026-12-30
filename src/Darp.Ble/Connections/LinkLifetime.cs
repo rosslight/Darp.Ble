@@ -101,6 +101,21 @@ internal abstract class LinkLifetime
     /// <summary> Ends the connection and takes its link down. Whoever asks meanwhile shares the attempt </summary>
     public Task EndAsync(DisconnectInfo info) => End(info, isDown: false);
 
+    /// <summary> Ends the connection like <see cref="EndAsync"/> if there is still a reason to </summary>
+    /// <param name="info"> Why it ends </param>
+    /// <param name="isDue"> Decides it, under <see cref="Lock"/>: the reason counts from the decision on. Must not run anyone's code </param>
+    /// <returns> Whether it ends for this reason </returns>
+    public bool TryEnd(DisconnectInfo info, Func<bool> isDue)
+    {
+        lock (Lock)
+        {
+            if (!isDue() || !TryBeginEnd(info, isDown: false, out _))
+                return false;
+        }
+        StopWork(info);
+        return true;
+    }
+
     /// <summary> The driver reports that the link is down </summary>
     public void ReportDown(DisconnectInfo info) => _ = End(info, isDown: true);
 
@@ -130,20 +145,31 @@ internal abstract class LinkLifetime
         bool isFirst;
         Task attempt;
         lock (Lock)
-        {
-            isFirst = _ending is null;
-            _ending ??= info;
-            _isDown |= isDown;
-            if (isFirst)
-                CloseAdmission(info);
-            // A lost link is down already: whoever sees its work fail below finds the connection disconnected
-            if (isFirst && isDown)
-                _disconnected.TrySetResult(info);
-            // Off the caller's thread: a driver may report the end from its read loop, and the attempt calls back into it
-            attempt = _attempt ??= Task.Run(() => TakeDownAsync(info));
-        }
-        if (!isFirst)
-            return attempt;
+            isFirst = TryBeginEnd(info, isDown, out attempt);
+        if (isFirst)
+            StopWork(info);
+        return attempt;
+    }
+
+    /// <summary> The step in which the connection ends, under <see cref="Lock"/>. Whoever it returns true for calls <see cref="StopWork"/> next, off the lock </summary>
+    /// <returns> Whether the connection ends for this reason; otherwise it ends for an earlier one </returns>
+    private bool TryBeginEnd(DisconnectInfo info, bool isDown, out Task attempt)
+    {
+        bool isFirst = _ending is null;
+        _ending ??= info;
+        _isDown |= isDown;
+        if (isFirst)
+            CloseAdmission(info);
+        // A lost link is down already: whoever sees its work fail afterwards finds the connection disconnected
+        if (isFirst && isDown)
+            _disconnected.TrySetResult(info);
+        // Off the caller's thread: a driver may report the end from its read loop, and the attempt calls back into it
+        attempt = _attempt ??= Task.Run(() => TakeDownAsync(info));
+        return isFirst;
+    }
+
+    private void StopWork(DisconnectInfo info)
+    {
         try
         {
             Stop(info);
@@ -152,7 +178,6 @@ internal abstract class LinkLifetime
         {
             _stopped.SetResult();
         }
-        return attempt;
     }
 
     /// <summary> Takes the link down, releases it, wakes who waits for its end, then measures and logs. Whoever closes the adapter waits for this, so everything is reported before it completes </summary>
