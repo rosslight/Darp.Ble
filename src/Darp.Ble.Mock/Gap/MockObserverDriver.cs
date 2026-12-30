@@ -7,44 +7,36 @@ namespace Darp.Ble.Mock.Gap;
 internal sealed class MockObserverDriver(MockAir air, MockAdapterDriver adapter) : IObserverDriver
 {
     private readonly MockAir _air = air;
-    private readonly Lock _lock = new();
-    private (IScanSink Sink, BleScanParameters Parameters)? _scan;
-
-    public MockAdapterDriver Adapter { get; } = adapter;
+    private readonly MockAdapterDriver _adapter = adapter;
 
     public Task StartScanAsync(BleScanParameters parameters, IScanSink sink, CancellationToken cancellationToken)
     {
-        lock (_lock)
-            _scan = (sink, parameters);
-        _air.StartListening(this);
+        _air.StartListening(new MockScan(_adapter, sink, parameters));
         return Task.CompletedTask;
     }
 
     public Task StopScanAsync(CancellationToken cancellationToken)
     {
-        _air.StopListening(this);
-        lock (_lock)
-            _scan = null;
+        _air.StopListening(_adapter);
         return Task.CompletedTask;
     }
+}
 
+/// <summary> A scan from its start until its stop </summary>
+internal sealed record MockScan(MockAdapterDriver Adapter, IScanSink Sink, BleScanParameters Parameters)
+{
     /// <summary> Receives one advertising event; an active scan also gets the scan response of a scannable set </summary>
     public void Receive(MockAdvertisingState advertising, DateTimeOffset timestamp, Rssi rssi)
     {
-        (IScanSink Sink, BleScanParameters Parameters)? scan;
-        lock (_lock)
-            scan = _scan;
-        if (scan is not { } running)
-            return;
         AdvertisingParameters parameters = advertising.Parameters;
-        running.Sink.OnReport(CreateReport(advertising, parameters.Type, advertising.Data, timestamp, rssi));
+        Sink.OnReport(CreateReport(advertising, parameters.Type, advertising.Data, timestamp, rssi));
         if (
-            running.Parameters.ScanType is ScanType.Active
+            Parameters.ScanType is ScanType.Active
             && parameters.Type.HasFlag(BleEventType.Scannable)
             && advertising.ScanResponseData is { } scanResponse
         )
         {
-            running.Sink.OnReport(
+            Sink.OnReport(
                 CreateReport(advertising, parameters.Type | BleEventType.ScanResponse, scanResponse, timestamp, rssi)
             );
         }
