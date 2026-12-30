@@ -12,6 +12,12 @@ namespace Darp.Ble.Connections;
 /// An operation leaves the send order once it is on its way: a request at its first transaction, a write without response once
 /// the backend accepted it. A request keeps the slot until the driver's task ends, also after its caller gave up, so a write
 /// without response may follow a sent request but never overtakes a request still waiting for the slot
+/// <para/>
+/// The call order rests on an assumption: a turn that is given back goes to the operation that waits longest, and nobody
+/// who comes meanwhile gets it. <see cref="SemaphoreSlim"/> does so on .NET 10 for waits made with WaitAsync, but its
+/// documentation does not promise it. <see cref="ConnectedCentral"/> rests on the same. If a runtime changes it, writes
+/// overtake silently, and two tests fail: EveryOperationThatWaits_GetsItsTurnInCallOrder when another one that waits is
+/// first, and AWriteCalledWhileATurnIsHandedOver_StaysBehindThoseThatWait when a newcomer is
 /// </remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design",
@@ -34,20 +40,15 @@ internal sealed class RequestQueue
     private readonly TaskCompletionSource _handOffsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // Holds the send order for a write without response that has no turn of its own
-    private static readonly object FastCommand = new();
+    // The send order, which every operation takes in call order, and the one ATT slot, which a request takes while it holds
+    // the send order. So nothing overtakes a request that waits for the slot.
+    // Without a maximum of 1, because Close gives each one turn more than it had. So a turn that is given back twice goes
+    // unnoticed here; the tests of the turns notice it. Neither has a wait handle, so there is nothing to dispose
+    private readonly SemaphoreSlim _sendOrder = new(1);
+    private readonly SemaphoreSlim _slot = new(1);
 
     // Guards the fields below: callers, the driver's callbacks and the ATT timer all move operations along
     private readonly Lock _lock = new();
-
-    // Operations waiting for their turn, in call order
-    private readonly LinkedList<Turn> _waiting = new();
-
-    // The operation handed over that has not left the send order yet; the shared command request on the fast path
-    private object? _sending;
-
-    // The request that holds the ATT slot
-    private Turn? _slotOwner;
 
     // Driver calls in progress, and operations admitted whose span has not ended yet
     private int _invoking;
@@ -115,17 +116,18 @@ internal sealed class RequestQueue
     {
         // From enqueue to the end of the operation; the driver's own spans nest inside
         var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
-        var turn = new Turn(isRequest: true);
+        if (!TryEnter(isInvoking: false))
+            throw Refuse(span);
         try
         {
-            await WaitForTurnAsync(turn, cancellationToken).ConfigureAwait(false);
+            await WaitForTurnAsync(isRequest: true, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            EndRefused(turn, span, e);
+            EndOperation(span, Telemetry.OutcomeOf(e), e);
             throw;
         }
-        var request = GattRequest.ForRequest(this, turn, _timeProvider.GetTimestamp(), _closed.Token);
+        var request = GattRequest.ForRequest(this, _timeProvider.GetTimestamp(), _closed.Token);
         // Cancels the hand-off as soon as the caller gives up, also while the driver still runs synchronously
         CancellationTokenRegistration registration = cancellationToken.Register(() => request.Cancel());
         Task<T> answer;
@@ -138,7 +140,7 @@ internal sealed class RequestQueue
             EndInvocation();
         }
         // Owns the end of the operation, also after the caller gave up: the turn first, then telemetry, then the caller
-        Task<T> finished = FinishAsync(answer, span, request, turn, registration);
+        Task<T> finished = FinishAsync(answer, span, request, registration);
         T result;
         try
         {
@@ -207,40 +209,25 @@ internal sealed class RequestQueue
         CancellationToken cancellationToken
     )
     {
-        bool fast;
-        lock (_lock)
+        bool isNext = !cancellationToken.IsCancellationRequested && _sendOrder.Wait(0, CancellationToken.None);
+        if (TryEnter(isInvoking: isNext))
         {
-            if (_closedInfo is not null)
-            {
-                var disconnected = new BleDisconnectedException(_closedInfo);
-                End(span, Telemetry.Disconnected, disconnected);
-                return ValueTask.FromException(disconnected);
-            }
-            fast = _waiting.Count == 0 && _sending is null && !cancellationToken.IsCancellationRequested;
-            if (fast)
-            {
-                _sending = FastCommand;
-                _invoking++;
-                _unfinished++;
-            }
+            return isNext
+                ? InvokeCommand(span, driver, value, cancellationToken)
+                : QueueCommandAsync(span, driver, value, cancellationToken);
         }
-        return fast
-            ? InvokeCommand(span, driver, value, turn: null, cancellationToken)
-            : QueueCommandAsync(span, driver, value, cancellationToken);
+        if (isNext)
+            _sendOrder.Release();
+        return ValueTask.FromException(Refuse(span));
     }
 
     /// <summary> Fails queued and new operations with the end of the connection; running ones end with the driver. Called once </summary>
     public void Close(DisconnectInfo info)
     {
-        Turn[] dropped;
         lock (_lock)
         {
             _closedInfo = info;
             _transaction = null;
-            dropped = [.. _waiting];
-            _waiting.Clear();
-            foreach (Turn turn in dropped)
-                turn.State = TurnState.Dropped;
             if (_invoking == 0)
                 _handOffsEnded.TrySetResult();
             if (_unfinished == 0)
@@ -248,12 +235,9 @@ internal sealed class RequestQueue
         }
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _closed.Cancel();
-        foreach (Turn turn in dropped)
-        {
-            turn.Granted.TrySetException(new BleDisconnectedException(info));
-            // A caller that cancels right now no longer waits; reading the exception marks it as observed
-            _ = turn.Granted.Task.Exception;
-        }
+        // Whoever waits gets a turn now, sees that the connection ended and passes the turn on
+        _slot.Release();
+        _sendOrder.Release();
     }
 
     /// <summary> Waits until every operation ended, then releases the timer. Call after <see cref="Close"/> and once the driver ended its tasks </summary>
@@ -266,21 +250,16 @@ internal sealed class RequestQueue
 
     internal void OnTransactionSent(GattRequest request)
     {
-        bool leftSendOrder;
         lock (_lock)
         {
             if (_closedInfo is not null)
                 return;
             _transaction = request;
             _sentAt = _timeProvider.GetTimestamp();
-            // The first transaction puts the request on its way; the next operation may follow
-            leftSendOrder = ReferenceEquals(_sending, request.Turn);
-            if (leftSendOrder)
-                _sending = null;
             _timer.Change(AttTimeout, Timeout.InfiniteTimeSpan);
         }
-        if (leftSendOrder)
-            Dispatch();
+        // The first transaction puts the request on its way; the next operation may follow
+        LeaveSendOrder(request);
     }
 
     internal void OnTransactionAnswered(GattRequest request)
@@ -294,49 +273,56 @@ internal sealed class RequestQueue
         }
     }
 
-    private async Task WaitForTurnAsync(Turn turn, CancellationToken cancellationToken)
+    /// <summary> Counts an operation in, so disposal waits for it, unless the connection ended </summary>
+    /// <param name="isInvoking"> Whether it goes to the driver at once </param>
+    private bool TryEnter(bool isInvoking)
     {
         lock (_lock)
         {
             if (_closedInfo is not null)
-                throw new BleDisconnectedException(_closedInfo);
-            _waiting.AddLast(turn);
-            turn.State = TurnState.Waiting;
+                return false;
             _unfinished++;
+            if (isInvoking)
+                _invoking++;
+            return true;
         }
-        Dispatch();
+    }
+
+    private BleDisconnectedException Refuse(Span span)
+    {
+        BleDisconnectedException disconnected = Disconnected(innerException: null);
+        End(span, Telemetry.Disconnected, disconnected);
+        return disconnected;
+    }
+
+    /// <summary> Waits for the send order and, for a request, the ATT slot; when it throws, the operation holds neither </summary>
+    private async Task WaitForTurnAsync(bool isRequest, CancellationToken cancellationToken)
+    {
+        await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await turn.Granted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (isRequest)
+                await _slot.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch
         {
-            Withdraw(turn);
+            _sendOrder.Release();
             throw;
         }
-        bool admitted;
         lock (_lock)
         {
             // Teardown waits for admitted hand-offs, so the driver is not released before it got the operation
-            admitted = _closedInfo is null && !cancellationToken.IsCancellationRequested;
-            if (admitted)
+            if (_closedInfo is null && !cancellationToken.IsCancellationRequested)
+            {
                 _invoking++;
+                return;
+            }
         }
-        if (admitted)
-            return;
-        Leave(turn);
+        if (isRequest)
+            _slot.Release();
+        _sendOrder.Release();
         cancellationToken.ThrowIfCancellationRequested();
         throw Disconnected(innerException: null);
-    }
-
-    /// <summary> Ends an operation that never got to the driver. Disposal waits for it, unless the queue was closed before it came </summary>
-    private void EndRefused(Turn turn, Span span, Exception exception)
-    {
-        string outcome = Telemetry.OutcomeOf(exception);
-        if (turn.State is TurnState.New)
-            End(span, outcome, exception);
-        else
-            EndOperation(span, outcome, exception);
     }
 
     private async ValueTask QueueCommandAsync(
@@ -346,17 +332,16 @@ internal sealed class RequestQueue
         CancellationToken cancellationToken
     )
     {
-        var turn = new Turn(isRequest: false);
         try
         {
-            await WaitForTurnAsync(turn, cancellationToken).ConfigureAwait(false);
+            await WaitForTurnAsync(isRequest: false, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            EndRefused(turn, span, e);
+            EndOperation(span, Telemetry.OutcomeOf(e), e);
             throw;
         }
-        await InvokeCommand(span, driver, value, turn, cancellationToken).ConfigureAwait(false);
+        await InvokeCommand(span, driver, value, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary> Hands a write without response to the driver; the operation holds the send order until the backend accepted it </summary>
@@ -364,7 +349,6 @@ internal sealed class RequestQueue
         Span span,
         IRemoteCharacteristicDriver driver,
         ReadOnlyMemory<byte> value,
-        Turn? turn,
         CancellationToken cancellationToken
     )
     {
@@ -375,7 +359,7 @@ internal sealed class RequestQueue
         }
         catch (Exception e)
         {
-            LeaveSendOrder(turn);
+            _sendOrder.Release();
             Exception error = Translate(e, cancellationToken);
             EndOperation(span, Telemetry.OutcomeOf(error), error);
             return ValueTask.FromException(error);
@@ -385,12 +369,12 @@ internal sealed class RequestQueue
             EndInvocation();
         }
         if (!accepted.IsCompletedSuccessfully)
-            return AwaitCommandAsync(span, accepted, turn, cancellationToken);
+            return AwaitCommandAsync(span, accepted, cancellationToken);
         // Consumes the result, so a pooled source behind the task can be reused; it completed, so this never blocks
 #pragma warning disable CA1849
         accepted.GetAwaiter().GetResult();
 #pragma warning restore CA1849
-        LeaveSendOrder(turn);
+        _sendOrder.Release();
         if (IsClosed)
         {
             BleDisconnectedException disconnected = Disconnected(innerException: null);
@@ -401,12 +385,7 @@ internal sealed class RequestQueue
         return ValueTask.CompletedTask;
     }
 
-    private async ValueTask AwaitCommandAsync(
-        Span span,
-        ValueTask accepted,
-        Turn? turn,
-        CancellationToken cancellationToken
-    )
+    private async ValueTask AwaitCommandAsync(Span span, ValueTask accepted, CancellationToken cancellationToken)
     {
         Exception? error = null;
         try
@@ -419,7 +398,7 @@ internal sealed class RequestQueue
         {
             error = Translate(e, cancellationToken);
         }
-        LeaveSendOrder(turn);
+        _sendOrder.Release();
         EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
         if (error is not null)
             throw error;
@@ -430,7 +409,6 @@ internal sealed class RequestQueue
         Task<T> answer,
         Span span,
         GattRequest request,
-        Turn turn,
         CancellationTokenRegistration registration
     )
     {
@@ -454,7 +432,8 @@ internal sealed class RequestQueue
             await registration.DisposeAsync().ConfigureAwait(false);
             request.Complete();
             OnTransactionAnswered(request);
-            Leave(turn);
+            LeaveSendOrder(request);
+            _slot.Release();
             try
             {
                 if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
@@ -510,82 +489,16 @@ internal sealed class RequestQueue
             _ => IsClosed ? Disconnected(exception) : exception,
         };
 
-    /// <summary> The backend accepted a write without response or failed it, so the next operation can run </summary>
-    private void LeaveSendOrder(Turn? turn)
+    /// <summary> The request is on its way, or ended before it was; only the first call counts </summary>
+    private void LeaveSendOrder(GattRequest request)
     {
-        if (turn is not null)
-        {
-            Leave(turn);
-            return;
-        }
         lock (_lock)
         {
-            if (ReferenceEquals(_sending, FastCommand))
-                _sending = null;
-        }
-        Dispatch();
-    }
-
-    /// <summary> Gives the next operation its turn, if the send order is free and, for a request, the ATT slot too </summary>
-    private void Dispatch()
-    {
-        Turn granted;
-        lock (_lock)
-        {
-            if (_closedInfo is not null || _sending is not null || _waiting.First is not { } head)
+            if (!request.HoldsSendOrder)
                 return;
-            if (head.Value.IsRequest && _slotOwner is not null)
-                return;
-            _waiting.RemoveFirst();
-            granted = head.Value;
-            granted.State = TurnState.Granted;
-            _sending = granted;
-            if (granted.IsRequest)
-                _slotOwner = granted;
+            request.HoldsSendOrder = false;
         }
-        granted.Granted.TrySetResult();
-    }
-
-    /// <summary> A caller gave up while its operation waited; it may already have got its turn </summary>
-    private void Withdraw(Turn turn)
-    {
-        TurnState state;
-        lock (_lock)
-        {
-            state = turn.State;
-            if (state is TurnState.Waiting)
-            {
-                _waiting.Remove(turn);
-                turn.State = TurnState.Dropped;
-            }
-        }
-        switch (state)
-        {
-            case TurnState.Granted:
-                Leave(turn);
-                break;
-            case TurnState.Waiting:
-                // The withdrawn turn may have held up the operations behind it
-                Dispatch();
-                break;
-            case TurnState.New:
-            case TurnState.Dropped:
-                // It is not in the send order
-                break;
-        }
-    }
-
-    /// <summary> The operation leaves the send order and gives up the ATT slot, so the next one can run. Disposal still waits for it </summary>
-    private void Leave(Turn turn)
-    {
-        lock (_lock)
-        {
-            if (ReferenceEquals(_sending, turn))
-                _sending = null;
-            if (ReferenceEquals(_slotOwner, turn))
-                _slotOwner = null;
-        }
-        Dispatch();
+        _sendOrder.Release();
     }
 
     private void EndInvocation()
@@ -632,24 +545,6 @@ internal sealed class RequestQueue
         return new BleDisconnectedException(info, innerException);
     }
 
-    private enum TurnState
-    {
-        New,
-        Waiting,
-        Granted,
-        Dropped,
-    }
-
     /// <summary> The telemetry of one operation: its span, nothing when nobody listens, and when it was queued </summary>
     private readonly record struct Span(GattOperation Operation, Activity? Activity, long Started);
-
-    /// <summary> An operation waiting for its turn in the send order. Its state changes under the queue's lock </summary>
-    private sealed class Turn(bool isRequest)
-    {
-        public bool IsRequest { get; } = isRequest;
-
-        public TurnState State { get; set; }
-
-        public TaskCompletionSource Granted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
 }
