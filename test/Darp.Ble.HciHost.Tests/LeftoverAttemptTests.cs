@@ -272,7 +272,7 @@ public sealed class LeftoverAttemptTests
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
         await controller.PushAsync(LateLink);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
 
         Task closing = adapter.DisposeAsync().AsTask();
         controller.IsClosed.ShouldBeFalse();
@@ -294,11 +294,11 @@ public sealed class LeftoverAttemptTests
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
         await controller.PushAsync(LateLink);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
 
         Task closing = adapter.DisposeAsync().AsTask();
         await controller.PushAsync(HciAdapter.ConnectionComplete(Next, role: role)).WaitAsync(Watchdog, Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 2).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 2);
 
         await controller.PushAsync(
             HciMessages.HciDisconnectionCompleteEvent(Late, HciCommandStatus.ConnectionTerminatedByLocalHost)
@@ -320,7 +320,7 @@ public sealed class LeftoverAttemptTests
         BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         controller.Hold(HciOpCode.HCI_Disconnect);
         await controller.PushAsync(LateLink);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
 
         Task closing = adapter.DisposeAsync().AsTask();
         await HciAdapter.TimeOutAsync(closing, time);
@@ -418,9 +418,7 @@ public sealed class LeftoverAttemptTests
     /// <summary> The connection handle of the first link the host took down </summary>
     private static async Task<ushort> DisconnectedHandleAsync(FakeController controller)
     {
-        HciMessage disconnect = await controller
-            .WaitForCommandAsync(HciOpCode.HCI_Disconnect)
-            .WaitAsync(Watchdog, Token);
+        HciMessage disconnect = await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         // Behind the opcode (2) and the length (1)
         return BitConverter.ToUInt16(disconnect.PduBytes, 3);
     }

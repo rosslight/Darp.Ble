@@ -1,11 +1,14 @@
+using System.Runtime.CompilerServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
@@ -139,7 +142,7 @@ internal static class HciAdapter
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(Peer, cancellationToken: token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(ConnectionComplete(handle));
-        await controller.ReadAclAsync(token);
+        await controller.ReadAclAsync(token).AsTask().WithWatchdog();
         await controller.PushAsync(HciMessages.AttExchangeMtuResponse(handle, serverMtu));
         return await connecting;
     }
@@ -161,18 +164,47 @@ internal static class HciAdapter
         return await connecting;
     }
 
+    /// <summary> Waits until the adapter knows the central with the address, or the first one when none is given </summary>
+    public static async Task<ConnectedCentral> WaitForCentralAsync(BleAdapter adapter, BleAddress? address = null)
+    {
+        ConnectedCentral? connected = null;
+        await Watchdog.UntilAsync(
+            () =>
+            {
+                connected = adapter.Peripheral.ConnectedCentrals.FirstOrDefault(central =>
+                    address is null || central.Address == address
+                );
+                return connected is not null;
+            },
+            awaited: address is null ? "a central" : $"the central {address}"
+        );
+        return connected.ShouldNotBeNull();
+    }
+
     /// <summary>
     /// Lets every wait for the controller time out until the operation ended, however many follow each other. Also for a
-    /// single one that another thread starts: the test sees a command before the time for its answer runs
+    /// single one that another thread starts: the test sees a command before the time for its answer runs.
+    /// Fails when the operation does not end; what it threw is left to the caller
     /// </summary>
-    public static async Task TimeOutAsync(Task operation, FakeTimeProvider time)
+    public static async Task TimeOutAsync(
+        Task operation,
+        FakeTimeProvider time,
+        [CallerArgumentExpression(nameof(operation))] string awaited = ""
+    )
     {
+        const int steps = 500;
+        TimeSpan step = TimeSpan.FromSeconds(0.2);
         // In small steps: on a busy machine the host needs a while to handle an answer, in which the next command must not
         // time out
-        for (var i = 0; i < 500 && !operation.IsCompleted; i++)
+        for (var i = 0; i < steps && !operation.IsCompleted; i++)
         {
             await Task.Delay(20, TestContext.Current.CancellationToken);
-            time.Advance(TimeSpan.FromSeconds(0.2));
+            time.Advance(step);
         }
+        // Only what still runs on a busy machine may end now
+        await Watchdog.UntilAsync(
+            () => operation.IsCompleted,
+            awaited: $"{awaited} to end after {(steps * step).TotalSeconds:0} s of fake time"
+        );
     }
 }

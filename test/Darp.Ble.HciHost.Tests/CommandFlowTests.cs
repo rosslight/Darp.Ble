@@ -130,6 +130,7 @@ public sealed class CommandFlowTests
         untilSent = TimeSpan.FromSeconds(1);
         Task first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        untilSent.ShouldBe(TimeSpan.Zero);
         time.Run(Timeout - Moment);
 
         // The command was sent a second after its turn came
@@ -343,7 +344,7 @@ public sealed class CommandFlowTests
         answer.IsCompleted.ShouldBeFalse();
         pause.GoOn();
         await answer;
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Set_Event_Mask).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Set_Event_Mask);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("00010C00"));
         await second.WaitAsync(Watchdog, Token);
         controller.StartRecording();

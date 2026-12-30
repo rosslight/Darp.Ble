@@ -35,7 +35,7 @@ public sealed class FirstConnectionCompleteTests
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
 
         await controller.PushAsync(HciAdapter.FirstConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token).AsTask().WaitAsync(Watchdog, Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         await controller.PushAsync(HciMessages.AttExchangeMtuResponse(Handle, serverRxMtu: 65));
 
         ConnectedPeripheral connection = await connecting.WaitAsync(Watchdog, Token);

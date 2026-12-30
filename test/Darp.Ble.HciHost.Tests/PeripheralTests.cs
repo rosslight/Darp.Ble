@@ -340,7 +340,7 @@ public sealed class PeripheralTests
         await using BleAdapter adapter = await HostAsync(controller);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
         await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
         byte[] longest = [.. Enumerable.Range(0, 512).Select(i => (byte)i)];
 
@@ -366,7 +366,7 @@ public sealed class PeripheralTests
         await using BleAdapter adapter = await HostAsync(controller);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
 
         await central.DisconnectAsync();
 
@@ -381,7 +381,7 @@ public sealed class PeripheralTests
         await using BleAdapter adapter = await HostAsync(controller);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
 
         await connected.DisconnectAsync(Token);
 
@@ -397,7 +397,7 @@ public sealed class PeripheralTests
         await using BleAdapter adapter = await HostAsync(controller, time: time);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
         // The central moves the link to a 20 s supervision timeout, longer than any command takes
         await controller.PushAsync(
             HciMessage.LeEventToHost(
@@ -437,7 +437,7 @@ public sealed class PeripheralTests
         await using BleAdapter adapter = await HostAsync(controller);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
 
         await _level!.NotifyAsync(connected, new byte[] { 1 }, Token);
         (await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00)).ShouldBe([0x13]);
@@ -688,7 +688,7 @@ public sealed class PeripheralTests
         );
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
         await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
         // The link stays up for a while after the timeout, as with a central that acknowledges the disconnect late
         controller.Hold(HciOpCode.HCI_Disconnect);
@@ -725,9 +725,10 @@ public sealed class PeripheralTests
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
         await using BleAdapter adapter = await HostAsync(controller, time: time);
+        using var unplug = new Unplug(controller);
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
         await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
         controller.Hold(HciOpCode.HCI_Disconnect);
         controller.CompletePacketsAutomatically = false;
@@ -793,7 +794,7 @@ public sealed class PeripheralTests
             LocalGattCharacteristic level = _level.ShouldNotBeNull();
             var central = new FakeCentral(controller, 0x0001);
             await central.ConnectAsync();
-            ConnectedCentral connected = await WaitForCentralAsync(adapter);
+            ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
             await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
             controller.CompletePacketsAutomatically = false;
             // The controller has 3 buffers
@@ -887,17 +888,5 @@ public sealed class PeripheralTests
         await new FakeCentral(controller, 0x0001).ConnectAsync();
 
         adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
-    }
-
-    private static async Task<ConnectedCentral> WaitForCentralAsync(BleAdapter adapter)
-    {
-        await WaitUntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
-        return adapter.Peripheral.ConnectedCentrals[0];
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        while (!condition())
-            await Task.Delay(5, Token);
     }
 }

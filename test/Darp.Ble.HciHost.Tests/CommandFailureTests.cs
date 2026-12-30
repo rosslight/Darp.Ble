@@ -169,7 +169,7 @@ public sealed class CommandFailureTests
         controller.StartRecording();
 
         Task running = run();
-        await controller.WaitForCommandAsync(opCode).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(opCode);
         if (failure is Failure.NoAnswer)
             await HciAdapter.TimeOutAsync(running, time);
         if (failure is Failure.TransportLost)

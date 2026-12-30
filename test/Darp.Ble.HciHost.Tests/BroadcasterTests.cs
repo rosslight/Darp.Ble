@@ -173,7 +173,7 @@ public sealed class BroadcasterTests
         await central.ConnectAsync(advertisingHandle: 0);
         await central.DisconnectAsync();
 
-        await WaitUntilAsync(() => EnabledSets(controller).Contains(true));
+        await Testing.Watchdog.UntilAsync(() => EnabledSets(controller).Contains(true));
         EnabledSets(controller).ShouldBe([false, true]);
     }
 
@@ -190,7 +190,7 @@ public sealed class BroadcasterTests
         );
         var central = new FakeCentral(controller, 0x0001);
         await central.ConnectAsync(advertisingHandle: 0);
-        await WaitUntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
+        await HciAdapter.WaitForCentralAsync(adapter);
         controller.StartRecording();
 
         await set.DisposeAsync();
@@ -241,9 +241,7 @@ public sealed class BroadcasterTests
         await central.DisconnectAsync();
 
         // The restart stops the set first
-        await controller
-            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2)
-            .WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2);
     }
 
     [Fact]
@@ -327,9 +325,7 @@ public sealed class BroadcasterTests
 
         EnabledSets(controller).ShouldBe([false]);
         await central.DisconnectAsync();
-        await controller
-            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2)
-            .WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2);
         EnabledSets(controller).ShouldBe([false, true]);
     }
 
@@ -394,12 +390,6 @@ public sealed class BroadcasterTests
                 message.Direction is HciDirection.HostToController && message.PduBytes[0] == 0x39
             )
             .Select(message => message.PduBytes[3] == 0x01);
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        while (!condition())
-            await Task.Delay(5, Token);
-    }
 
     private static AdvertisingParameters Parameters() =>
         new()

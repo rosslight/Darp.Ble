@@ -8,6 +8,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 
 namespace Darp.Ble.HciHost.Tests;
 
@@ -65,16 +66,20 @@ internal sealed class FakeCentral
     }
 
     /// <summary> The next PDU from the host that is not a notification </summary>
-    public async Task<byte[]> NextAnswerAsync()
-    {
-        while (true)
-        {
-            byte[] received = await _received.Reader.ReadAsync(TestContext.Current.CancellationToken);
-            if (received[0] != (byte)AttOpCode.ATT_HANDLE_VALUE_NTF)
-                return received;
-            Notifications.Add((BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..]));
-        }
-    }
+    public Task<byte[]> NextAnswerAsync() =>
+        Watchdog.RunAsync(
+            async token =>
+            {
+                while (true)
+                {
+                    byte[] received = await _received.Reader.ReadAsync(token);
+                    if (received[0] != (byte)AttOpCode.ATT_HANDLE_VALUE_NTF)
+                        return received;
+                    Notifications.Add((BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..]));
+                }
+            },
+            $"an answer for the central on link 0x{Handle:X4}"
+        );
 
     /// <summary> The next notification from the host </summary>
     public async Task<(ushort Handle, byte[] Value)> NextNotificationAsync()
@@ -85,7 +90,10 @@ internal sealed class FakeCentral
             Notifications.RemoveAt(0);
             return first;
         }
-        byte[] received = await _received.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        byte[] received = await Watchdog.RunAsync(
+            token => _received.Reader.ReadAsync(token).AsTask(),
+            $"a notification for the central on link 0x{Handle:X4}"
+        );
         return received[0] == (byte)AttOpCode.ATT_HANDLE_VALUE_NTF
             ? (BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..])
             : throw new InvalidOperationException($"Expected a notification, got {Convert.ToHexString(received)}");

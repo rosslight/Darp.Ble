@@ -14,6 +14,9 @@ namespace Darp.Ble.HciHost.Verify;
 /// </summary>
 internal sealed class FakeController : ITransportLayer
 {
+    // In real time, long enough for a busy machine; only a broken test ever waits this long
+    private static readonly TimeSpan CommandLimit = TimeSpan.FromSeconds(30);
+
     private readonly Lock _lock = new();
     private readonly Dictionary<HciOpCode, Func<HciMessage, IEnumerable<HciMessage>>> _answers = [];
     private readonly List<HciMessage> _messages = [];
@@ -135,8 +138,10 @@ internal sealed class FakeController : ITransportLayer
 
     /// <summary> Waits until the host sent the command for the given time since the last <see cref="StartRecording"/> </summary>
     /// <returns> The command; its answer reaches the host before anything pushed afterwards </returns>
+    /// <exception cref="TimeoutException"> The host did not send it within 30 s of real time </exception>
     public async Task<HciMessage> WaitForCommandAsync(HciOpCode opCode, int occurrence = 1)
     {
+        using var limit = new CancellationTokenSource(CommandLimit);
         while (true)
         {
             Task sent;
@@ -155,7 +160,18 @@ internal sealed class FakeController : ITransportLayer
                     return command;
                 sent = _sent.Task;
             }
-            await sent.ConfigureAwait(false);
+            try
+            {
+                await sent.WaitAsync(limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException e)
+            {
+                string commands = Commands is { Count: > 0 } all ? string.Join(", ", all) : "nothing";
+                throw new TimeoutException(
+                    $"Waited {CommandLimit.TotalSeconds:0} s for {opCode} number {occurrence}. The host sent {commands}",
+                    e
+                );
+            }
         }
     }
 

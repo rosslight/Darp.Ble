@@ -39,6 +39,25 @@ internal static class Watchdog
         }
     }
 
+    /// <summary>
+    /// Runs an operation of several waits with one limit for all of them, failing the test when it does not end in time.
+    /// The wait it is in then is cancelled, so it takes nothing that comes later
+    /// </summary>
+    public static async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, string awaited)
+    {
+        CancellationToken testToken = TestContext.Current.CancellationToken;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        limit.CancelAfter(Limit);
+        try
+        {
+            return await operation(limit.Token);
+        }
+        catch (OperationCanceledException e) when (!testToken.IsCancellationRequested)
+        {
+            throw Expired(awaited, e);
+        }
+    }
+
     /// <summary> Polls until the condition holds, failing the test when it does not in time </summary>
     /// <param name="condition"> The condition </param>
     /// <param name="step"> Runs after each failed poll, e.g. to move a fake clock on </param>

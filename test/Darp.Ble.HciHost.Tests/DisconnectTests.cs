@@ -32,7 +32,7 @@ public sealed class DisconnectTests
         Link link = await ConnectAsync(adapter, controller, role);
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
         Task attempt = link.DisconnectAsync();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         link.Disconnected.IsCompleted.ShouldBeFalse();
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
         await attempt.WaitAsync(Watchdog, Token);
@@ -84,7 +84,7 @@ public sealed class DisconnectTests
         await controller.PushAsync(FailedDisconnection());
         await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
 
-        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WaitAsync(Watchdog, Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         // ACL header (4), L2CAP header (4), then the ATT PDU
         answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_EXCHANGE_MTU_RSP);
         link.Disconnected.IsCompleted.ShouldBeFalse();
@@ -119,7 +119,7 @@ public sealed class DisconnectTests
         await using ConnectedPeripheral peripheral = await HciAdapter.ConnectAsync(adapter, controller, Handle);
         var central = new FakeCentral(controller, handle: 0x0002);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
 
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle, reason));
         await central.DisconnectAsync(reason);
@@ -237,7 +237,7 @@ public sealed class DisconnectTests
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral));
-        ConnectedCentral central = await WaitForCentralAsync(adapter);
+        ConnectedCentral central = await HciAdapter.WaitForCentralAsync(adapter);
         using var release = new ManualResetEventSlim();
         central.GetOrAddState(() => new BlockingState(release));
         // The controller has no room for the disconnect
@@ -281,7 +281,7 @@ public sealed class DisconnectTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         var central = new FakeCentral(controller, Handle);
         await central.ConnectAsync();
-        ConnectedCentral connected = await WaitForCentralAsync(adapter);
+        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
         await central.RequestAsync(0x12, serviceChangedCccd, 0x00, 0x02, 0x00);
         await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180F), Token);
         await central.NextAnswerAsync();
@@ -314,7 +314,7 @@ public sealed class DisconnectTests
         Link link = await ConnectAsync(adapter, controller, role);
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
         Task[] both = [link.DisconnectAsync(), link.DisconnectAsync()];
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         // Long enough for another command
         await Task.Delay(50, Token);
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
@@ -376,19 +376,7 @@ public sealed class DisconnectTests
         await controller.PushAsync(
             HciAdapter.ConnectionComplete(handle, role: HciLeConnectionRole.Peripheral, peer: peer)
         );
-        while (true)
-        {
-            if (adapter.Peripheral.ConnectedCentrals.FirstOrDefault(central => central.Address == peer) is { } central)
-                return central;
-            await Task.Delay(5, Token);
-        }
-    }
-
-    private static async Task<ConnectedCentral> WaitForCentralAsync(BleAdapter adapter)
-    {
-        while (adapter.Peripheral.ConnectedCentrals.Count == 0)
-            await Task.Delay(5, Token);
-        return adapter.Peripheral.ConnectedCentrals[0];
+        return await HciAdapter.WaitForCentralAsync(adapter, peer);
     }
 
     /// <summary> What the app has of a connection, in either role </summary>
