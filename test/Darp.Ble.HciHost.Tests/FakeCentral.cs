@@ -102,9 +102,6 @@ internal sealed class FakeCentral
     /// <summary> Whether the host sent anything this central did not read yet </summary>
     public bool HasPending => _received.Reader.TryPeek(out _) || Notifications.Count > 0;
 
-    /// <summary> Whether the host sent anything after what this central read last; not the notifications it collected </summary>
-    public bool HasPendingAnswer => _received.Reader.TryPeek(out _);
-
     /// <summary> Sends an ATT PDU to the host </summary>
     public Task SendAsync(params byte[] pdu)
     {

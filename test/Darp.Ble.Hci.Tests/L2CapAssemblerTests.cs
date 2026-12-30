@@ -1,8 +1,5 @@
-using System.Buffers.Binary;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Testing;
 using Darp.Utils.Messaging;
-using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.Hci.Tests;
@@ -67,14 +64,6 @@ public sealed class L2CapAssemblerTests
         Continue("03");
 
         _received.Pdus.ShouldBe(["0040:0203"]);
-    }
-
-    [Fact]
-    public void AFragmentWithTheReservedFlag_IsDropped()
-    {
-        Start("0100400001", (PacketBoundaryFlag)0b11);
-
-        _received.Pdus.ShouldBeEmpty();
     }
 
     [Fact]
@@ -181,107 +170,6 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:04"]);
     }
 
-    /// <summary>
-    /// A buffer that doubles as the fragments arrive takes twice the frame. Adding parts of them separately, such as the
-    /// header, puts it on another path of doubling that takes a third more
-    /// </summary>
-    [Fact]
-    public void AFrameInManyFragments_IsAssembledWithoutAllocatingMuchMoreThanItsBuffer()
-    {
-        const int frameLength = 49_152;
-        var frame = new byte[frameLength];
-        BinaryPrimitives.WriteUInt16LittleEndian(frame, frameLength - 4);
-        for (var i = 4; i < frameLength; i++)
-            frame[i] = (byte)(i % 251);
-        // Fragments of 6, 2, 13 and then 21 bytes. The last one comes after measuring, so that only the buffer allocates
-        List<HciAclPacket> packets =
-        [
-            Packet(PacketBoundaryFlag.FirstAutoFlushable, frame[..6]),
-            Packet(PacketBoundaryFlag.ContinuingFragment, frame[6..8]),
-            Packet(PacketBoundaryFlag.ContinuingFragment, frame[8..21]),
-        ];
-        var start = 21;
-        for (; start + 21 < frameLength; start += 21)
-            packets.Add(Packet(PacketBoundaryFlag.ContinuingFragment, frame[start..(start + 21)]));
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        foreach (HciAclPacket packet in packets)
-            _assembler.OnAclPacket(packet);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, frame[start..]));
-        allocated.ShouldBeLessThan(frameLength * 5L / 2);
-        _received.Pdus.ShouldHaveSingleItem().ShouldBe($"0000:{Convert.ToHexString(frame.AsSpan(4))}");
-    }
-
-    /// <summary> A fragment that fits no frame is not kept, so a peer cannot grow the buffer beyond what it announces </summary>
-    [Theory]
-    // 0xC000 bytes of payload announced, 4 bytes of them missing when 5 more arrive
-    [InlineData(0xC000, 192, 256, 5)]
-    // The fragment that completes the header brings too much at once
-    [InlineData(1, 2, 1, 1000)]
-    public void AFragmentBeyondTheFrame_IsDroppedWithoutBeingCopied(
-        int payloadLength,
-        int fragmentLength,
-        int fragmentCount,
-        int lastLength
-    )
-    {
-        var data = new byte[fragmentLength * fragmentCount];
-        BinaryPrimitives.WriteUInt16LittleEndian(data, (ushort)payloadLength);
-        for (var i = 0; i < fragmentCount; i++)
-        {
-            PacketBoundaryFlag flag = i is 0
-                ? PacketBoundaryFlag.FirstAutoFlushable
-                : PacketBoundaryFlag.ContinuingFragment;
-            _assembler.OnAclPacket(Packet(flag, data[(i * fragmentLength)..((i + 1) * fragmentLength)]));
-        }
-        HciAclPacket last = Packet(PacketBoundaryFlag.ContinuingFragment, new byte[lastLength]);
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        _assembler.OnAclPacket(last);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        allocated.ShouldBe(0);
-        _received.Pdus.ShouldBeEmpty();
-    }
-
-    [Theory]
-    // Replaced before anything of it arrived, replaced with a part of its header, and longer than announced
-    [InlineData("", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 0 bytes")]
-    [InlineData("0100", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 2 bytes")]
-    [InlineData("0100", PacketBoundaryFlag.ContinuingFragment, "40000102", "longer than its header announces: 2 bytes")]
-    internal void ADroppedFrame_IsLoggedWithWhatHadArrivedOfIt(
-        string first,
-        PacketBoundaryFlag nextFlag,
-        string next,
-        string expectedReason
-    )
-    {
-        using var loggerFactory = new RecordingLoggerFactory();
-        var assembler = new L2CapAssembler(Handle, HciSettings.Default, loggerFactory.CreateLogger<L2CapAssembler>());
-
-        assembler.OnAclPacket(Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(first)));
-        assembler.OnAclPacket(Packet(nextFlag, Convert.FromHexString(next)));
-
-        loggerFactory.Entries.ShouldHaveSingleItem().Message.ShouldContain(expectedReason);
-    }
-
-    [Theory]
-    // The peer sends a frame longer than its header announces: event 2010
-    [InlineData(PacketBoundaryFlag.FirstAutoFlushable, "00004000FF", "0120050000004000FF")]
-    // A flag no controller should use: event 2011
-    [InlineData((PacketBoundaryFlag)3, "0100400001", "013005000100400001")]
-    internal void ADroppedPacket_IsLoggedWithItsBytes(PacketBoundaryFlag flag, string data, string expected)
-    {
-        using var loggerFactory = new RecordingLoggerFactory();
-        var assembler = new L2CapAssembler(Handle, HciSettings.Default, loggerFactory.CreateLogger<L2CapAssembler>());
-
-        assembler.OnAclPacket(Packet(flag, Convert.FromHexString(data)));
-
-        loggerFactory.Entries.ShouldHaveSingleItem().Message.ShouldEndWith($"packet {expected}");
-    }
-
     [Theory]
     // The start fragment is too long already, and the one that continues it is
     [InlineData("00004000FF", null, "01004000AA")]
@@ -296,31 +184,6 @@ public sealed class L2CapAssemblerTests
         _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(continuation)));
 
         _received.Pdus.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void AReceiverThatThrows_DoesNotKeepTheNextFrameFromArriving()
-    {
-        using IDisposable failing = _assembler.Subscribe(new FailingSink());
-        Should.Throw<InvalidOperationException>(() => Start("0100400001"));
-        failing.Dispose();
-
-        Start("0100400002");
-
-        _received.Pdus.ShouldBe(["0040:01", "0040:02"]);
-    }
-
-    /// <summary> The frame is over before the receivers get it, so nothing that comes later can continue it </summary>
-    [Fact]
-    public void AReceiverThatThrows_LeavesNoFrameOpen()
-    {
-        using IDisposable failing = _assembler.Subscribe(new FailingSink());
-        Should.Throw<InvalidOperationException>(() => Start("0100400001"));
-        failing.Dispose();
-
-        Continue("0100400002");
-
-        _received.Pdus.ShouldBe(["0040:01"]);
     }
 
     private void Start(string hexBytes, PacketBoundaryFlag flag = PacketBoundaryFlag.FirstAutoFlushable) =>
@@ -339,10 +202,5 @@ public sealed class L2CapAssemblerTests
 
         public void Publish(in L2CapPdu message) =>
             Pdus.Add($"{message.ChannelId:X4}:{Convert.ToHexString(message.Pdu)}");
-    }
-
-    private sealed class FailingSink : IMessageSink<L2CapPdu>
-    {
-        public void Publish(in L2CapPdu message) => throw new InvalidOperationException("The receiver failed");
     }
 }

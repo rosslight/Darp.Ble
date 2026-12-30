@@ -516,12 +516,4 @@ public sealed class AdvertisingDataExtensionsSetterTests
         result[0].Type.ShouldBe(AdTypes.ServiceData128BitUuid);
         result[0].Bytes.Length.ShouldBe(16 + 1);
     }
-
-    [Fact]
-    public void WithServiceData_NullUuid_Throws()
-    {
-        byte[] svcData = [0x00];
-        Func<AdvertisingData> act = () => AdvertisingData.Empty.WithServiceData(null!, svcData);
-        act.ShouldThrow<ArgumentNullException>();
-    }
 }

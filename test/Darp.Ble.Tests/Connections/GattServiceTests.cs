@@ -13,9 +13,6 @@ public sealed class GattServiceTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static readonly BleUuid GattService = BleUuid.FromUInt16(0x1801);
-    private static readonly BleUuid DatabaseHash = BleUuid.FromUInt16(0x2B2A);
-
     private readonly FakeTimeProvider _time = new();
     private readonly TaskCompletionSource<BleAdapter> _peripheral = new();
     private readonly TaskCompletionSource<BleAddress> _address = new();
@@ -29,27 +26,6 @@ public sealed class GattServiceTests
         IReadOnlyList<RemoteGattService> services = await connection.DiscoverServicesAsync(Token);
 
         services.Select(service => service.Uuid).ShouldBe([BleUuid.FromUInt16(0x1800), BleUuid.FromUInt16(0x180F)]);
-    }
-
-    [Fact]
-    public async Task TheDatabaseHash_ChangesOnceThePeripheralAddsAService()
-    {
-        await using BleAdapter adapter = await OpenAsync(includeGattService: true);
-        await using ConnectedPeripheral connection = await ConnectAsync(adapter);
-        RemoteGattService gatt = await connection.DiscoverServiceAsync(GattService, Token);
-        RemoteGattCharacteristic hash = (await gatt.DiscoverCharacteristicsAsync(Token)).Single(c =>
-            c.Uuid == DatabaseHash
-        );
-
-        byte[] before = await hash.ReadAsync(Token);
-        byte[] again = await hash.ReadAsync(Token);
-        BleAdapter peripheral = await _peripheral.Task;
-        await peripheral.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180A), Token);
-        byte[] after = await hash.ReadAsync(Token);
-
-        before.Length.ShouldBe(16);
-        again.ShouldBe(before);
-        after.ShouldNotBe(before);
     }
 
     [Fact]

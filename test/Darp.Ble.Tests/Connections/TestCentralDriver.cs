@@ -34,9 +34,6 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> Completes when a connect reached the driver </summary>
     public TaskCompletionSource Connecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary> How many connects reached the driver </summary>
-    public int ConnectCount => Volatile.Read(ref _connectCount);
-
     /// <summary> The connection opened last </summary>
     public Task<TestConnectionDriver> Connection => _connected.Task;
 

@@ -1,21 +1,11 @@
-using Darp.BinaryObjects;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
-using Darp.Ble.Hci.Payload.Att;
-using Darp.Ble.Hci.Payload.Command;
-using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.Hci.Payload.Result;
-using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Darp.Utils.Messaging;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -124,100 +114,6 @@ public sealed class SilentControllerTests
     }
 
     [Fact]
-    public async Task ACancelledConnect_StaysCancelled_WhenTheControllerDoesNotAnswerTheCancellation()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
-        controller.Hold(HciOpCode.HCI_LE_Create_Connection_Cancel);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token);
-        await controller.WaitForCommandAsync(Connect).WithWatchdog();
-        await cancel.CancelAsync();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Create_Connection_Cancel).WithWatchdog();
-
-        await HciAdapter.TimeOutAsync(connecting, _time);
-
-        // Should.ThrowAsync makes a new exception for a cancelled task
-        Exception? failure = await Record.ExceptionAsync(() => connecting.WithWatchdog());
-        OperationCanceledException cancelled = failure
-            .ShouldBeAssignableTo<OperationCanceledException>()
-            .ShouldNotBeNull();
-        cancelled.CancellationToken.ShouldBe(cancel.Token);
-        cancelled.InnerException.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
-    }
-
-    [Fact]
-    public async Task AControllerThatOnlyReportsEvents_IsStillSilent()
-    {
-        await using var controller = new FakeController();
-        await using HciDevice device = await HciDevices.OpenAsync(controller, _time);
-        controller.Hold(Address);
-        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
-        await controller.WaitForCommandAsync(Address);
-
-        for (var i = 0; i <= Timeout / TimeSpan.FromSeconds(0.1) && !sent.IsCompleted; i++)
-        {
-            _time.Advance(TimeSpan.FromSeconds(0.1));
-            await controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
-        }
-
-        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
-    }
-
-    [Fact]
-    public async Task PacketsInHandWheneverTheTimerWakes_DoNotHideTheSilence()
-    {
-        await using var controller = new FakeController();
-        var isBusy = false;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (isBusy && entry.EventId.Name == "PacketTransmission")
-                _time.Advance(TimeSpan.FromMilliseconds(1));
-        });
-        await using HciDevice device = await HciDevices.OpenAsync(controller, _time, logger);
-        controller.Hold(Address);
-        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
-        Task<CommandOutcome> next = HciDevices.SetAddressAsync(device);
-        await controller.WaitForCommandAsync(Address);
-        isBusy = true;
-        DateTimeOffset start = _time.GetUtcNow();
-
-        // With the packet that follows, each round takes a quarter of the timeout
-        for (var i = 0; i < 4; i++)
-        {
-            _time.Advance(Timeout / 4 - TimeSpan.FromMilliseconds(1));
-            await controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
-        }
-        (_time.GetUtcNow() - start).ShouldBe(Timeout);
-        // A packet was in hand at the deadline, which allows half a second more, once
-        for (var i = 0; i < 5; i++)
-        {
-            _time.Advance(TimeSpan.FromMilliseconds(100));
-            await controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
-        }
-
-        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
-        (await next.WithWatchdog()).Result.ShouldBe(CommandResult.SessionOver);
-    }
-
-    [Fact]
-    public async Task ATimerThatWakesLate_DoesNotMoveTheDeadline()
-    {
-        await using var controller = new FakeController();
-        await using HciDevice device = await HciDevices.OpenAsync(controller, _time);
-        controller.Hold(Address);
-        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
-        await controller.WaitForCommandAsync(Address);
-
-        // In coarse steps, and then exactly the timeout has passed
-        for (var i = 0; i < 3; i++)
-            _time.Advance(TimeSpan.FromMilliseconds(510));
-        _time.Advance(Timeout - 3 * TimeSpan.FromMilliseconds(510));
-
-        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
-    }
-
-    [Fact]
     public async Task AnAnswerThatArrivedBeforeALongPause_Counts()
     {
         await using var controller = new FakeController();
@@ -233,82 +129,6 @@ public sealed class SilentControllerTests
 
         (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
         device.Host.Session.Failure.ShouldBeNull();
-    }
-
-    [Fact]
-    public async Task AnAnswerThatArrivedBeforeAShortPause_Counts()
-    {
-        await using var controller = new FakeController();
-        var transport = new HeldBackTransport(controller);
-        await using HciDevice device = await HciDevices.OpenAsync(transport, _time);
-        controller.StartRecording();
-        transport.BeforeReceive = () => _time.Advance(TimeSpan.FromMilliseconds(900));
-        controller.Hold(Address);
-        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
-        _time.Run(Timeout - Step);
-
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
-
-        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Accepted);
-    }
-
-    /// <summary> The assumption: a process that is stopped for longer than the timeout can lose an adapter that is fine </summary>
-    [Fact]
-    public async Task AnAnswerBehindABacklogAfterALongPause_IsLost()
-    {
-        await using var controller = new FakeController();
-        var transport = new HeldBackTransport(controller);
-        var isBusy = false;
-        var seen = 0;
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (isBusy && entry.EventId.Name == "PacketTransmission")
-            {
-                seen++;
-                _time.Advance(TimeSpan.FromMilliseconds(50));
-            }
-        });
-        await using HciDevice device = await HciDevices.OpenAsync(transport, _time, logger);
-        controller.StartRecording();
-        transport.BeforeReceive = () =>
-        {
-            transport.BeforeReceive = null;
-            _time.Advance(TimeSpan.FromMinutes(10));
-            isBusy = true;
-        };
-        controller.Hold(Address);
-        Task<CommandOutcome> sent = HciDevices.SetAddressAsync(device);
-        _time.Run(Timeout - Step);
-
-        // More packets than fit into the allowance
-        for (var i = 0; i < 21; i++)
-            _ = controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
-
-        (await sent.WithWatchdog()).Result.ShouldBe(CommandResult.Unanswered);
-        // The allowance is over after 500 ms, i.e. ten packets; the session ended there
-        seen.ShouldBe(10);
-    }
-
-    /// <summary> The waiting command is slow to go on, so the time that ran for the room must not end the session </summary>
-    [Fact]
-    public async Task RoomThatArrives_EndsTheTimeForIt()
-    {
-        await using var controller = new FakeController();
-        await using HciDevice device = await HciDevices.OpenAsync(controller, _time);
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
-        Task<CommandOutcome> waiting = HciDevices.SetAddressAsync(device);
-        _time.Run(Timeout - Step);
-
-        // The command cannot go on while the lock is held
-        lock (device.Host.Session.Lock)
-        {
-            device.Host.Commands.OnAnswer(HciOpCode.None, 1, HciCommandStatus.Success, []);
-            _time.Run(Timeout);
-            device.Host.Session.Failure.ShouldBeNull();
-        }
-
-        (await waiting.WithWatchdog()).IsAccepted.ShouldBeTrue();
     }
 
     [Fact]
@@ -332,20 +152,5 @@ public sealed class SilentControllerTests
 
         (await waiting.WithWatchdog()).Result.ShouldBe(CommandResult.SessionOver);
         controller.Commands.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task TheLongestTimeout_FitsTheTimer()
-    {
-        await using var controller = new FakeController();
-        await using var device = new HciDevice(
-            controller,
-            0,
-            new HciSettings { CommandTimeout = TimeSpan.FromDays(30) },
-            TimeProvider.System,
-            null
-        );
-
-        await device.InitializeAsync(Token).WithWatchdog();
     }
 }

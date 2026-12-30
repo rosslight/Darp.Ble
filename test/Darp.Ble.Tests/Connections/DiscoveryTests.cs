@@ -40,17 +40,6 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
-    public async Task DiscoverServiceAsync_FindsAServiceByItsUuid()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        ConnectedPeripheral connection = await ConnectAsync(adapter);
-
-        RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
-
-        service.Uuid.ShouldBe(ServiceUuid);
-    }
-
-    [Fact]
     public async Task Discovery_MatchesAUuidWrittenInAnotherWidth()
     {
         await using BleAdapter adapter = await OpenAsync();

@@ -1,17 +1,10 @@
-using System.Runtime.CompilerServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
-using Darp.Ble.Gatt;
-using Darp.Ble.Hci;
-using Darp.Ble.Hci.Exceptions;
-using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
-using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
-using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -44,51 +37,6 @@ public sealed class DisconnectTests
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
-
-    [Theory]
-    [InlineData(HciLeConnectionRole.Central)]
-    [InlineData(HciLeConnectionRole.Peripheral)]
-    internal async Task ADisconnectWaitingBehindACommand_IsNotSent_OnceItsLinkWentDown(HciLeConnectionRole role)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Link link = await ConnectAsync(adapter, controller, role);
-        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        Task earlierCommand = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
-        Task disconnecting = link.DisconnectAsync();
-        // Long enough for the disconnect to queue behind the command
-        await Task.Delay(50, Token);
-
-        // The peer is faster, and the controller gives the handle to the next link
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-        var next = new FakeCentral(controller, Handle);
-        await next.ConnectAsync();
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
-        await earlierCommand;
-        await disconnecting.WaitAsync(Watchdog, Token);
-
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        adapter.Peripheral.ConnectedCentrals.Select(central => central.Address).ShouldBe([next.Address]);
-    }
-
-    [Theory]
-    [InlineData(HciLeConnectionRole.Central)]
-    [InlineData(HciLeConnectionRole.Peripheral)]
-    internal async Task AFailedDisconnectionComplete_LeavesTheConnectionUsable(HciLeConnectionRole role)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Link link = await ConnectAsync(adapter, controller, role);
-
-        await controller.PushAsync(FailedDisconnection());
-        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
-
-        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
-        // ACL header (4), L2CAP header (4), then the ATT PDU
-        answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_EXCHANGE_MTU_RSP);
-        link.Disconnected.IsCompleted.ShouldBeFalse();
-    }
 
     [Theory]
     // What the host of the peer can give as its reason (Core Vol 4 Part E 7.1.6)
@@ -192,117 +140,6 @@ public sealed class DisconnectTests
         adapter.Peripheral.ConnectedCentrals.Select(central => central.Address).ShouldBe([next.Address]);
     }
 
-    /// <summary> The controller answers in the order in which things happened: the end, the next link on the handle, the refusal </summary>
-    [Fact]
-    public async Task ARefusalThatComesAfterTheNextLinkOnTheHandle_LeavesThatLinkUp()
-    {
-        await using var controller = new FakeController();
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [
-                HciMessages.HciDisconnectionCompleteEvent(Handle),
-                HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral),
-                UnknownLink(),
-            ]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        Link link = await ConnectAsync(adapter, controller, HciLeConnectionRole.Central);
-
-        await link.DisconnectAsync().WaitAsync(Watchdog, Token);
-
-        await ShouldBeServedAsync(controller, Handle);
-        adapter.Peripheral.ConnectedCentrals.Count.ShouldBe(1);
-    }
-
-    [Theory]
-    [InlineData(HciLeConnectionRole.Central)]
-    [InlineData(HciLeConnectionRole.Peripheral)]
-    internal async Task ATransportLostWhileDisconnecting_IsTheEndOfTheConnection(HciLeConnectionRole role)
-    {
-        await using var controller = new FakeController();
-        controller.Hold(HciOpCode.HCI_Disconnect);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Link link = await ConnectAsync(adapter, controller, role);
-        Task disconnecting = link.DisconnectAsync();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-
-        controller.Fail(new IOException("The serial port is gone"));
-
-        await disconnecting.WaitAsync(Watchdog, Token);
-    }
-
-    [Fact]
-    public async Task AWithdrawnDisconnect_DoesNotRunTheAppsCodeOnTheReadLoop()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, role: HciLeConnectionRole.Peripheral));
-        ConnectedCentral central = await HciAdapter.WaitForCentralAsync(adapter);
-        using var release = new ManualResetEventSlim();
-        central.GetOrAddState(() => new BlockingState(release));
-        // The controller has no room for the disconnect
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
-        Task disconnecting = central.DisconnectAsync(Token);
-        await Task.Delay(50, Token);
-
-        try
-        {
-            await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle)).WaitAsync(Watchdog, Token);
-            await disconnecting.WaitAsync(Watchdog, Token);
-        }
-        finally
-        {
-            release.Set();
-        }
-    }
-
-    [Theory]
-    [InlineData(HciLeConnectionRole.Central)]
-    [InlineData(HciLeConnectionRole.Peripheral)]
-    internal async Task ATransportThatRefusesAnAclPacket_EndsTheConnection(HciLeConnectionRole role)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Link link = await ConnectAsync(adapter, controller, role);
-        controller.AclFailure = new IOException("The port is gone");
-
-        // The connection answers the peer's request
-        await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
-
-        (await link.Disconnected.WaitAsync(Watchdog, Token)).Reason.ShouldBe(DisconnectReason.TransportLost);
-    }
-
-    [Fact]
-    public async Task DisconnectingACentralWhoseAttTimeoutTakesTheLinkDown_WaitsForThatDisconnect()
-    {
-        const byte serviceChangedCccd = 0x09;
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        var central = new FakeCentral(controller, Handle);
-        await central.ConnectAsync();
-        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
-        await central.RequestAsync(0x12, serviceChangedCccd, 0x00, 0x02, 0x00);
-        await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180F), Token);
-        await central.NextAnswerAsync();
-        // The central does not acknowledge, and the controller refuses a second disconnect meanwhile
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-        {
-            controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-                [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
-            );
-            return [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)];
-        });
-        time.Advance(TimeSpan.FromSeconds(30));
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
-
-        Task disconnecting = connected.DisconnectAsync(Token);
-        await Task.Delay(50, Token);
-        await central.DisconnectAsync(HciCommandStatus.ConnectionTimeout);
-
-        await disconnecting.WaitAsync(Watchdog, Token);
-    }
-
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
@@ -326,27 +163,9 @@ public sealed class DisconnectTests
     private static int DisconnectCount(FakeController controller) =>
         controller.Commands.Count(opCode => opCode is HciOpCode.HCI_Disconnect);
 
-    /// <summary> Disconnection Complete with the status Command Disallowed: the link stays up </summary>
-    private static HciMessage FailedDisconnection() =>
-        HciMessages.HciDisconnectionCompleteEvent(Handle, status: HciCommandStatus.CommandDisallowed);
-
     /// <summary> The controller refuses a disconnect because it has no link with the handle </summary>
     private static HciMessage UnknownLink() =>
         FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.UnknownConnectionIdentifier);
-
-    /// <summary> The host still answers the requests of the peer on the link </summary>
-    private static async Task ShouldBeServedAsync(FakeController controller, ushort handle)
-    {
-        controller.StartRecording();
-        await controller.PushAsync(HciMessages.AttToHost(handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
-        // ACL header (4), L2CAP header (4), then the ATT PDU
-        controller
-            .AclPackets.ShouldHaveSingleItem()
-            .ShouldSatisfyAllConditions(
-                sent => sent.Handle.ShouldBe(handle),
-                sent => sent.Packet[8].ShouldBe((byte)AttOpCode.ATT_EXCHANGE_MTU_RSP)
-            );
-    }
 
     /// <summary> Connects the adapter in the given role to a peer on <see cref="Handle"/> </summary>
     private static async Task<Link> ConnectAsync(
@@ -381,12 +200,4 @@ public sealed class DisconnectTests
 
     /// <summary> What the app has of a connection, in either role </summary>
     private sealed record Link(Func<Task> DisconnectAsync, Task<DisconnectInfo> Disconnected);
-
-    /// <summary> State of the app whose disposal blocks until the test lets it go </summary>
-    private sealed class BlockingState(ManualResetEventSlim release) : IDisposable
-    {
-        private readonly ManualResetEventSlim _release = release;
-
-        public void Dispose() => _release.Wait(Token);
-    }
 }

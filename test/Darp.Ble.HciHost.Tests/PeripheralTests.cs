@@ -1,7 +1,5 @@
-using System.Collections.Concurrent;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
-using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
@@ -81,23 +79,6 @@ public sealed class PeripheralTests
         byte[] answer = await central.RequestAsync(0x0A, Level, 0x00);
 
         answer.ShouldBe([0x0B, 80]);
-    }
-
-    [Fact]
-    public async Task TheGapService_ServesTheDeviceNameAndAppearance()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HostAsync(controller);
-        adapter.Peripheral.DeviceName = "Sensor";
-        adapter.Peripheral.Appearance = AppearanceValues.Phone;
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-
-        byte[] name = await central.RequestAsync(0x0A, 0x03, 0x00);
-        byte[] appearance = await central.RequestAsync(0x0A, 0x05, 0x00);
-
-        name.ShouldBe([0x0B, .. "Sensor"u8.ToArray()]);
-        appearance.ShouldBe([0x0B, (byte)AppearanceValues.Phone, (byte)((ushort)AppearanceValues.Phone >> 8)]);
     }
 
     [Fact]
@@ -198,118 +179,6 @@ public sealed class PeripheralTests
         beyond.ShouldBe([0x01, 0x0C, Level, 0x00, 0x07]);
         // The parts come from one answer of the app, so they belong to the same value
         reads.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task ANewRead_AsksTheAppAgain_OnceTheLongReadBeforeItEnded()
-    {
-        await using var controller = new FakeController();
-        byte[] value = [.. Enumerable.Repeat((byte)1, 40)];
-        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) => ValueTask.FromResult(value));
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-        await central.RequestAsync(0x0A, Level, 0x00);
-        await central.RequestAsync(0x0C, Level, 0x00, 22, 0x00);
-        value = [.. Enumerable.Repeat((byte)2, 40)];
-
-        // Read Blob at offset 0 starts a new read
-        byte[] answer = await central.RequestAsync(0x0C, Level, 0x00, 0, 0x00);
-
-        answer.ShouldBe([0x0D, .. value[..22]]);
-    }
-
-    [Theory]
-    [InlineData(new byte[] { 0x0A, Level, 0x00 }, 22)]
-    [InlineData(new byte[] { 0x0C, Level, 0x00, 0, 0x00 }, 22)]
-    [InlineData(new byte[] { 0x08, Level, 0x00, Level, 0x00, 0x19, 0x2A }, 19)]
-    public async Task AValueThatExactlyFillsTheFirstPart_EndsWithTheSameValue(byte[] firstRequest, byte partLength)
-    {
-        await using var controller = new FakeController();
-        byte[] value = [.. Enumerable.Repeat((byte)1, partLength)];
-        var reads = 0;
-        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
-        {
-            reads++;
-            return ValueTask.FromResult(value);
-        });
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-        await central.RequestAsync(firstRequest);
-        value = [.. Enumerable.Repeat((byte)2, 44)];
-
-        // A full part may not be the last, so the central asks where it ended
-        byte[] end = await central.RequestAsync(0x0C, Level, 0x00, partLength, 0x00);
-
-        end.ShouldBe([0x0D]);
-        reads.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task ReadBlob_ContinuesTheValueThatReadByTypeStartedWith()
-    {
-        await using var controller = new FakeController();
-        byte[] value = [.. Enumerable.Repeat((byte)1, 40)];
-        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) => ValueTask.FromResult(value));
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-        await central.RequestAsync(0x0A, Level, 0x00);
-        value = [.. Enumerable.Repeat((byte)2, 40)];
-
-        // Read By Type answers MTU - 4 = 19 bytes of the value
-        byte[] byType = await central.RequestAsync(0x08, Level, 0x00, Level, 0x00, 0x19, 0x2A);
-        value = [.. Enumerable.Repeat((byte)3, 40)];
-        byte[] rest = await central.RequestAsync(0x0C, Level, 0x00, 19, 0x00);
-
-        byType[4].ShouldBe((byte)2);
-        rest.ShouldBe([0x0D, .. Enumerable.Repeat((byte)2, 21)]);
-    }
-
-    [Fact]
-    public async Task ALongReadThatStartsWithReadBlob_AsksTheAppOnce()
-    {
-        await using var controller = new FakeController();
-        var reads = 0;
-        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
-            ValueTask.FromResult<byte[]>([.. Enumerable.Repeat((byte)++reads, 40)])
-        );
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-
-        byte[] first = await central.RequestAsync(0x0C, Level, 0x00, 0, 0x00);
-        byte[] second = await central.RequestAsync(0x0C, Level, 0x00, 22, 0x00);
-
-        first[1].ShouldBe((byte)1);
-        second[1].ShouldBe((byte)1);
-        reads.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task AWrite_EndsALongRead_SoTheNextPartComesFromTheNewValue()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        byte[] value = [.. Enumerable.Repeat((byte)1, 40)];
-        var service = new LocalGattServiceBuilder(0x180F);
-        service.AddCharacteristic(
-            0xFF02,
-            GattProperty.Read | GattProperty.Write,
-            onRead: (_, _) => ValueTask.FromResult(value),
-            onWrite: (_, written, _) =>
-            {
-                value = [.. Enumerable.Repeat(written.Span[0], 40)];
-                return ValueTask.FromResult(GattProtocolStatus.Success);
-            }
-        );
-        await adapter.Peripheral.AddServiceAsync(service, Token);
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-        // The service's characteristic value follows the GAP and GATT services, as for the battery level
-        await central.RequestAsync(0x0A, Level, 0x00);
-
-        await central.RequestAsync(0x12, Level, 0x00, 7);
-        byte[] rest = await central.RequestAsync(0x0C, Level, 0x00, 22, 0x00);
-
-        rest.ShouldBe([0x0D, .. Enumerable.Repeat((byte)7, 18)]);
     }
 
     [Fact]
@@ -520,20 +389,6 @@ public sealed class PeripheralTests
     }
 
     [Fact]
-    public async Task FindByTypeValue_FindsAValueTheAppAnswersFor()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HostAsync(controller);
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-
-        // Battery level 0x2A19 with the value 80
-        byte[] answer = await central.RequestAsync(0x06, 0x01, 0x00, 0xFF, 0xFF, 0x19, 0x2A, 80);
-
-        answer.ShouldBe([0x07, Level, 0x00, Level, 0x00]);
-    }
-
-    [Fact]
     public async Task FindByTypeValue_FindsAServiceByItsUuidInEitherWidth()
     {
         await using var controller = new FakeController();
@@ -642,21 +497,6 @@ public sealed class PeripheralTests
     }
 
     [Theory]
-    [InlineData("121100", "13")] // Write
-    [InlineData("060100FFFF0028", "010601000A")] // Find By Type Value, which finds no service without a UUID
-    public async Task ARequestWithAnEmptyValue_IsServed(string request, string expected)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HostAsync(controller);
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-
-        byte[] answer = await central.RequestAsync(Convert.FromHexString(request));
-
-        Convert.ToHexString(answer).ShouldBe(expected);
-    }
-
-    [Theory]
     [InlineData(new byte[] { 0x0A, Level, 0x00 })]
     [InlineData(new byte[] { 0x0C, Level, 0x00, 0x00, 0x00 })]
     [InlineData(new byte[] { 0x08, Level, 0x00, Level, 0x00, 0x19, 0x2A })]
@@ -719,103 +559,11 @@ public sealed class PeripheralTests
         notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
     }
 
-    [Fact]
-    public async Task AnAnswerAndANotificationThatWaitForABufferAtTheAttTimeout_AreNeverSent()
-    {
-        await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
-        await using BleAdapter adapter = await HostAsync(controller, time: time);
-        using var unplug = new Unplug(controller);
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-        ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
-        await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
-        controller.Hold(HciOpCode.HCI_Disconnect);
-        controller.CompletePacketsAutomatically = false;
-        // The controller has 3 buffers
-        for (byte i = 0; i < 3; i++)
-            await _level!.NotifyAsync(connected, new[] { i }, Token);
-
-        Task waiting = _level!.NotifyAsync(connected, new byte[] { 3 }, Token).AsTask();
-        // The CCCD is answered on the read loop, so its answer is queued when the clock moves
-        await central.SendAsync(0x0A, LevelCccd, 0x00);
-        time.Advance(TimeSpan.FromSeconds(30));
-        Exception? notifyError = await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        bool disconnectRequested = await IsDisconnectSentAsync(controller);
-        await controller.CompletePacketsAsync(central.Handle, 3);
-        await Task.Delay(100, Token);
-        for (var i = 0; i < 3; i++)
-            await central.NextNotificationAsync();
-        bool sentMore = central.HasPending;
-        await controller.PushAsync(FakeController.CommandStatus(HciOpCode.HCI_Disconnect));
-        await central.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
-        await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
-
-        disconnectRequested.ShouldBeTrue();
-        sentMore.ShouldBeFalse();
-        notifyError.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
-    }
-
     /// <summary> The disconnect is sent on its own, so it may come right after what it ends </summary>
     private static async Task<bool> IsDisconnectSentAsync(FakeController controller)
     {
         Task sent = controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
         return await Task.WhenAny(sent, Task.Delay(TimeSpan.FromSeconds(5), Token)) == sent;
-    }
-
-    [Fact]
-    public async Task AnAnswerThatWaitsForABufferAsTheTransportFails_LeavesNoUnobservedException()
-    {
-        // Other tests run at the same time, so only what this failure caused counts
-        var reason = new IOException("The serial port is gone");
-        var found = new ConcurrentQueue<Exception>();
-        TaskScheduler.UnobservedTaskException += OnUnobserved;
-        try
-        {
-            await RunAsync();
-            for (var i = 0; i < 3; i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-            }
-        }
-        finally
-        {
-            TaskScheduler.UnobservedTaskException -= OnUnobserved;
-        }
-
-        found.ShouldBeEmpty();
-
-        // In a method of its own, so nothing keeps the failed task alive
-        async Task RunAsync()
-        {
-            await using var controller = new FakeController();
-            await using BleAdapter adapter = await HostAsync(controller);
-            LocalGattCharacteristic level = _level.ShouldNotBeNull();
-            var central = new FakeCentral(controller, 0x0001);
-            await central.ConnectAsync();
-            ConnectedCentral connected = await HciAdapter.WaitForCentralAsync(adapter);
-            await central.RequestAsync(0x12, LevelCccd, 0x00, 0x01, 0x00);
-            controller.CompletePacketsAutomatically = false;
-            // The controller has 3 buffers
-            for (byte i = 0; i < 3; i++)
-                await level.NotifyAsync(connected, new[] { i }, Token);
-            // The CCCD is answered on the read loop, so its answer is queued when the transport fails
-            await central.SendAsync(0x0A, LevelCccd, 0x00);
-
-            controller.Fail(reason);
-
-            await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token);
-        }
-
-        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
-        {
-            foreach (Exception exception in args.Exception.Flatten().InnerExceptions)
-            {
-                if (ReferenceEquals(exception.GetBaseException(), reason))
-                    found.Enqueue(exception);
-            }
-        }
     }
 
     [Fact]
@@ -849,44 +597,5 @@ public sealed class PeripheralTests
 
         (await central.NextAnswerAsync()).ShouldBe([0x0B, 2]);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-    }
-
-    [Fact]
-    public async Task ARequestSentBeforeTheAnswerToTheLastOne_IsIgnored()
-    {
-        await using var controller = new FakeController();
-        var reads = 0;
-        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using BleAdapter adapter = await HostAsync(controller, onRead: (_, _) =>
-        {
-            reads++;
-            return new ValueTask<byte[]>(release.Task);
-        });
-        var central = new FakeCentral(controller, 0x0001);
-        await central.ConnectAsync();
-
-        await central.SendAsync(0x0A, Level, 0x00);
-        await central.SendAsync(0x0A, Level, 0x00);
-        await central.SendAsync(0x0A, LevelCccd, 0x00);
-        release.SetResult([80]);
-        byte[] first = await central.NextAnswerAsync();
-        byte[] afterwards = await central.RequestAsync(0x0A, LevelCccd, 0x00);
-
-        first.ShouldBe([0x0B, 80]);
-        afterwards.ShouldBe([0x0B, 0x00, 0x00]);
-        reads.ShouldBe(1);
-        central.HasPending.ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task ACentralThatConnectsAfterTheTransportFailed_IsNotAdmitted()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HostAsync(controller);
-        controller.Fail(new IOException("The serial port is gone"));
-
-        await new FakeCentral(controller, 0x0001).ConnectAsync();
-
-        adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
     }
 }

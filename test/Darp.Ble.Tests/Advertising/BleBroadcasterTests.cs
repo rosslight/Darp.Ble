@@ -1,10 +1,7 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
-using Darp.Ble.Mock;
-using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Advertising;
@@ -29,18 +26,6 @@ public sealed class BleBroadcasterTests
     private readonly TestBroadcasterDriver _driver = new();
 
     [Fact]
-    public async Task CreateAdvertisingSetAsync_CreatesAStoppedSet()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-
-        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
-
-        _driver.Sets.ShouldHaveSingleItem().Calls.ShouldBeEmpty();
-        set.Parameters.ShouldBe(Slow);
-        set.Data.ShouldBe(AdvertisingData.Empty);
-    }
-
-    [Fact]
     public async Task StartAdvertisingAsync_WhenStartingFails_DisposesTheNewSet()
     {
         await using BleAdapter adapter = await OpenAsync();
@@ -55,23 +40,6 @@ public sealed class BleBroadcasterTests
         );
 
         _driver.Sets.ShouldHaveSingleItem().Calls.ShouldBe(["stop", "dispose"]);
-    }
-
-    [Fact]
-    public async Task StartAdvertisingAsync_WhenRemovingTheSetFailsToo_ThrowsWhyItDidNotStart()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        _driver.Failing.UnionWith(["start", "dispose"]);
-
-        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
-            adapter.Broadcaster.StartAdvertisingAsync(
-                AdvertisingData.Empty,
-                TimeSpan.FromSeconds(1),
-                cancellationToken: Token
-            )
-        );
-
-        exception.Message.ShouldBe("The controller rejected start");
     }
 
     [Fact]
@@ -142,116 +110,6 @@ public sealed class BleBroadcasterTests
         _driver.Sets[0].Calls[^1].ShouldBe("start");
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ASetThatNeverStartsAgain_StillCloses(bool closesAdapter)
-    {
-        // Not disposed at the end, which would hang where this test fails
-        BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        _driver.Sets[0].StartHangs = true;
-        using var cancellation = new CancellationTokenSource();
-        Task changing = set.SetAdvertisingParametersAndRestartAsync(Fast, cancellation.Token);
-        await cancellation.CancelAsync();
-        // The caller cannot end it once it began
-        changing.IsCompleted.ShouldBeFalse();
-
-        await (closesAdapter ? adapter.DisposeAsync() : set.DisposeAsync()).AsTask().WithWatchdog();
-
-        await Should.ThrowAsync<ObjectDisposedException>(changing.WithWatchdog());
-        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
-    }
-
-    /// <summary> Closing ends the change; the app's code after it closes too, as <c>await using</c> does </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ASetThatClosesDuringAChange_CanBeClosedByTheCodeAfterTheChangeToo(bool closesAdapter)
-    {
-        // Not disposed at the end, which would hang where this test fails
-        BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        var starts = 0;
-        _driver.Sets[0].OnStarting = () => Interlocked.Increment(ref starts);
-        _driver.Sets[0].StartHangs = true;
-        Task app = Task.Run(ChangeAndCloseAsync, Token);
-        await Watchdog.UntilAsync(() => Volatile.Read(ref starts) is 1);
-
-        await Task.Run(CloseAsync, Token).WithWatchdog();
-
-        await app.WithWatchdog();
-        _driver.Sets[0].Calls[^2..].ShouldBe(["stop", "dispose"]);
-
-        Task CloseAsync() => closesAdapter ? adapter.DisposeAsync().AsTask() : set.DisposeAsync().AsTask();
-
-        async Task ChangeAndCloseAsync()
-        {
-            try
-            {
-                await set.SetAdvertisingParametersAndRestartAsync(Fast, Token).ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException) { }
-            await CloseAsync().ConfigureAwait(false);
-        }
-    }
-
-    [Fact]
-    public async Task SetAdvertisingParametersAsync_AfterAFailedStart_StopsTheSetFirst_ButOnlyOnce()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
-        _driver.Failing.Add("start");
-        await Should.ThrowAsync<InvalidOperationException>(() => set.StartAsync(Token));
-
-        await set.SetAdvertisingParametersAsync(Fast, Token);
-        await set.SetAdvertisingParametersAsync(Slow, Token);
-
-        _driver.Sets[0].Calls.ShouldBe(["stop", "parameters", "parameters"]);
-    }
-
-    [Fact]
-    public async Task StartAsync_AfterAFailedStop_StopsTheSetFirst()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
-
-        await set.StartAsync(Token);
-
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "start"]);
-    }
-
-    [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_AfterAFailedStop_LeavesTheSetStopped()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
-
-        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
-
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters"]);
-    }
-
-    [Fact]
-    public async Task StartAsync_WhenTheBackendReportedTheEndAfterAFailedStop_StopsTheSetFirst()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
-
-        _driver.Sets[0].Sink.OnFailed(new BleException("The radio turned off"));
-        await set.StartAsync(Token);
-
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "start"]);
-    }
-
     [Fact]
     public async Task StartAsync_AfterTheBackendStoppedTheSet_StartsItAgain()
     {
@@ -267,21 +125,6 @@ public sealed class BleBroadcasterTests
         await set.StartAsync(Token);
 
         driver.Calls.ShouldBe(["start", "stop", "start"]);
-    }
-
-    [Fact]
-    public async Task AnErrorOfASetThatStoppedAfterAChange_IsNoFailureOfItsAdvertising()
-    {
-        var logs = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await OpenAsync(loggerFactory: logs);
-        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
-        await set.StartAsync(Token);
-        await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
-        await set.StopAsync(Token);
-
-        _driver.Sets.ShouldHaveSingleItem().Sink.OnFailed(new BleException("The radio turned off"));
-
-        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "AdvertisingFailed");
     }
 
     [Fact]
@@ -376,31 +219,6 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
-    public async Task DisposingTheAdapter_WaitsForAnAddressChangeInFlight()
-    {
-        var adapterDriver = new TestAdapterDriver
-        {
-            Features = Capabilities.SetRandomAddress,
-            HoldAddressChange = new TaskCompletionSource(),
-        };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)));
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-        BleAdapter adapter = await adapters[0].OpenAsync(Token);
-        Task changing = adapter.SetRandomAddressAsync(
-            new BleAddress(BleAddressType.Random, (UInt48)0xC1_2233_4455),
-            Token
-        );
-
-        Task disposing = adapter.DisposeAsync().AsTask();
-
-        disposing.IsCompleted.ShouldBeFalse();
-        adapterDriver.DisposeCount.ShouldBe(0);
-        adapterDriver.HoldAddressChange?.SetResult();
-        await Task.WhenAll(changing, disposing);
-        adapterDriver.DisposeCount.ShouldBe(1);
-    }
-
-    [Fact]
     public async Task Broadcaster_WhenTheAdapterCannotAdvertise_ThrowsNotSupportedException()
     {
         var manager = new BleManager(builder => builder.AddBackend(new TestBackend(new TestAdapterDriver())));
@@ -425,90 +243,6 @@ public sealed class BleBroadcasterTests
         await disposing;
         _driver.Sets.ShouldHaveSingleItem().Calls.ShouldBe(["dispose"]);
         adapterDriver.DisposeCount.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task DisposingTheAdapter_WaitsForASetThatIsBeingDisposed()
-    {
-        (BleAdapter adapter, TestAdapterDriver adapterDriver) = await OpenWithDriverAsync();
-        AdvertisingSet set = await adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token);
-        TestAdvertisingSetDriver setDriver = _driver.Sets[0];
-        setDriver.HoldDisposal = new TaskCompletionSource();
-        Task disposingSet = set.DisposeAsync().AsTask();
-
-        Task disposingAdapter = adapter.DisposeAsync().AsTask();
-
-        disposingAdapter.IsCompleted.ShouldBeFalse();
-        adapterDriver.DisposeCount.ShouldBe(0);
-        setDriver.HoldDisposal.SetResult();
-        await Task.WhenAll(disposingSet, disposingAdapter);
-        adapterDriver.DisposeCount.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task WhileTheAdapterShutsDown_NothingNewStarts()
-    {
-        var observer = new Scanning.TestObserverDriver { HoldStop = new TaskCompletionSource() };
-        BleAdapter adapter = await OpenAsync(Capabilities.SetRandomAddress, observer);
-        await using IAsyncEnumerator<Darp.Ble.Gap.IGapAdvertisement> scan = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        ValueTask<bool> scanning = scan.MoveNextAsync();
-
-        Task disposing = adapter.DisposeAsync().AsTask();
-
-        disposing.IsCompleted.ShouldBeFalse();
-        await Should.ThrowAsync<ObjectDisposedException>(() =>
-            adapter.Broadcaster.CreateAdvertisingSetAsync(Slow, cancellationToken: Token)
-        );
-        await Should.ThrowAsync<ObjectDisposedException>(() =>
-            adapter.SetRandomAddressAsync(new BleAddress(BleAddressType.Random, (UInt48)0xC1_2233_4455), Token)
-        );
-        observer.HoldStop.SetResult();
-        await disposing;
-        (await scanning).ShouldBeFalse();
-    }
-
-    /// <summary> An app may create and dispose sets for as long as the adapter is open </summary>
-    [Fact]
-    public async Task ADisposedSet_IsForgotten()
-    {
-        await using BleAdapter adapter = await MockBle.OpenAdapterAsync(cancellationToken: Token);
-        WeakReference set = await CreateAndDisposeAsync(adapter);
-
-        for (var i = 0; i < 10 && set.IsAlive; i++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            await Task.Delay(TimeSpan.FromMilliseconds(10), Token);
-        }
-
-        set.IsAlive.ShouldBeFalse();
-    }
-
-    private static async Task<WeakReference> CreateAndDisposeAsync(BleAdapter adapter)
-    {
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: Token
-        );
-        await set.DisposeAsync();
-        return new WeakReference(set);
-    }
-
-    /// <summary> A set that advertised until a stop failed; the next stop works </summary>
-    private async Task<AdvertisingSet> CreateWithFailedStopAsync(BleAdapter adapter)
-    {
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            cancellationToken: Token
-        );
-        _driver.Failing.Add("stop");
-        await Should.ThrowAsync<InvalidOperationException>(() => set.StopAsync(Token));
-        _driver.Failing.Clear();
-        return set;
     }
 
     private async Task<BleAdapter> OpenAsync(

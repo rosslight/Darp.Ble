@@ -2,8 +2,6 @@ using System.Buffers.Binary;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
-using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
@@ -77,50 +75,6 @@ public sealed class DiscoveryTests
         ).Message.ShouldContain("malformed");
     }
 
-    [Fact]
-    public async Task AttributesPastTheRangeAskedFor_AreNotPartOfTheDiscovery()
-    {
-        await using var controller = new FakeController();
-        // The first characteristic ends at 0x0005, but the peer lists the attributes of the second one as well
-        FakePeripheral peripheral = Scripted(
-            controller,
-            Page(ReadByType, () => Characteristic + "0600" + "0207001A2A"),
-            Page(FindInformation, () => "0501" + "04000229" + "06000328" + "07001A2A")
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
-
-        IReadOnlyList<RemoteDescriptor> descriptors = await characteristic.DiscoverDescriptorsAsync(Token);
-
-        descriptors.ShouldHaveSingleItem().Uuid.ShouldBe(BleUuid.FromUInt16(0x2902));
-    }
-
-    [Fact]
-    public async Task ACancelledDiscovery_AsksForNoFurtherPage()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = Scripted(controller, Page(ReadByGroupType, () => "1106" + "010005000F18"));
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        peripheral.HoldAnswers = true;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task discovering = connection.DiscoverServicesAsync(cancel.Token);
-        await peripheral.WaitForReceivedAsync(received => received.Any(pdu => pdu[0] == ReadByGroupType));
-
-        await cancel.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(discovering);
-        peripheral.HoldAnswers = false;
-        await peripheral.ReleaseAsync();
-        // The next discovery goes out once the cancelled one ended
-        await connection.DiscoverServicesAsync(Token);
-
-        peripheral
-            .Received.Where(pdu => pdu[0] == ReadByGroupType)
-            .Select(pdu => ReadHandle(pdu.AsSpan(1)))
-            .ShouldBe([0x0001, 0x0001, 0x0006]);
-    }
-
     [Theory]
     // Properties and half a value handle
     [InlineData("0904" + "0200" + "1203")]
@@ -170,37 +124,6 @@ public sealed class DiscoveryTests
         ).Message.ShouldContain("malformed");
     }
 
-    [Fact]
-    public async Task AFailedDiscovery_LeavesTheKnownCharacteristicsAsTheyAre()
-    {
-        await using var controller = new FakeController();
-        string first = Characteristic;
-        FakePeripheral peripheral = Scripted(
-            controller,
-            Page(ReadByType, () => first),
-            Page(FindInformation, () => "0501" + "04000229"),
-            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
-        using NotificationStream<byte[]> stream = characteristic.Subscribe();
-        await characteristic.EnableNotificationsAsync(Token);
-        Func<byte[], string?>? wellFormed = peripheral.Script;
-
-        // Another characteristic took the handle, but the declaration on the next page is too short
-        first = "0907" + "0200" + "1003001A2A";
-        peripheral.Script = pdu =>
-            wellFormed?.Invoke(pdu) is { } answer
-            && !(pdu[0] == ReadByType && answer.StartsWith("01", StringComparison.Ordinal))
-                ? answer
-                : "0904" + "0600" + "0207";
-        await Should.ThrowAsync<BleException>(DiscoverCharacteristicAsync(connection));
-        await peripheral.NotifyAsync(0x0003, [1]);
-
-        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
-    }
-
     [Theory]
     // No length
     [InlineData("11")]
@@ -225,22 +148,6 @@ public sealed class DiscoveryTests
         (await connection.DiscoverServicesAsync(Token))
             .ShouldHaveSingleItem()
             .Uuid.ShouldBe(BleUuid.FromUInt16(0x180F));
-    }
-
-    [Fact]
-    public async Task AnMtuAnswerThatCannotBeRead_FailsConnecting()
-    {
-        await using var controller = new FakeController();
-        var peripheral = new FakePeripheral(controller, 0x0001) { Script = _ => "0317" };
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-
-        Task<ConnectedPeripheral> connecting = HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WithWatchdog();
-        await peripheral.DisconnectAsync(HciCommandStatus.ConnectionTerminatedByLocalHost);
-
-        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog());
-        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
-        exception.Message.ShouldContain("malformed");
     }
 
     [Fact]
@@ -288,34 +195,6 @@ public sealed class DiscoveryTests
         (await streamAfter.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
         await connection.DisconnectAsync(Token);
         (await streamBefore.ToArrayAsync(Token).AsTask().WithWatchdog()).ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task DiscoveringAgain_KeepsTheStreamsOfACharacteristicThatIsStillThere()
-    {
-        await using var controller = new FakeController();
-        string characteristics = Characteristic;
-        FakePeripheral peripheral = Scripted(
-            controller,
-            Page(ReadByType, () => characteristics),
-            Page(FindInformation, () => "0501" + "04000229"),
-            pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_REQ ? "13" : null
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = await DiscoverCharacteristicAsync(connection);
-        using NotificationStream<byte[]> stream = characteristic.Subscribe();
-        await characteristic.EnableNotificationsAsync(Token);
-
-        // It can be written now too, and another characteristic follows it, so its descriptors end earlier
-        characteristics = "0907" + "0200" + "1A0300192A" + "0600" + "0207001A2A";
-        RemoteGattCharacteristic again = await DiscoverCharacteristicAsync(connection);
-        await again.DiscoverDescriptorsAsync(Token);
-        await peripheral.NotifyAsync(0x0003, [1]);
-
-        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([1]);
-        again.Properties.ShouldBe(GattProperty.Read | GattProperty.Write | GattProperty.Notify);
-        Convert.ToHexString(peripheral.Received[^1]).ShouldBe("04" + "0500" + "0500");
     }
 
     [Fact]

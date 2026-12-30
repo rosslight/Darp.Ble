@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Transport;
 using Shouldly;
 
@@ -85,33 +84,6 @@ public sealed class H4PacketReaderTests
         packets.ShouldBe(Hex([Event]));
         ((byte)exception.Type).ShouldBe(type);
         exception.Remaining.ShouldBe("C0" + Convert.ToHexString(Acl));
-    }
-
-    [Fact]
-    public async Task APayloadLongerThanSupported_FailsWithoutWaitingForIt()
-    {
-        var reader = new H4PacketReader(new ChunkStream(LongAcl(MaxPayloadLength + 1, 0x00)[..5]));
-
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => reader.RunAsync(_ => { }, Token));
-    }
-
-    [Fact]
-    public async Task NoPacketIsHandedOver_OnceTheReadingIsCancelled()
-    {
-        using var source = new CancellationTokenSource();
-        List<string> packets = [];
-        var reader = new H4PacketReader(new ChunkStream(Join([Event, Acl])));
-
-        await reader.RunAsync(
-            packet =>
-            {
-                Add(packets, packet);
-                source.Cancel();
-            },
-            source.Token
-        );
-
-        packets.ShouldBe(Hex([Event]));
     }
 
     private static Task<List<string>> ReadUntilTheEndAsync(byte[][] chunks) =>

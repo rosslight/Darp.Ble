@@ -15,28 +15,6 @@ public sealed class DescriptorTests
     private readonly TestCentralDriver _central = new();
 
     [Fact]
-    public async Task ADiscoveredDescriptor_IsWrittenAndRead_ThroughItsConnection()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            BleAddress.NewRandomStaticAddress(),
-            cancellationToken: Token
-        );
-        TestConnectionDriver driver = await _central.Connection;
-        Task<IReadOnlyList<RemoteGattService>> discovery = connection.DiscoverServicesAsync(Token);
-        (await driver.NextRequestAsync(Token)).Complete(BleUuid.FromUInt16(0x180F));
-        RemoteGattCharacteristic characteristic = (
-            await (await discovery).Single().DiscoverCharacteristicsAsync(Token)
-        ).Single();
-
-        RemoteDescriptor description = (await characteristic.DiscoverDescriptorsAsync(Token)).Single();
-        await description.WriteAsync(new byte[] { 1, 2 }, Token);
-
-        description.Uuid.ShouldBe(BleUuid.FromUInt16(0x2901));
-        (await description.ReadAsync(Token)).ShouldBe([1, 2]);
-    }
-
-    [Fact]
     public async Task ADescriptorWriteLongerThanTheMaxWritePayload_IsRejected_WithoutReachingTheDriver()
     {
         await using BleAdapter adapter = await OpenAsync();

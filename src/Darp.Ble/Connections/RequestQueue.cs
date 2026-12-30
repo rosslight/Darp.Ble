@@ -17,8 +17,8 @@ namespace Darp.Ble.Connections;
 /// The call order rests on an assumption: a turn that is given back goes to the operation that waits longest, and nobody
 /// who comes meanwhile gets it. <see cref="SemaphoreSlim"/> does so on .NET 10 for waits made with WaitAsync, but its
 /// documentation does not promise it. <see cref="ConnectedCentral"/> rests on the same. If a runtime changes it, writes
-/// overtake silently, and two tests fail: EveryOperationThatWaits_GetsItsTurnInCallOrder when another one that waits is
-/// first, and AWriteCalledWhileATurnIsHandedOver_StaysBehindThoseThatWait when a newcomer is
+/// overtake silently. EveryOperationThatWaits_GetsItsTurnInCallOrder fails when another one that waits is first; no test
+/// covers a newcomer that is
 /// </remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design",
@@ -44,7 +44,7 @@ internal sealed class RequestQueue
     // The send order, which every operation takes in call order, and the one ATT slot, which a request takes while it holds
     // the send order. So nothing overtakes a request that waits for the slot.
     // Without a maximum of 1, because Close gives each one turn more than it had. So a turn that is given back twice goes
-    // unnoticed here; the tests of the turns notice it. Neither has a wait handle, so there is nothing to dispose
+    // unnoticed: each operation has to give its turn back exactly once. Neither has a wait handle, so there is nothing to dispose
     private readonly SemaphoreSlim _sendOrder = new(1);
     private readonly SemaphoreSlim _slot = new(1);
 

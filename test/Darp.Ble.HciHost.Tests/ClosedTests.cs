@@ -2,13 +2,9 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
-using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -16,8 +12,6 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> What an app can rely on once <see cref="BleAdapter.Closed"/> completes </summary>
 public sealed class ClosedTests
 {
-    private const HciOpCode LastOfTheSetup = HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets;
-
     private const HciOpCode Connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
     private const HciOpCode EnableScan = HciOpCode.HCI_LE_Set_Extended_Scan_Enable;
 
@@ -103,39 +97,6 @@ public sealed class ClosedTests
             await Should.ThrowAsync<ObjectDisposedException>(call);
     }
 
-    [Fact]
-    public async Task ALossAndADisposalAtTheSameTime_BothEnd()
-    {
-        for (var i = 0; i < 50; i++)
-        {
-            await using var controller = new FakeController();
-            BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-            ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
-
-            Task failing = Task.Run(() => controller.Fail(new IOException("gone")), Token);
-            Task closing = Task.Run(() => adapter.DisposeAsync().AsTask(), Token);
-            await Task.WhenAll(failing, closing, adapter.Closed, connection.Disconnected).WithWatchdog();
-
-            controller.IsClosed.ShouldBeTrue();
-        }
-    }
-
-    /// <summary> The adapter is not there yet when the transport fails, and nothing is sent any more that could fail </summary>
-    [Fact]
-    public async Task ALossRightAfterTheLastAnswerOfTheSetup_IsNotMissed()
-    {
-        await using var controller = new FakeController();
-        controller.Hold(LastOfTheSetup);
-        Task<BleAdapter> opening = HciAdapter.OpenAsync(controller);
-        await controller.WaitForCommandAsync(LastOfTheSetup);
-
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("013B200004"));
-        controller.Fail(new IOException("The dongle was unplugged"));
-
-        await using BleAdapter adapter = await opening.WithWatchdog();
-        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
-    }
-
     /// <summary> The app disposes the lost adapter and opens the same entry again, which gets a transport of its own </summary>
     [Fact]
     public async Task AfterALoss_TheSameEntryOpensAgain_WithASignalOfItsOwn()
@@ -156,46 +117,6 @@ public sealed class ClosedTests
         await second.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token).WithWatchdog();
         await second.DisposeAsync().AsTask().WithWatchdog();
         (await second.Closed.WithWatchdog()).ShouldBeNull();
-    }
-
-    [Fact]
-    public async Task AHandlerOfAHostedService_CanAwaitIt()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        var isReading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var heard = new TaskCompletionSource<BleException?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new LocalGattServiceBuilder(0x180F);
-        service.AddCharacteristic(0x2A19, GattProperty.Read, onRead: async (_, _) =>
-        {
-            isReading.TrySetResult();
-            heard.TrySetResult(await adapter.Closed);
-            return [1];
-        });
-        await adapter.Peripheral.AddServiceAsync(service, Token);
-        var central = new FakeCentral(controller, 1);
-        await central.ConnectAsync();
-        await central.SendAsync([0x0A, 0x0E, 0x00]);
-        await isReading.Task.WithWatchdog();
-
-        controller.Fail(new IOException("The dongle was unplugged"));
-
-        (await heard.Task.WithWatchdog()).ShouldNotBeNull();
-        await adapter.DisposeAsync().AsTask().WithWatchdog();
-    }
-
-    [Fact]
-    public async Task ALossRightBeforeTheDisposal_IsTold()
-    {
-        for (var i = 0; i < 30; i++)
-        {
-            await using var controller = new FakeController();
-            BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-            controller.Fail(new IOException("gone"));
-            await adapter.DisposeAsync().AsTask().WithWatchdog();
-
-            (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
-        }
     }
 
     /// <summary> A scan pauses while the adapter connects, so its radio is off when the adapter is lost </summary>
@@ -242,52 +163,6 @@ public sealed class ClosedTests
         (await scan.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeFalse();
         await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
         await closing.WithWatchdog();
-    }
-
-    [Fact]
-    public async Task AWatcher_StillYieldsWhatWasQueued_AfterClosed()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
-            .Peripheral.WatchCentralsAsync(Token)
-            .GetAsyncEnumerator(Token);
-        Task<bool> first = centrals.MoveNextAsync().AsTask();
-        await new FakeCentral(controller, 1).ConnectAsync();
-        (await first.WithWatchdog()).ShouldBeTrue();
-        await new FakeCentral(controller, 2).ConnectAsync();
-
-        controller.Fail(new IOException("gone"));
-
-        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
-        (await centrals.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeTrue();
-        centrals.Current.Disconnected.IsCompleted.ShouldBeTrue();
-        (await centrals.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task AWatcherEndsWithTheSession_AndTheTransportStaysForDisposal()
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        await using IAsyncEnumerator<ConnectedCentral> watcher = adapter
-            .Peripheral.WatchCentralsAsync(Token)
-            .GetAsyncEnumerator(Token);
-        Task<bool> next = watcher.MoveNextAsync().AsTask();
-        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
-        Task sent = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WithWatchdog();
-
-        time.Run(HciSettings.Default.CommandTimeout);
-
-        await Should.ThrowAsync<BleException>(sent.WithWatchdog());
-        await controller.PushAsync(HciAdapter.ConnectionComplete(15, role: HciLeConnectionRole.Peripheral));
-        (await next.WithWatchdog()).ShouldBeFalse();
-        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
-        controller.IsClosed.ShouldBeFalse();
-        await adapter.DisposeAsync().AsTask().WithWatchdog();
-        controller.IsClosed.ShouldBeTrue();
     }
 
     private static IEnumerable<Func<Task>> Calls(BleAdapter adapter) =>

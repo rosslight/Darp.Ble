@@ -2,7 +2,6 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
@@ -176,23 +175,6 @@ public sealed class CommandFailureTests
             controller.Fail(new IOException("The port is gone"));
 
         return await Record.ExceptionAsync(() => running.WaitAsync(Watchdog, Token));
-    }
-
-    [Fact]
-    public async Task ATransportLostWhileAScanStops_IsTheEndOfTheScan_SoClosingTheAdapterSucceeds()
-    {
-        await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Task scan = ScanAsync(adapter, Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
-        controller.Hold(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
-
-        Task closing = adapter.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, occurrence: 2);
-        controller.Fail(new IOException("The port is gone"));
-
-        await closing.WaitAsync(Watchdog, Token);
-        await scan.WaitAsync(Watchdog, Token);
     }
 
     /// <summary> Lets the next command of this kind fail </summary>

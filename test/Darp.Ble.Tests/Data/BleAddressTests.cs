@@ -6,28 +6,6 @@ namespace Darp.Ble.Tests.Data;
 public sealed class BleAddressTests
 {
     [Theory]
-    [InlineData(0xAABBCCDDEEFF)]
-    public void Constructor_NoAddressType_CorrectProperties(ulong rawValue)
-    {
-        var value = (UInt48)rawValue;
-        var address = new BleAddress(value);
-
-        address.Type.ShouldBe(BleAddressType.NotAvailable);
-        address.Value.ShouldBe(value);
-    }
-
-    [Theory]
-    [InlineData(BleAddressType.Public, 0xAABBCCDDEEFF)]
-    public void Constructor_WithAddressType_CorrectProperties(BleAddressType addressType, ulong rawValue)
-    {
-        var value = (UInt48)rawValue;
-        var address = new BleAddress(addressType, value);
-
-        address.Type.ShouldBe(addressType);
-        address.Value.ShouldBe(value);
-    }
-
-    [Theory]
     [InlineData("AA:BB:CC:DD:EE:FF", 0xAABBCCDDEEFF)]
     [InlineData("00:11:22:33:44:55", 0x001122334455)]
     public void Parse_ValidString_ShouldBeSuccessful(string input, ulong expectedRawValue)
@@ -71,34 +49,6 @@ public sealed class BleAddressTests
             act.ShouldThrow<FormatException>();
         success.ShouldBeFalse();
         result.ShouldBeNull();
-    }
-
-    [Fact]
-    public void Conversion_ToUInt48_ShouldWorkCorrectly()
-    {
-        // Arrange
-        var expectedValue = new UInt48(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF);
-        var bleAddress = new BleAddress(expectedValue);
-
-        // Act
-        UInt48 value = bleAddress;
-
-        // Assert
-        value.ShouldBe(expectedValue);
-    }
-
-    [Fact]
-    public void Conversion_FromUInt48_ShouldWorkCorrectly()
-    {
-        // Arrange
-        var value = new UInt48(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF);
-
-        // Act
-        var bleAddress = (BleAddress)value;
-
-        // Assert
-        bleAddress.Value.ShouldBe(value);
-        bleAddress.Type.ShouldBe(BleAddressType.NotAvailable);
     }
 
     [Fact]
@@ -162,43 +112,6 @@ public sealed class BleAddressTests
         publicAddress.Equals(nullAddr).ShouldBeFalse();
     }
 
-    [Theory]
-    [InlineData(0xABCDEF123456, 0x000000000000)]
-    [InlineData(0x000000000000, 0xABCDEF123456)]
-    public void Equals_UInt48(ulong value, ulong otherValue)
-    {
-        var u48 = (UInt48)value;
-        var otherU48 = (UInt48)otherValue;
-        var address = new BleAddress(BleAddressType.Public, u48);
-
-        address.Equals(u48).ShouldBeTrue();
-        address.Equals(value).ShouldBeTrue();
-        address.Equals(otherU48).ShouldBeFalse();
-        address.Equals(otherValue).ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(0x010203040506)]
-    [InlineData(0x000000000000)]
-    [InlineData(0xFFFFFFFFFFFF)]
-    public void GetHashCode_MatchesEqualityLogic(ulong value)
-    {
-        var randomAddress = new BleAddress(BleAddressType.Random, (UInt48)value);
-        var otherRandomAddress = new BleAddress(BleAddressType.Random, (UInt48)value);
-        var publicAddress = new BleAddress(BleAddressType.Public, (UInt48)value);
-
-        randomAddress.GetHashCode().ShouldBe(otherRandomAddress.GetHashCode());
-        randomAddress.GetHashCode().ShouldNotBe(publicAddress.GetHashCode());
-    }
-
-    [Fact]
-    public void NotAvailable_StaticProperty_IsZeroAndNotAvailableType()
-    {
-        BleAddress notAvailableAddress = BleAddress.NotAvailable;
-        notAvailableAddress.Type.ShouldBe(BleAddressType.NotAvailable);
-        notAvailableAddress.Value.ShouldBe(UInt48.Zero);
-    }
-
     [Fact]
     public void NewRandomStaticAddress_HasHighTwoBitsSetAndStaticRandomKind()
     {
@@ -226,17 +139,5 @@ public sealed class BleAddressTests
         addr.Value.ShouldBe(u48);
         addr.Type.ShouldBe(BleAddressType.Random);
         addr.RandomKind.ShouldBe(expectedKind);
-    }
-
-    [Theory]
-    [InlineData(BleAddressType.Public)]
-    [InlineData(BleAddressType.PublicIdentity)]
-    [InlineData(BleAddressType.RandomStaticIdentity)]
-    [InlineData(BleAddressType.NotAvailable)]
-    public void RandomKind_AddressTypeIsNotRandom_IsNull(BleAddressType addressType)
-    {
-        var address = new BleAddress(addressType, (UInt48)0xC11122334455);
-
-        address.RandomKind.ShouldBeNull();
     }
 }

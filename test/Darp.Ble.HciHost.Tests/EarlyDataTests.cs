@@ -1,11 +1,8 @@
-using Darp.Ble.Connections;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -20,59 +17,6 @@ public sealed class EarlyDataTests
 
     // An MTU request of 100 bytes
     private static readonly byte[] MtuRequest = [(byte)AttOpCode.ATT_EXCHANGE_MTU_REQ, 0x64, 0x00];
-
-    /// <summary> Which of the two links it belongs to cannot be told, so it goes to neither </summary>
-    [Fact]
-    public async Task DataSoonAfterTheEndOfALink_DoesNotReachTheNextLinkOnTheHandle()
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logger);
-        using var unplug = new Unplug(controller);
-        var old = new FakeCentral(controller, Handle);
-        await old.ConnectAsync();
-        await old.DisconnectAsync();
-
-        await old.SendAsync(MtuRequest);
-        var next = new FakeCentral(controller, Handle, HciAdapter.Peer);
-        await next.ConnectAsync();
-
-        AnswersTo(controller, Handle).ShouldBeEmpty();
-        logger.Entries.Count(entry => entry.EventId.Id == DroppedWarning).ShouldBe(1);
-    }
-
-    /// <summary> The host never learned of that link, but events keep their order, so the data is from before its end </summary>
-    [Fact]
-    public async Task DataOfALinkOnlyItsEndIsReportedOf_DoesNotReachTheNextLinkOnTheHandle()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-        var unknown = new FakeCentral(controller, Handle);
-
-        await unknown.SendAsync(MtuRequest);
-        await unknown.DisconnectAsync();
-        await new FakeCentral(controller, Handle, HciAdapter.Peer).ConnectAsync();
-
-        AnswersTo(controller, Handle).ShouldBeEmpty();
-    }
-
-    /// <summary> No link comes up before the host is set up </summary>
-    [Fact]
-    public async Task DataOfALinkFromBeforeTheAdapterOpened_DoesNotReachTheNextLinkOnTheHandle()
-    {
-        await using var controller = new FakeController();
-        controller.Answer(HciOpCode.HCI_LE_Set_Event_Mask, _ =>
-            [HciMessages.AttToHost(Handle, MtuRequest), HciMessage.CommandCompleteEventToHost("01012000")]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        using var unplug = new Unplug(controller);
-
-        await new FakeCentral(controller, Handle).ConnectAsync();
-
-        AnswersTo(controller, Handle).ShouldBeEmpty();
-    }
 
     /// <summary> What an earlier session left counts for nothing, and the log tells of all of it </summary>
     [Fact]

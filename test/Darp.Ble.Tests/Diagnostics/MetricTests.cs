@@ -4,7 +4,6 @@ using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
-using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 

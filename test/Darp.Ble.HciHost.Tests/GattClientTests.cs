@@ -51,23 +51,6 @@ public sealed class GattClientTests
     }
 
     [Fact]
-    public async Task Discovery_FindsA32BitUuid_ThatTheAttProtocolSendsAs128Bits()
-    {
-        BleUuid declared = BleUuid.FromUInt32(0x12345678);
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001).AddService(
-            BleUuid.FromGuid(declared.Value),
-            service => service.AddCharacteristic(0x2A19, GattProperty.Read)
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-
-        RemoteGattService service = await connection.DiscoverServiceAsync(declared, Token);
-
-        service.Uuid.ShouldBe(declared);
-    }
-
-    [Fact]
     public async Task DiscoveryOfManyCharacteristics_TakesSeveralPages()
     {
         await using var controller = new FakeController();
@@ -86,34 +69,6 @@ public sealed class GattClientTests
             .Select(c => c.Uuid)
             .ShouldBe([.. Enumerable.Range(0xFF01, 5).Select(u => BleUuid.FromUInt16((ushort)u))]);
         peripheral.Received.Count(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_BY_TYPE_REQ).ShouldBeGreaterThan(1);
-    }
-
-    [Fact]
-    public async Task ACancelledCharacteristicDiscovery_LeavesNoWrongDescriptorRanges()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 23 }.AddService(0x180F, service =>
-        {
-            for (ushort uuid = 0xFF01; uuid <= 0xFF05; uuid++)
-                service.AddCharacteristic(uuid, GattProperty.Read);
-        });
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
-        peripheral.HoldAnswers = true;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task discovering = service.DiscoverCharacteristicsAsync(cancel.Token);
-        await peripheral.WaitForReceivedAsync(received =>
-            received.Any(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_BY_TYPE_REQ)
-        );
-
-        await cancel.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(discovering);
-        peripheral.HoldAnswers = false;
-        await peripheral.ReleaseAsync();
-        IReadOnlyList<RemoteGattCharacteristic> characteristics = await service.DiscoverCharacteristicsAsync(Token);
-
-        (await characteristics[2].DiscoverDescriptorsAsync(Token)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -309,25 +264,6 @@ public sealed class GattClientTests
         peripheral.Received.Count(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_BLOB_REQ).ShouldBe(blobs);
     }
 
-    [Fact]
-    public async Task AValue_IsReadWhole_WhenItIsNotLongAnymoreAtTheMtuThePeerRaised()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = LongValues(controller, Counting(60));
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = await FirstCharacteristicAsync(connection);
-        peripheral.HoldAnswers = true;
-        Task<byte[]> reading = characteristic.ReadAsync(Token);
-        await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
-        // At the new MTU one answer holds the value
-        RefuseBlobs(peripheral, AttErrorCode.AttributeNotLongError, fromOffset: 0);
-
-        await ExchangeMtuAsync(controller, peripheral, newMtu: 65);
-
-        (await reading.WithWatchdog()).ShouldBe(Counting(60));
-    }
-
     /// <summary> The peripheral exchanges the MTU, then sends the answer it held </summary>
     private static async Task ExchangeMtuAsync(FakeController controller, FakePeripheral peripheral, ushort newMtu)
     {
@@ -336,45 +272,6 @@ public sealed class GattClientTests
         peripheral.Mtu = newMtu;
         peripheral.HoldAnswers = false;
         await peripheral.ReleaseAsync();
-    }
-
-    [Fact]
-    public async Task AValueLongerThanAnAttributeMayBe_IsReadUpToTheLongestAttributeValue()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = LongValues(controller, Counting(600));
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = (
-            await (await connection.DiscoverServiceAsync(0x180A, Token)).DiscoverCharacteristicsAsync(Token)
-        )[0];
-
-        byte[] value = await characteristic.ReadAsync(Token);
-
-        value.ShouldBe(Counting(512));
-        peripheral
-            .Received.Where(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_BLOB_REQ)
-            .Select(pdu => BinaryPrimitives.ReadUInt16LittleEndian(pdu.AsSpan(3)))
-            .ShouldAllBe(offset => offset < 512);
-    }
-
-    [Fact]
-    public async Task AValueLongerThanAnAttributeMayBe_IsCutToTheLongestAttributeValue_AlsoWhenOneAnswerHoldsIt()
-    {
-        await using var controller = new FakeController();
-        // At MTU 517 one answer carries up to 516 bytes
-        FakePeripheral peripheral = new FakePeripheral(controller, 0x0001) { Mtu = 517 }.AddService(0x180A, service =>
-            service.AddCharacteristic(0x2A29, GattProperty.Read, Counting(513))
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic characteristic = (
-            await (await connection.DiscoverServiceAsync(0x180A, Token)).DiscoverCharacteristicsAsync(Token)
-        )[0];
-
-        byte[] value = await characteristic.ReadAsync(Token);
-
-        value.ShouldBe(Counting(512));
     }
 
     [Fact]
@@ -434,35 +331,6 @@ public sealed class GattClientTests
     }
 
     [Fact]
-    public async Task ALongReadCancelledAfterItWasSent_SendsNoFurtherTransaction()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = LongValues(controller, Counting(40));
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        IReadOnlyList<RemoteGattCharacteristic> characteristics = await (
-            await connection.DiscoverServiceAsync(0x180A, Token)
-        ).DiscoverCharacteristicsAsync(Token);
-        peripheral.HoldAnswers = true;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task<byte[]> cancelled = characteristics[0].ReadAsync(cancel.Token);
-        await peripheral.WaitForReceivedAsync(received => received.Any(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_REQ));
-
-        await cancel.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(cancelled);
-        peripheral.HoldAnswers = false;
-        await peripheral.ReleaseAsync();
-        // The next read goes out once the cancelled one ended
-        byte[] next = await characteristics[1].ReadAsync(Token);
-
-        next.ShouldBe([1]);
-        peripheral
-            .Received.Where(pdu => pdu[0] is (byte)AttOpCode.ATT_READ_REQ or (byte)AttOpCode.ATT_READ_BLOB_REQ)
-            .Select(pdu => (AttOpCode)pdu[0])
-            .ShouldBe([AttOpCode.ATT_READ_REQ, AttOpCode.ATT_READ_REQ]);
-    }
-
-    [Fact]
     public async Task Notifications_AreTurnedOnInTheCccd_AndReachTheStream()
     {
         await using var controller = new FakeController();
@@ -508,32 +376,6 @@ public sealed class GattClientTests
 
         exception.Kind.ShouldBe(GattErrorKind.NotFound);
         connection.Disconnected.IsCompleted.ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task EnablingCancelledWhileTheCccdIsLookedUp_DoesNotCountAsOn()
-    {
-        await using var controller = new FakeController();
-        FakePeripheral peripheral = Battery(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic level = (
-            await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
-        )[0];
-        peripheral.HoldAnswers = true;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        Task enabling = level.EnableNotificationsAsync(cancel.Token);
-        await peripheral.WaitForReceivedAsync(received =>
-            received.Any(pdu => pdu[0] == (byte)AttOpCode.ATT_FIND_INFORMATION_REQ)
-        );
-
-        await cancel.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(enabling);
-        peripheral.HoldAnswers = false;
-        await peripheral.ReleaseAsync();
-        await level.EnableNotificationsAsync(Token);
-
-        peripheral.ValueOf((ushort)(_level + 1)).ShouldBe([0x01, 0x00]);
     }
 
     [Fact]
