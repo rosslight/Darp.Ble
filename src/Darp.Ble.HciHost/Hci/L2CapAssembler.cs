@@ -172,7 +172,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
             default:
-                using (_logger?.ForContext("PacketPayload", l2Cap.Pdu.ToArray()))
+                using (_logger?.BeginPayloadScope(LogLevel.Warning, l2Cap.Pdu))
                 {
                     _logger?.LogReceivedUnknownAttPacket("Controller", "Host", _connectionHandle, opCode);
                 }
@@ -189,19 +189,19 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
     private void PublishEventPacketAndLog<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes)
         where T : IAttPdu
     {
-        string packetName = T.ExpectedOpCode.ToString().ToUpperInvariant();
-        using (
-            _logger?.BeginScope(
-                new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["@Packet"] = packet,
-                    ["PacketPayload"] = packetPayloadBytes.ToArray(),
-                }
-            )
-        )
-        {
-            _logger?.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);
-        }
+        LogPacketControllerToHost(packet, packetPayloadBytes);
         PublishMessage(packet);
+    }
+
+    private void LogPacketControllerToHost<T>(T packet, ReadOnlySpan<byte> packetPayloadBytes)
+        where T : IAttPdu
+    {
+        if (_logger?.IsEnabled(LogLevel.Trace) is not true)
+            return;
+        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray()))
+        {
+            string packetName = T.ExpectedOpCode.ToString().ToUpperInvariant();
+            _logger.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);
+        }
     }
 }
