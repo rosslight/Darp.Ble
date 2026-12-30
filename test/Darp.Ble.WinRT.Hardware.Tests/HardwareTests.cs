@@ -119,14 +119,12 @@ public sealed class HardwareTests
             Marker(3),
             TimeSpan.FromMilliseconds(100),
             BleEventType.AdvInd,
+            autoRestart: true,
             cancellationToken: Token
         );
         IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 3));
 
-        await using ConnectedPeripheral connection = await windows.Central.ConnectAsync(
-            heard.Address,
-            cancellationToken: Token
-        );
+        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
         RemoteGattCharacteristic remote = (
             await (await connection.DiscoverServiceAsync(ServiceUuid, Token)).DiscoverCharacteristicsAsync(Token)
         ).Single(c => c.Uuid.Value == ValueUuid.Value);
@@ -170,10 +168,7 @@ public sealed class HardwareTests
             advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
         );
 
-        await using ConnectedPeripheral connection = await dongle.Central.ConnectAsync(
-            heard.Address,
-            cancellationToken: Token
-        );
+        await using ConnectedPeripheral connection = await ConnectAsync(dongle, heard.Address);
         RemoteGattCharacteristic remote = (
             await (await connection.DiscoverServiceAsync(ServiceUuid, Token)).DiscoverCharacteristicsAsync(Token)
         ).Single(c => c.Uuid.Value == ValueUuid.Value);
@@ -181,11 +176,11 @@ public sealed class HardwareTests
         await remote.WriteAsync(new byte[] { 7 }, Token);
         using NotificationStream<byte[]> notifications = remote.Subscribe();
         await remote.EnableNotificationsAsync(Token);
-        await value.NotifyAllAsync(new byte[] { 9 }, Token);
+        byte[] notified = await NotifyUntilHeardAsync(value, [9], notifications);
 
         read.ShouldBe([42]);
         stored.ShouldBe([7]);
-        (await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token)).ShouldBe([9]);
+        notified.ShouldBe([9]);
     }
 
     /// <summary>
@@ -212,10 +207,11 @@ public sealed class HardwareTests
             Marker(4),
             TimeSpan.FromMilliseconds(100),
             BleEventType.AdvInd,
+            autoRestart: true,
             cancellationToken: Token
         );
         IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 4));
-        ConnectedPeripheral connection = await windows.Central.ConnectAsync(heard.Address, cancellationToken: Token);
+        ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
         RemoteGattCharacteristic remote = await FindValueAsync(connection);
         Task<byte[]> read = remote.ReadAsync(Token);
         await isReading.Task.WaitAsync(Patience, Token);
@@ -249,16 +245,12 @@ public sealed class HardwareTests
         IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
             advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
         );
-        await using ConnectedPeripheral connection = await dongle.Central.ConnectAsync(
-            heard.Address,
-            cancellationToken: Token
-        );
+        await using ConnectedPeripheral connection = await ConnectAsync(dongle, heard.Address);
         RemoteGattCharacteristic remote = await FindValueAsync(connection);
         using NotificationStream<byte[]> notifications = remote.Subscribe();
         await remote.EnableNotificationsAsync(Token);
         // Once one arrived, Windows takes the next ones
-        await value.NotifyAllAsync(new byte[] { 0 }, Token);
-        await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token);
+        await NotifyUntilHeardAsync(value, [0], notifications);
         ConnectedCentral central = windows.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         Task[] notifying =
         [
@@ -275,8 +267,58 @@ public sealed class HardwareTests
         {
             Exception? failure = await Record.ExceptionAsync(() => notification.WaitAsync(Patience, Token));
             if (failure is not null)
-                failure.ShouldBeOfType<BleDisconnectedException>();
+                failure.ShouldBeOfType<BleDisconnectedException>().Info.Reason.ShouldBe(DisconnectReason.LocalRequest);
         }
+    }
+
+    /// <summary>
+    /// Connects, for tests that are about what comes after it. A link may end while it is set up, so it is tried again and
+    /// the run shows it; any other failure counts. A dongle that advertises has to restart its set by itself, as the failed
+    /// link stopped it
+    /// </summary>
+    private static async Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter, BleAddress address)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            timeout.CancelAfter(UnansweredPatience);
+            try
+            {
+                return await adapter.Central.ConnectAsync(address, cancellationToken: timeout.Token);
+            }
+            catch (BleConnectException e) when (attempt < 3 && e.InnerException is BleDisconnectedException)
+            {
+                TestContext.Current.AddWarning($"Connect {attempt} failed: {e.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Notifies from Windows until the dongle hears it. The Windows backend may know of a subscription only after the
+    /// dongle got its answer, and a notification before that goes to nobody. Nothing tells an app when a central has
+    /// subscribed. The run shows when it took more than one try
+    /// </summary>
+    private static async Task<byte[]> NotifyUntilHeardAsync(
+        LocalGattCharacteristic characteristic,
+        byte[] value,
+        NotificationStream<byte[]> notifications
+    )
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        timeout.CancelAfter(Patience);
+        Task<byte[]> heard = notifications.FirstAsync(timeout.Token).AsTask();
+        var tries = 0;
+        while (!heard.IsCompleted)
+        {
+            tries++;
+            // Windows does not cancel a notification it has, so only the wait for it is limited
+            await characteristic.NotifyAllAsync(value, Token).AsTask().WaitAsync(timeout.Token);
+            await Task.WhenAny(heard, Task.Delay(TimeSpan.FromMilliseconds(200), Token));
+        }
+        byte[] first = await heard;
+        if (tries > 1)
+            TestContext.Current.AddWarning($"The first notification took {tries} tries");
+        return first;
     }
 
     private static async Task<RemoteGattCharacteristic> FindValueAsync(ConnectedPeripheral connection)
