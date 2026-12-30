@@ -138,7 +138,7 @@ public sealed class CentralTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
         await Should.ThrowAsync<OperationCanceledException>(() =>
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token)
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token).WithWatchdog()
         );
 
         controller.Commands.ShouldBe([
@@ -167,7 +167,7 @@ public sealed class CentralTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
         OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(() =>
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token)
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token).WithWatchdog()
         );
 
         exception.InnerException.ShouldBeNull();
@@ -215,7 +215,7 @@ public sealed class CentralTests
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
 
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(() =>
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token)
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WithWatchdog()
         );
         exception.Kind.ShouldBe(BleConnectErrorKind.Busy);
         exception.NativeCode.ShouldBe(0x0C);
@@ -351,7 +351,7 @@ public sealed class CentralTests
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
 
         // The peripheral never answered on the new link
         await controller.PushAsync(
@@ -365,6 +365,25 @@ public sealed class CentralTests
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
         exception.NativeCode.ShouldBe(0x3E);
         exception.InnerException.ShouldBeOfType<BleDisconnectedException>();
+        adapter.Central.Connections.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task APeripheralThatNeverAnswersTheMtuExchange_IsUnreachable_AndDisconnectedOnce()
+    {
+        await using var controller = new FakeController();
+        var time = new FakeTimeProvider();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        Task<ConnectedPeripheral> connecting = await StartMtuExchangeAsync(adapter, controller);
+
+        await HciAdapter.TimeOutAsync(connecting, time);
+
+        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting);
+        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
+        exception
+            .InnerException.ShouldBeOfType<BleDisconnectedException>()
+            .Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
+        controller.Commands.Count(command => command is HciOpCode.HCI_Disconnect).ShouldBe(1);
         adapter.Central.Connections.ShouldBeEmpty();
     }
 
@@ -420,7 +439,7 @@ public sealed class CentralTests
         Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         return connecting;
     }
 
@@ -441,7 +460,7 @@ public sealed class CentralTests
 
         await controller.PushAsync(HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }));
 
-        HciMessage answer = await controller.ReadAclAsync(Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         // ACL header (4), L2CAP header (4), then the ATT PDU; the answer tells what this host receives
         answer.PduBytes[8..].ShouldBe([(byte)AttOpCode.ATT_EXCHANGE_MTU_RSP, 0x05, 0x02]);
     }
@@ -465,7 +484,7 @@ public sealed class CentralTests
             )
         );
 
-        HciMessage answer = await controller.ReadAclAsync(Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_ERROR_RSP);
         answer.PduBytes[^1].ShouldBe((byte)AttErrorCode.AttributeNotFoundError);
     }
@@ -569,7 +588,7 @@ public sealed class CentralTests
         await controller.PushAsync(AttToHost(request));
 
         // A peripheral that gets no answer runs into its ATT timeout
-        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         // ACL header (4), L2CAP header (4), then the error: opcode, the request's opcode, handle, code
         answer.PduBytes[8].ShouldBe((byte)AttOpCode.ATT_ERROR_RSP);
         answer.PduBytes[9].ShouldBe(request[0]);
@@ -592,7 +611,7 @@ public sealed class CentralTests
 
         await controller.PushAsync(HciMessages.AttToHost(Handle, Convert.FromHexString(request)));
 
-        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Token);
+        HciMessage answer = await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         // ACL header (4), L2CAP header (4), then the ATT PDU
         Convert.ToHexString(answer.PduBytes[8..]).ShouldBe($"01{request[..2]}000004");
     }

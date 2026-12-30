@@ -50,7 +50,7 @@ public sealed class ClosingTests
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
         await controller.PushAsync(HciAdapter.ConnectionComplete(2));
         // The link is up, and its peripheral does not answer the MTU exchange
-        await controller.ReadAclAsync(Token);
+        await controller.ReadAclAsync(Token).AsTask().WithWatchdog();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
 
         Task closing = adapter.DisposeAsync().AsTask();

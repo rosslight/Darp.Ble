@@ -82,21 +82,23 @@ public sealed class RestartTests
     [Fact]
     public async Task ARestartThatIsRefused_IsTriedAgainEvery5Seconds_UntilTheControllerAcceptsIt()
     {
-        var time = new FakeTimeProvider();
+        var time = new RestartClock();
         using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
         await using AdvertisingSet set = await StartSetAsync(adapter);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
 
         controller.StartRecording();
         await PassAsync(time, TimeSpan.FromSeconds(4.9));
         controller.Commands.ShouldBeEmpty();
         await PassAsync(time, TimeSpan.FromSeconds(0.1));
+        await Watchdog.UntilAsync(() => time.Pauses is 2);
         Sent(controller).ShouldBe("stop0 start0");
         Warnings(logs).ShouldBe(2);
         AcceptAll(controller);
         await PassAsync(time, TimeSpan.FromSeconds(5));
+        await controller.WaitForCommandAsync(Enable, 4);
         await PassAsync(time, TimeSpan.FromMinutes(5));
 
         Sent(controller).ShouldBe("stop0 start0 stop0 start0");
@@ -113,13 +115,12 @@ public sealed class RestartTests
     [InlineData("disposal of the adapter")]
     public async Task ARestartThatWaitsToTryAgain_IsOver_After(string end)
     {
-        var time = new FakeTimeProvider();
-        using var logs = new RecordingLoggerFactory();
+        var time = new RestartClock();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using AdvertisingSet set = await StartSetAsync(adapter);
         using var unplug = new Unplug(controller);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
 
         if (end.StartsWith("stop", StringComparison.Ordinal))
             await set.StopAsync(Token);
@@ -143,12 +144,11 @@ public sealed class RestartTests
     [Fact]
     public async Task ARestartThatWaitsToTryAgain_GoesOn_AfterAChangeOfTheParameters()
     {
-        var time = new FakeTimeProvider();
-        using var logs = new RecordingLoggerFactory();
+        var time = new RestartClock();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using AdvertisingSet set = await StartSetAsync(adapter);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
         AcceptAll(controller);
         controller.StartRecording();
 
@@ -156,6 +156,7 @@ public sealed class RestartTests
         await SettleAsync();
         Sent(controller).ShouldBe("stop0");
         await PassAsync(time, TimeSpan.FromSeconds(5));
+        await controller.WaitForCommandAsync(Enable, 2);
 
         Sent(controller).ShouldBe("stop0 start0");
     }
@@ -169,12 +170,11 @@ public sealed class RestartTests
         string sent
     )
     {
-        var time = new FakeTimeProvider();
-        using var logs = new RecordingLoggerFactory();
+        var time = new RestartClock();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using AdvertisingSet set = await StartSetAsync(adapter);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
         AcceptAll(controller);
         if (isStartedByTheApp)
             await set.StartAsync(Token);
@@ -183,6 +183,8 @@ public sealed class RestartTests
         await Should.ThrowAsync<BleException>(() => set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token));
         controller.StartRecording();
         await PassAsync(time, TimeSpan.FromMinutes(1));
+        if (!isStartedByTheApp)
+            await controller.WaitForCommandAsync(Enable);
 
         Sent(controller).ShouldBe(sent);
     }
@@ -224,19 +226,18 @@ public sealed class RestartTests
     [Fact]
     public async Task ARestartThatWaitsToTryAgain_IsReplacedByTheOneAfterTheNextCentral()
     {
-        var time = new FakeTimeProvider();
+        var time = new RestartClock();
         using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
         await using AdvertisingSet set = await StartSetAsync(adapter);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
         await PushAsync(controller, "LD");
-        await Watchdog.UntilAsync(() => Warnings(logs) is 2);
-        // The later restart waits for the clock too
-        await SettleAsync();
+        await Watchdog.UntilAsync(() => time.Pauses is 2);
         controller.StartRecording();
 
         await PassAsync(time, TimeSpan.FromSeconds(5));
+        await Watchdog.UntilAsync(() => time.Pauses is 3);
 
         Starts(controller).ShouldBe(1);
         Warnings(logs).ShouldBe(3);
@@ -245,13 +246,12 @@ public sealed class RestartTests
     [Fact]
     public async Task ARestartThatWaitsToTryAgain_WaitsForACentralThatConnectsMeanwhile()
     {
-        var time = new FakeTimeProvider();
-        using var logs = new RecordingLoggerFactory();
+        var time = new RestartClock();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         await using AdvertisingSet set = await StartSetAsync(adapter);
         await using AdvertisingSet other = await StartSetAsync(adapter);
-        await RefuseTheRestartAsync(controller, logs);
+        await RefuseTheRestartAsync(controller, time);
         AcceptAll(controller);
         controller.StartRecording();
 
@@ -327,7 +327,7 @@ public sealed class RestartTests
     [Fact]
     public async Task ARestartWhoseStopIsRefused_DoesNotStartTheSet_AndIsTriedAgain()
     {
-        var time = new FakeTimeProvider();
+        var time = new RestartClock();
         using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
@@ -336,14 +336,16 @@ public sealed class RestartTests
         controller.StartRecording();
 
         await PushAsync(controller, "L0D");
-        await Watchdog.UntilAsync(() => Warnings(logs) is 1);
+        await Watchdog.UntilAsync(() => time.Pauses is 1);
         await PassAsync(time, TimeSpan.FromSeconds(5));
+        await Watchdog.UntilAsync(() => time.Pauses is 2);
         Sent(controller).ShouldBe("stop0 stop0");
         Warnings(logs).ShouldBe(2);
         await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
         AcceptAll(controller);
         controller.StartRecording();
         await PassAsync(time, TimeSpan.FromSeconds(5));
+        await controller.WaitForCommandAsync(Enable, 2);
 
         Sent(controller).ShouldBe("stop0 start0");
     }
@@ -438,12 +440,12 @@ public sealed class RestartTests
         controller.Commands.ShouldBeEmpty();
     }
 
-    /// <summary> A central connects through the set and leaves, and the controller refuses the restart once </summary>
-    private static async Task RefuseTheRestartAsync(FakeController controller, RecordingLoggerFactory logs)
+    /// <summary> A central connects through the set and leaves, and the controller refuses the restart once, which then waits for the clock </summary>
+    private static async Task RefuseTheRestartAsync(FakeController controller, RestartClock time)
     {
         RefuseStarts(controller);
         await PushAsync(controller, "L0D");
-        await Watchdog.UntilAsync(() => Warnings(logs) is 1);
+        await Watchdog.UntilAsync(() => time.Pauses is 1);
     }
 
     /// <summary> The start waits behind another command and never reaches the controller </summary>

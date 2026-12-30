@@ -54,8 +54,7 @@ public sealed class ReleasedLinksTests
             return new WeakReference(connection);
         }
         await new FakeCentral(controller, Handle).ConnectAsync();
-        await Watchdog.UntilAsync(() => adapter.Peripheral.ConnectedCentrals.Count == 1);
-        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals[0];
+        ConnectedCentral central = await HciAdapter.WaitForCentralAsync(adapter);
         await central.DisconnectAsync(Token).WithWatchdog();
         return new WeakReference(central);
     }

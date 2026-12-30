@@ -104,8 +104,8 @@ public sealed class StalledLinkTests
         var healthy = new FakeCentral(controller, 0x0002);
         await stalled.ConnectAsync();
         await healthy.ConnectAsync();
-        ConnectedCentral toStalled = await FindAsync(adapter, stalled);
-        ConnectedCentral toHealthy = await FindAsync(adapter, healthy);
+        ConnectedCentral toStalled = await HciAdapter.WaitForCentralAsync(adapter, stalled.Address);
+        ConnectedCentral toHealthy = await HciAdapter.WaitForCentralAsync(adapter, healthy.Address);
         // Turns notifications on: GAP and GATT take the handles up to 11, the value has 14 and its CCCD 15
         (await stalled.RequestAsync(0x12, 0x0F, 0x00, 0x01, 0x00)).ShouldBe([0x13]);
         // The host handled the completion of that answer before the clock moves, so it is not progress later
@@ -116,8 +116,9 @@ public sealed class StalledLinkTests
             .. Enumerable.Range(0, 5).Select(_ => feed.NotifyAsync(toStalled, new byte[] { 1 }, Token).AsTask()),
         ];
         _time.Run(TimeSpan.FromSeconds(4));
-        Task<byte[]> answer = healthy.RequestAsync(0x0A, 0x0F, 0x00);
-        await Task.Delay(50, Token);
+        // The host has the request before the clock moves on
+        await healthy.SendAsync(0x0A, 0x0F, 0x00).WithWatchdog();
+        Task<byte[]> answer = healthy.NextAnswerAsync();
         answer.IsCompleted.ShouldBeFalse();
 
         _time.Run(TimeSpan.FromSeconds(16));
@@ -265,10 +266,13 @@ public sealed class StalledLinkTests
     [Fact]
     public async Task AStalledLink_IsTakenDown_WhenTheAppsLoggerThrows()
     {
+        var thrown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
         {
-            if (entry.EventId.Name is "StalledLink")
-                throw new InvalidOperationException("Logging failed");
+            if (entry.EventId.Name is not "StalledLink")
+                return;
+            thrown.TrySetResult();
+            throw new InvalidOperationException("Logging failed");
         });
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: loggerFactory);
@@ -283,6 +287,8 @@ public sealed class StalledLinkTests
         (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
         await read.WithWatchdog();
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
+        // The host logs after it asked for the disconnect
+        await thrown.Task.WithWatchdog();
     }
 
     /// <summary> The controller takes the links down and reports the given reason </summary>
@@ -305,16 +311,6 @@ public sealed class StalledLinkTests
                 .Range(0, 5)
                 .Select(_ => characteristic.WriteWithoutResponseAsync(new byte[length], Token).AsTask()),
         ];
-
-    private static async Task<ConnectedCentral> FindAsync(BleAdapter adapter, FakeCentral central)
-    {
-        while (true)
-        {
-            if (adapter.Peripheral.ConnectedCentrals.FirstOrDefault(c => c.Address == central.Address) is { } connected)
-                return connected;
-            await Task.Delay(5, Token);
-        }
-    }
 
     /// <summary> Connects the n-th link to a peripheral that answers </summary>
     private static async Task<(ConnectedPeripheral, RemoteGattCharacteristic)> ConnectAsync(

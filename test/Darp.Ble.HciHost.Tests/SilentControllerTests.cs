@@ -180,6 +180,7 @@ public sealed class SilentControllerTests
         Task<CommandOutcome> next = HciDevices.SetAddressAsync(device);
         await controller.WaitForCommandAsync(Address);
         isBusy = true;
+        DateTimeOffset start = _time.GetUtcNow();
 
         // With the packet that follows, each round takes a quarter of the timeout
         for (var i = 0; i < 4; i++)
@@ -187,6 +188,7 @@ public sealed class SilentControllerTests
             _time.Advance(Timeout / 4 - TimeSpan.FromMilliseconds(1));
             await controller.PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(9, 0));
         }
+        (_time.GetUtcNow() - start).ShouldBe(Timeout);
         // A packet was in hand at the deadline, which allows half a second more, once
         for (var i = 0; i < 5; i++)
         {

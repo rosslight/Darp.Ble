@@ -162,7 +162,7 @@ public sealed class KnownHandleTests
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
         controller.StartRecording();
         Task disconnecting = old.DisconnectAsync(Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
 
         await central.ConnectAsync();
 
@@ -318,7 +318,7 @@ public sealed class KnownHandleTests
         isEnding.Wait(Watchdog, Token).ShouldBeTrue();
         // Commands go in order, so the disconnect was sent or given up once the next one goes
         Task nextCommand = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         hasTried.Set();
 
         await disconnecting.WaitAsync(Watchdog, Token);
@@ -437,7 +437,7 @@ public sealed class KnownHandleTests
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         controller.Hold(connect);
         Task connecting = SendConnectAsync(device);
-        await controller.WaitForCommandAsync(connect).WaitAsync(Watchdog, Token);
+        await controller.WaitForCommandAsync(connect);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
         await controller.PushAsync(

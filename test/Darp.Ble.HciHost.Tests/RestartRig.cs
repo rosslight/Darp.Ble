@@ -66,7 +66,7 @@ internal static class RestartRig
     public static int Starts(FakeController controller, int set = 0) =>
         Sent(controller).Split(' ').Count(sent => sent.Equals($"start{set}", StringComparison.Ordinal));
 
-    /// <summary> Long enough for a restart that begins at once </summary>
+    /// <summary> Long enough for a restart that begins at once, to see that none does. One that is expected has a signal to wait for </summary>
     public static Task SettleAsync() => Task.Delay(50, Token);
 
     /// <summary> Moves the clock on in steps, each long enough for a restart that is due </summary>
@@ -78,5 +78,25 @@ internal static class RestartRig
             time.Advance(duration / 10);
         }
         await SettleAsync();
+    }
+}
+
+/// <summary> A clock that tells when a restart that failed waits for it, so a test can move it on </summary>
+internal sealed class RestartClock : FakeTimeProvider
+{
+    private static readonly TimeSpan RestartPause = TimeSpan.FromSeconds(5);
+    private int _pauses;
+
+    /// <summary> How often a restart that failed began to wait for its next try </summary>
+    public int Pauses => Volatile.Read(ref _pauses);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ITimer timer = base.CreateTimer(callback, state, dueTime, period);
+        // The restart waits with Task.Delay, which hands its task to the timer. The end of a central starts a timer that is
+        // as long, but has no task
+        if (state is Task && dueTime == RestartPause)
+            Interlocked.Increment(ref _pauses);
+        return timer;
     }
 }
