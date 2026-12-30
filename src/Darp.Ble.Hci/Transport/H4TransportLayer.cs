@@ -139,18 +139,22 @@ public sealed class H4TransportLayer : ITransportLayer
         await start.ConfigureAwait(false);
         try
         {
-            while (!StopToken.IsCancellationRequested)
+            // Ends when the queue is completed. Cancelling the read of a channel can lose the packet it just took
+            await foreach ((byte[] bytes, int length) in _txQueue.Reader.ReadAllAsync().ConfigureAwait(false))
             {
-                (byte[] bytes, int length) = await _txQueue.Reader.ReadAsync(StopToken).ConfigureAwait(false);
                 try
                 {
-                    await stream.WriteAsync(bytes.AsMemory(0, length), StopToken).ConfigureAwait(false);
+                    // Once the transport ended, the packets left are only taken out of the queue
+                    if (!StopToken.IsCancellationRequested)
+                        await stream.WriteAsync(bytes.AsMemory(0, length), StopToken).ConfigureAwait(false);
                 }
                 finally
                 {
                     ArrayPool<byte>.Shared.Return(bytes);
                 }
             }
+            if (_isDisposing)
+                _logger?.LogH4TransportDisconnected("Tx");
         }
 #pragma warning disable CA1031 // We want to catch any exception here to make sure we dont accidentally kill the app
         catch (Exception e)
