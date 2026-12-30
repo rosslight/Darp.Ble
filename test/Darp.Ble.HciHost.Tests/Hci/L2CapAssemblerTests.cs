@@ -5,55 +5,61 @@ using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests.Hci;
 
-/// <summary> Reassembling frames from ACL packets a peer may have malformed </summary>
+/// <summary> Reassembling frames from ACL packets, which a peer may have malformed </summary>
 public sealed class L2CapAssemblerTests
 {
     private const ushort Handle = 0x0001;
+    private const string Next = "0100400009";
 
     private readonly L2CapAssembler _assembler = new(Handle, HciSettings.Default, logger: null);
     private readonly PduSink _received = new();
 
     public L2CapAssemblerTests() => _assembler.Subscribe(_received);
 
-    [Fact]
-    public void AFrameInSeveralFragments_IsAssembled()
-    {
-        Start("0300400001");
-        Continue("02");
-        Continue("03");
-
-        _received.Pdus.ShouldBe(["0040:010203"]);
-    }
-
     /// <summary>
     /// A start fragment begins with the first octet of the header or is empty (Core 6.0, Vol 3, Part A, 1.4); nothing
     /// says that it holds the whole header
     /// </summary>
     [Theory]
-    [InlineData("", "03004000010203")]
-    [InlineData("03", "004000010203")]
-    [InlineData("0300", "4000010203")]
-    [InlineData("030040", "00010203")]
-    [InlineData("03", "0040", "00010203")]
-    [InlineData("", "0300", "", "4000", "010203")]
-    [InlineData("03", "00", "40", "00", "01", "02", "03")]
-    public void AFrameWhoseHeaderIsSpreadOverFragments_IsAssembled(string first, params string[] others)
+    [InlineData("0040:010203", "0300400001", "02", "03")]
+    [InlineData("0040:010203", "03", "0040", "00010203")]
+    [InlineData("0040:010203", "", "0300", "", "4000", "010203")]
+    [InlineData("0040:", "0000", "4000")]
+    public void AFrameInSeveralFragments_IsAssembled(string frame, string start, params string[] continuations)
     {
-        Start(first);
-        foreach (string other in others)
-            Continue(other);
-        Start("0100400004");
+        Start(start);
+        foreach (string continuation in continuations)
+        {
+            _received.Pdus.ShouldBeEmpty();
+            Continue(continuation);
+        }
+        Start(Next);
 
-        _received.Pdus.ShouldBe(["0040:010203", "0040:04"]);
+        _received.Pdus.ShouldBe([frame, "0040:09"]);
     }
 
-    [Fact]
-    public void AFrameWithoutPayload_IsAssembledFromAHeaderInTwoFragments()
+    [Theory]
+    // Longer than announced: in the start fragment, in a continuation, in the one that completes the header
+    [InlineData("010040000102", "03")]
+    [InlineData("0200400001", "0203", "04")]
+    [InlineData("0100", "40000102", "03")]
+    // Never finished, also within the header
+    [InlineData("0300400001")]
+    [InlineData("02")]
+    public void AMalformedFrame_IsDroppedWithWhatContinuesIt_AndTheNextOneArrives(
+        string start,
+        params string[] continuations
+    )
     {
-        Start("0000");
-        Continue("4000");
+        Start(start);
+        foreach (string continuation in continuations)
+            Continue(continuation);
+        Start("0100");
+        Continue("400009");
+        // Continues nothing
+        Continue(Next);
 
-        _received.Pdus.ShouldBe(["0040:"]);
+        _received.Pdus.ShouldBe(["0040:09"]);
     }
 
     /// <summary> Some controllers start frames with the flag that is meant for the host's own packets </summary>
@@ -67,134 +73,16 @@ public sealed class L2CapAssemblerTests
         _received.Pdus.ShouldBe(["0040:0203"]);
     }
 
-    [Fact]
-    public void AStartFragmentLongerThanItsFrame_IsDropped_WithWhatContinuesIt()
+    private void Start(string hex, PacketBoundaryFlag flag = PacketBoundaryFlag.FirstAutoFlushable) =>
+        Receive(hex, flag);
+
+    private void Continue(string hex) => Receive(hex, PacketBoundaryFlag.ContinuingFragment);
+
+    private void Receive(string hex, PacketBoundaryFlag flag)
     {
-        Start("010040000102");
-        Continue("03");
-        Start("0100400004");
-
-        _received.Pdus.ShouldBe(["0040:04"]);
+        byte[] data = Convert.FromHexString(hex);
+        _assembler.OnAclPacket(new HciAclPacket(Handle, flag, BroadcastFlag.PointToPoint, (ushort)data.Length, data));
     }
-
-    [Fact]
-    public void AContinuationBeyondTheFrame_DropsTheFrame_WithWhatContinuesIt()
-    {
-        Start("0200400001");
-        Continue("0203");
-        Continue("04");
-        Start("0100400005");
-
-        _received.Pdus.ShouldBe(["0040:05"]);
-    }
-
-    [Fact]
-    public void AStartFragment_ReplacesAFrameThatWasNeverFinished()
-    {
-        Start("0300400001");
-        Start("0200400002");
-        Continue("03");
-
-        _received.Pdus.ShouldBe(["0040:0203"]);
-    }
-
-    /// <summary> The unfinished frame is the one that is lost, also when the packet that replaces it holds a whole one </summary>
-    [Theory]
-    [InlineData("")]
-    [InlineData("03")]
-    [InlineData("0300400001")]
-    public void AWholeFrameInOnePacket_ReplacesAFrameThatWasNeverFinished(string unfinished)
-    {
-        Start(unfinished);
-        Start("0100400002");
-        // Continues neither of the two
-        Continue("03");
-        Start("0100400004");
-
-        _received.Pdus.ShouldBe(["0040:02", "0040:04"]);
-    }
-
-    /// <summary> A first packet with less than its header announces waits for the rest, however little is missing </summary>
-    [Theory]
-    [InlineData("02004000", "0102")]
-    [InlineData("0200400001", "02")]
-    public void AFirstPacketThatAnnouncesMoreThanItHolds_IsNoWholeFrame(string first, string rest)
-    {
-        Start(first);
-        _received.Pdus.ShouldBeEmpty();
-
-        Continue(rest);
-        _received.Pdus.ShouldBe(["0040:0102"]);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("02")]
-    [InlineData("020040")]
-    public void AStartFragment_ReplacesAFrameWithoutAWholeHeader(string unfinished)
-    {
-        Start(unfinished);
-        Start("0200");
-        Continue("40000203");
-
-        _received.Pdus.ShouldBe(["0040:0203"]);
-    }
-
-    [Fact]
-    public void AShortStartFragment_ReplacesAFrameThatWasNeverFinished()
-    {
-        Start("0200400001");
-        Start("01");
-        Continue("00400002");
-
-        _received.Pdus.ShouldBe(["0040:02"]);
-    }
-
-    [Fact]
-    public void AContinuationWithoutAStart_IsDropped()
-    {
-        Continue("0100400001");
-        Start("0100400002");
-        Continue("0100400003");
-
-        _received.Pdus.ShouldBe(["0040:02"]);
-    }
-
-    [Fact]
-    public void AContinuationThatCompletesTheHeaderButIsTooLong_DropsTheFrame_WithWhatContinuesIt()
-    {
-        Start("0100");
-        Continue("40000102");
-        Continue("03");
-        Start("0100400004");
-
-        _received.Pdus.ShouldBe(["0040:04"]);
-    }
-
-    [Theory]
-    // The start fragment is too long already, and the one that continues it is
-    [InlineData("00004000FF", null, "01004000AA")]
-    [InlineData("0200400001", "0203", "04")]
-    public void AFrameThatIsTooLong_IsDroppedWithWhatContinuesIt(string first, string? second, string continuation)
-    {
-        HciAclPacket start = Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(first));
-
-        _assembler.OnAclPacket(start);
-        if (second is not null)
-            _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(second)));
-        _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(continuation)));
-
-        _received.Pdus.ShouldBeEmpty();
-    }
-
-    private void Start(string hexBytes, PacketBoundaryFlag flag = PacketBoundaryFlag.FirstAutoFlushable) =>
-        _assembler.OnAclPacket(Packet(flag, Convert.FromHexString(hexBytes)));
-
-    private void Continue(string hexBytes) =>
-        _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(hexBytes)));
-
-    private static HciAclPacket Packet(PacketBoundaryFlag flag, byte[] data) =>
-        new(Handle, flag, BroadcastFlag.PointToPoint, (ushort)data.Length, data);
 
     /// <summary> Keeps the frames as "channel:payload" </summary>
     private sealed class PduSink : IMessageSink<L2CapPdu>

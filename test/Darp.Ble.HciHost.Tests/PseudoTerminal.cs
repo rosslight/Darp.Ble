@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace Darp.Ble.HciHost.Tests.Hci.Transport;
+namespace Darp.Ble.HciHost.Tests;
 
 /// <summary> A serial port without hardware, seen from the far end; not on Windows </summary>
 internal sealed partial class PseudoTerminal : IDisposable
@@ -35,6 +35,9 @@ internal sealed partial class PseudoTerminal : IDisposable
 
     public void Write(byte[] bytes) => ThrowUnless(Write(_farEnd, bytes, bytes.Length) == bytes.Length);
 
+    /// <summary> Waits for a byte the library wrote and takes it </summary>
+    public void ReadByte() => ThrowUnless(Read(_farEnd, new byte[1], count: 1) == 1);
+
     /// <summary> Closes the far end, as if the device was unplugged </summary>
     public void Dispose() => _farEnd.Dispose();
 
@@ -55,6 +58,9 @@ internal sealed partial class PseudoTerminal : IDisposable
 
     [LibraryImport("libc", EntryPoint = "ptsname_r", SetLastError = true)]
     private static partial int GetName(SafeFileHandle terminal, [Out] byte[] name, nint length);
+
+    [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
+    private static partial nint Read(SafeFileHandle terminal, [Out] byte[] bytes, nint count);
 
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
     private static partial nint Write(SafeFileHandle terminal, byte[] bytes, nint count);
