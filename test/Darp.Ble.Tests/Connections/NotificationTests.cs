@@ -198,6 +198,63 @@ public sealed class NotificationTests
     }
 
     [Fact]
+    public async Task AStreamThatNobodyReads_Keeps1000Values_AndEndsWithTheNextOne()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
+        using NotificationStream<byte[]> full = measurement.Subscribe();
+        await measurement.EnableNotificationsAsync(Token);
+
+        for (var i = 0; i < 1000; i++)
+            await NotifyAsync(central, (byte)i);
+        using NotificationStream<byte[]> later = measurement.Subscribe();
+        await NotifyAsync(central, 42);
+
+        await using IAsyncEnumerator<byte[]> enumerator = full.GetAsyncEnumerator(Token);
+        for (var i = 0; i < 1000; i++)
+        {
+            (await enumerator.MoveNextAsync()).ShouldBeTrue();
+            enumerator.Current.ShouldBe([(byte)i]);
+        }
+        BleQueueOverflowException exception = await Should.ThrowAsync<BleQueueOverflowException>(() =>
+            enumerator.MoveNextAsync().AsTask()
+        );
+        exception.Capacity.ShouldBe(1000);
+        (await later.FirstAsync(Token)).ShouldBe([42]);
+    }
+
+    [Fact]
+    public async Task AConfiguredQueue_IsUsedByStreamsThatDoNotBringTheirOwn()
+    {
+        await using BleAdapter adapter = await OpenAsync(queues =>
+            queues.Notifications = new QueueOptions(2, QueueFullMode.DropOldest)
+        );
+        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
+        using NotificationStream<byte[]> configured = measurement.Subscribe();
+        using NotificationStream<byte[]> own = measurement.Subscribe(new QueueOptions(3, QueueFullMode.DropNewest));
+        await measurement.EnableNotificationsAsync(Token);
+
+        for (byte value = 1; value <= 4; value++)
+            await NotifyAsync(central, value);
+
+        // Ends the streams after what they kept
+        await measurement.DisableNotificationsAsync(Token);
+        (await KeptAsync(configured)).ShouldBe([3, 4]);
+        (await KeptAsync(own)).ShouldBe([1, 2, 3]);
+
+        static async Task<List<byte>> KeptAsync(NotificationStream<byte[]> stream)
+        {
+            List<byte> kept = [];
+            await Should.ThrowAsync<InvalidOperationException>(async () =>
+            {
+                await foreach (byte[] value in stream.WithCancellation(Token))
+                    kept.Add(value[0]);
+            });
+            return kept;
+        }
+    }
+
+    [Fact]
     public async Task ATypedStream_DecodesTheValues()
     {
         await using BleAdapter adapter = await OpenAsync();
@@ -290,10 +347,13 @@ public sealed class NotificationTests
     }
 
     /// <summary> Opens the mock adapter with one peripheral that hosts a notifying characteristic and advertises </summary>
-    private async Task<BleAdapter> OpenAsync()
+    private async Task<BleAdapter> OpenAsync(Action<BleQueueDefaults>? configureQueues = null)
     {
         var manager = new BleManager(
             builder =>
+            {
+                if (configureQueues is not null)
+                    builder.ConfigureQueues(configureQueues);
                 builder.AddMock(options =>
                     options.AddPeripheral(
                         async (peripheral, _) =>
@@ -308,7 +368,8 @@ public sealed class NotificationTests
                             _peripheral.SetResult((peripheral, set));
                         }
                     )
-                ),
+                );
+            },
             timeProvider: _time
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
