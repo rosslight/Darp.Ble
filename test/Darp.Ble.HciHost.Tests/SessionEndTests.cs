@@ -231,6 +231,8 @@ public sealed class SessionEndTests
         _time.Run(Timeout);
         await Should.ThrowAsync<BleException>(sent.WithWatchdog());
         await adapter.DisposeAsync().AsTask().WithWatchdog();
+        // The log comes last, after everyone was told
+        await Watchdog.UntilAsync(() => logs.Entries.Any(entry => entry.EventId.Name is "ControllerLost"));
 
         logs.Entries.Where(entry => entry.EventId.Name is "ControllerLost")
             .ShouldHaveSingleItem()

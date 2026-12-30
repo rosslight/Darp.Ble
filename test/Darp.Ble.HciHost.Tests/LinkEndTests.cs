@@ -198,6 +198,7 @@ public sealed class LinkEndTests
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        using var unplug = new Unplug(controller);
         await new FakeCentral(controller, 1).ConnectAsync();
         await new FakeCentral(controller, 2).ConnectAsync();
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.First();

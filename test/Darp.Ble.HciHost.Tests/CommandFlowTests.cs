@@ -217,23 +217,24 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        using var pause = new AnswerPause();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, pause.Logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
         Task<HciStatusResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-        using var secondHasStarted = new ManualResetEventSlim();
-        // Gets the answer after the command
-        using IDisposable subscription = device.Host.Subscribe(new BlockingSink(secondHasStarted));
+        pause.Arm();
         controller.StartRecording();
 
         Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("00052000"));
         await first.WaitAsync(Watchdog, Token);
+        await pause.Reached.WithWatchdog();
         Task second = SetEventMaskAsync(device);
         // The fake transport records commands as they are sent, so this needs no wait
         int sentBeforeRoom = controller.Commands.Count;
-        secondHasStarted.Set();
+        answer.IsCompleted.ShouldBeFalse();
+        pause.GoOn();
         await answer;
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
         await second.WaitAsync(Watchdog, Token);
@@ -323,22 +324,24 @@ public sealed class CommandFlowTests
     {
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, loggerFactory: null);
+        using var pause = new AnswerPause();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, time, pause.Logger);
         await device.Host.ResetAsync(Token);
         controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
         controller.Hold(HciOpCode.HCI_Set_Event_Mask);
         Task<HciStatusResult> first = SetRandomAddressAsync(device, 1);
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-        using var secondHasStarted = new ManualResetEventSlim();
-        using IDisposable subscription = device.Host.Subscribe(new BlockingSink(secondHasStarted));
+        pause.Arm();
         // The setup sent this command too
         controller.StartRecording();
 
         Task answer = controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
         await first.WaitAsync(Watchdog, Token);
+        await pause.Reached.WithWatchdog();
         Task second = SetEventMaskAsync(device);
-        secondHasStarted.Set();
+        answer.IsCompleted.ShouldBeFalse();
+        pause.GoOn();
         await answer;
         await controller.WaitForCommandAsync(HciOpCode.HCI_Set_Event_Mask).WaitAsync(Watchdog, Token);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("00010C00"));
@@ -484,10 +487,38 @@ public sealed class CommandFlowTests
             Token
         );
 
-    private sealed class BlockingSink(ManualResetEventSlim goOn) : IMessageSink<HciCommandCompleteEvent>
+    /// <summary> Holds the host back at the trace of an answer: its command ended, but the host is not done with it </summary>
+    private sealed class AnswerPause : IDisposable
     {
-        private readonly ManualResetEventSlim _goOn = goOn;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _goOn = new();
+        private volatile bool _isArmed;
 
-        public void Publish(in HciCommandCompleteEvent message) => _goOn.Wait(Watchdog, CancellationToken.None);
+        public AnswerPause() => Logger = new RecordingLoggerFactory(OnLog);
+
+        public RecordingLoggerFactory Logger { get; }
+
+        /// <summary> Completes once the host is held back </summary>
+        public Task Reached => _reached.Task;
+
+        /// <summary> The next answer is the one to hold the host at </summary>
+        public void Arm() => _isArmed = true;
+
+        public void GoOn() => _goOn.Set();
+
+        public void Dispose()
+        {
+            Logger.Dispose();
+            _goOn.Dispose();
+        }
+
+        private void OnLog(RecordingLoggerFactory.Entry entry)
+        {
+            if (!_isArmed || !entry.Message.Contains("COMMAND_COMPLETE", StringComparison.Ordinal))
+                return;
+            _isArmed = false;
+            _reached.TrySetResult();
+            _goOn.Wait(Watchdog, CancellationToken.None);
+        }
     }
 }
