@@ -27,6 +27,8 @@ internal sealed class MockLink
     private Action? _failOutstanding;
     private bool _down;
 
+    private readonly TaskCompletionSource _setStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public MockLink(
         MockCentralDriver central,
         IConnectionSink centralSink,
@@ -64,6 +66,15 @@ internal sealed class MockLink
                 return _down;
         }
     }
+
+    /// <summary>
+    /// Completes once the advertising set the central came through reported that it stopped. The peripheral knows the central
+    /// before that, and must not end the link earlier: the set would take itself for advertising and not start again
+    /// </summary>
+    public Task SetStopped => _setStopped.Task;
+
+    /// <summary> The set reported that it stopped </summary>
+    public void OnSetStopped() => _setStopped.TrySetResult();
 
     /// <summary> The central's side </summary>
     public MockConnectionDriver Central { get; }

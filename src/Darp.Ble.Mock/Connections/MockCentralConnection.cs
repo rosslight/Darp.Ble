@@ -22,9 +22,9 @@ internal sealed class MockCentralConnection(MockLink link, BleAddress address) :
         return ValueTask.CompletedTask;
     }
 
-    public Task DisconnectAsync()
+    public async Task DisconnectAsync()
     {
+        await _link.SetStopped.ConfigureAwait(false);
         _link.DisconnectFromPeripheral();
-        return Task.CompletedTask;
     }
 }
