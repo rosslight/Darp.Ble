@@ -274,6 +274,44 @@ public sealed class HardwareTests
     }
 
     /// <summary>
+    /// A connect that was cancelled while Windows worked on it leaves nothing behind that holds the link of the next one. The
+    /// delays cover the moments at which Windows creates its objects
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(10)]
+    [InlineData(20)]
+    [InlineData(50)]
+    [InlineData(100)]
+    public async Task Windows_LetsTheNextLinkGo_AfterACancelledConnect(int milliseconds)
+    {
+        await using BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        await HostAsync(dongle, ServiceUuid, [42]);
+        await using AdvertisingSet set = await AdvertiseAsync(dongle, 8);
+        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 8));
+        int collections = GC.CollectionCount(0);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        cancel.CancelAfter(TimeSpan.FromMilliseconds(milliseconds));
+        await Should.ThrowAsync<OperationCanceledException>(async () =>
+        {
+            await using ConnectedPeripheral unexpected = await windows.Central.ConnectAsync(
+                heard.Address,
+                cancellationToken: cancel.Token
+            );
+        });
+
+        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
+        await (await FindValueAsync(connection)).ReadAsync(Token);
+        ConnectedCentral central = dongle.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        await connection.DisconnectAsync(Token);
+
+        await LinkEndsAsync(central, collections);
+    }
+
+    /// <summary>
     /// Nothing ends a read that Windows has before its answer: Windows keeps it and the link until it gives up, also once the
     /// session is released. The connection and the adapter wait for that and report the end when it is true
     /// </summary>
