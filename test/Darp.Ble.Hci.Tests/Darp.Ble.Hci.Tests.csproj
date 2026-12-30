@@ -4,6 +4,8 @@
     <LangVersion>13</LangVersion>
     <OutputType>Exe</OutputType>
     <IsTestProject>true</IsTestProject>
+    <!-- For the source generated calls of the pseudo terminal -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.MTP">

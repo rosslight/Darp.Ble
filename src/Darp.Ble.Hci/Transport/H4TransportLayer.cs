@@ -19,12 +19,11 @@ public readonly ref struct HciPacket(HciPacketType packetType, ReadOnlySpan<byte
 }
 
 /// <summary> A transport layer which sends HCI packets via a <see cref="SerialPort"/> </summary>
-/// <param name="portName"> The name of the serial port </param>
-/// <param name="logger"> An optional logger </param>
-public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>? logger) : ITransportLayer
+public sealed class H4TransportLayer : ITransportLayer
 {
-    private readonly ILogger<H4TransportLayer>? _logger = logger;
-    private readonly SerialPort _serialPort = new(portName);
+    private readonly ILogger<H4TransportLayer>? _logger;
+    private readonly Func<Stream> _open;
+    private readonly Action _close;
 
     // Each packet is serialized into a pooled array when it is queued, so the caller may reuse its buffers at once
     private readonly Channel<(byte[] Bytes, int Length)> _txQueue = Channel.CreateUnbounded<(byte[], int)>(
@@ -35,12 +34,41 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
     // Set once disposal started; the loops then end without reporting a failure
     private bool _isDisposing;
 
-    // Both loops fail when the port breaks; only the first reports it
-    private int _isFaulted;
+    // Set by the first that ends the transport: a loop that fails, which reports it, or the disposal. Only that one closes
+    // the port, so a disposal from inside the report does not wait for a close that may never return
+    private int _isEnding;
 
     // The loops, set once by InitializeAsync; disposal waits for them
     private Task? _rxTask;
     private Task? _txTask;
+
+    /// <summary> Initializes a new transport. The port opens with <see cref="InitializeAsync"/> </summary>
+    /// <param name="portName"> The name of the serial port </param>
+    /// <param name="logger"> An optional logger </param>
+    public H4TransportLayer(string portName, ILogger<H4TransportLayer>? logger)
+    {
+#pragma warning disable CA2000 // Closed with the transport
+        var port = new SerialPort(portName);
+#pragma warning restore CA2000
+        _open = () =>
+        {
+            port.Open();
+            return port.BaseStream;
+        };
+        _close = port.Close;
+        _logger = logger;
+    }
+
+    /// <summary> Initializes a new transport on any stream, so tests need no serial port </summary>
+    /// <param name="open"> Opens the port. Called once </param>
+    /// <param name="close"> Closes the port, which ends its pending reads and writes. Called at most once </param>
+    /// <param name="logger"> An optional logger </param>
+    internal H4TransportLayer(Func<Stream> open, Action close, ILogger<H4TransportLayer>? logger)
+    {
+        _open = open;
+        _close = close;
+        _logger = logger;
+    }
 
     private CancellationToken StopToken => _cancelSource.Token;
 
@@ -53,41 +81,59 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
     {
         if (_txTask is not null || _rxTask is not null)
             throw new InvalidOperationException("Initialization can only be done once");
-        _serialPort.Open();
-        _txTask = Task.Run(() => RunTx(onError), cancellationToken);
-        _rxTask = Task.Run(() => RunRx(onReceived, onError), cancellationToken);
+        Stream stream = _open();
+        // The loops wait until both are stored: one may fail at once, and a disposal from inside its report waits for them
+        var stored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _txTask = Task.Run(() => RunTx(stored.Task, stream, onError), cancellationToken);
+        _rxTask = Task.Run(() => RunRx(stored.Task, stream, onReceived, onError), cancellationToken);
+        stored.SetResult();
         return ValueTask.CompletedTask;
     }
 
     private void ReportTransportFailure(Exception exception, string direction, Action<Exception> onError)
     {
-        if (Interlocked.Exchange(ref _isFaulted, 1) != 0)
+        if (Interlocked.Exchange(ref _isEnding, 1) != 0)
             return;
 
-        _logger?.LogH4TransportWithError(exception, direction, exception.Message);
+        // The host has to learn about the failure whatever else goes wrong here: the app's logger may throw, and closing
+        // the port of a device that was unplugged may never return, so that comes last
         try
         {
-            _cancelSource.Cancel();
+            if (exception is InvalidH4PacketTypeException invalid)
+                _logger?.LogPacketReceivingUnknownPacket((byte)invalid.Type, invalid.Remaining);
+            _logger?.LogH4TransportWithError(exception, direction, exception.Message);
         }
-        catch
+        finally
         {
-            // Ignore cancellation errors while reporting a fatal transport failure
+            try
+            {
+                // Throws only what a callback on the token throws; those of the loops and of the serial port do not
+                _cancelSource.Cancel();
+                onError(exception);
+            }
+            finally
+            {
+                ClosePort();
+            }
         }
-
-        try
-        {
-            _serialPort.Close();
-        }
-        catch
-        {
-            // Ignore close errors while reporting a fatal transport failure
-        }
-
-        onError(exception);
     }
 
-    private async Task RunTx(Action<Exception> onError)
+    /// <summary> Closes the port, which interrupts pending reads and writes; on Windows they do not honor the token </summary>
+    private void ClosePort()
     {
+        try
+        {
+            _close();
+        }
+        catch
+        {
+            // The port is given up either way
+        }
+    }
+
+    private async Task RunTx(Task start, Stream stream, Action<Exception> onError)
+    {
+        await start.ConfigureAwait(false);
         try
         {
             while (!StopToken.IsCancellationRequested)
@@ -95,7 +141,7 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
                 (byte[] bytes, int length) = await _txQueue.Reader.ReadAsync(StopToken).ConfigureAwait(false);
                 try
                 {
-                    await _serialPort.BaseStream.WriteAsync(bytes.AsMemory(0, length), StopToken).ConfigureAwait(false);
+                    await stream.WriteAsync(bytes.AsMemory(0, length), StopToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -116,20 +162,13 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
 #pragma warning restore CA1031
     }
 
-    private async Task RunRx(Action<HciPacket> onReceived, Action<Exception> onError)
+    private async Task RunRx(Task start, Stream stream, Action<HciPacket> onReceived, Action<Exception> onError)
     {
+        await start.ConfigureAwait(false);
         try
         {
-            var reader = new H4PacketReader(_serialPort.BaseStream);
-            try
-            {
-                await reader.RunAsync(onReceived, StopToken).ConfigureAwait(false);
-            }
-            catch (InvalidH4PacketTypeException e)
-            {
-                _logger?.LogPacketReceivingUnknownPacket((byte)e.Type, e.Remaining);
-                throw;
-            }
+            var reader = new H4PacketReader(stream);
+            await reader.RunAsync(onReceived, StopToken).ConfigureAwait(false);
         }
 #pragma warning disable CA1031
         catch (Exception e)
@@ -172,24 +211,14 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
         _isDisposing = true;
         // Cancel the token first to signal cancellation
         await _cancelSource.CancelAsync().ConfigureAwait(false);
-        // Close the serial port to interrupt any pending read/write operations
-        // (on Windows they do not honor the cancel token)
-        try
-        {
-            _serialPort.Close();
-        }
-        catch
-        {
-            // Ignore errors during close
-        }
-        // Wait for tasks to complete after port is closed
+        if (Interlocked.Exchange(ref _isEnding, 1) == 0)
+            ClosePort();
+        // Wait for the loops; after a failure the one that reports it closes the port at its end
         if (_rxTask is not null)
             await _rxTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (_txTask is not null)
             await _txTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         _cancelSource.Dispose();
-        // Dispose of the serial port and complete the writer
-        _serialPort.Dispose();
         _txQueue.Writer.TryComplete();
         // Packets that were never written still hold pooled arrays
         while (_txQueue.Reader.TryRead(out (byte[] Bytes, int Length) unsent))
