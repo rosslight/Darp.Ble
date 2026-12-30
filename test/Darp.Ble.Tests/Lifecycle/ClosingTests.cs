@@ -67,6 +67,7 @@ public sealed class ClosingTests
     [Fact]
     public async Task AHandler_CanCloseItsAdapter_WhileOthersWaitForTheHandlerToo()
     {
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using MockHost mock = await MockHost.HostAsync(host =>
@@ -74,6 +75,8 @@ public sealed class ClosingTests
             var service = new LocalGattServiceBuilder(MockHost.ServiceUuid);
             service.AddCharacteristic(0xFFF1, GattProperty.WriteWithoutResponse, onWrite: async (_, _, _) =>
             {
+                // Closing ends the link, which would fail a write that has not returned yet
+                await written.Task;
                 await host.DisposeAsync();
                 closed.SetResult();
                 await release.Task;
@@ -84,6 +87,7 @@ public sealed class ClosingTests
         RemoteGattCharacteristic characteristic = await mock.ConnectToCharacteristicAsync();
 
         await characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token);
+        written.SetResult();
 
         await closed.Task.WithWatchdog();
         mock.Host.Closed.IsCompleted.ShouldBeTrue();
