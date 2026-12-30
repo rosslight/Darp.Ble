@@ -8,10 +8,22 @@ using Windows.Devices.Bluetooth.GenericAttributeProfile;
 
 namespace Darp.Ble.WinRT.Gatt;
 
+/// <summary>
+/// Goes on with a new native object once the peer's services changed and it was discovered again. Notifications stay with
+/// the object they were enabled through: enabling them again brings them to the new one
+/// </summary>
 internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 {
     private readonly WinRTConnectionDriver _connection;
-    private readonly GattCharacteristic _characteristic;
+
+    // Replaced once the services changed
+    private GattCharacteristic _characteristic;
+
+    // The one whose values count, with the handler attached; null until notifications are enabled
+    private GattCharacteristic? _heard;
+
+    // The discovery of the services after which notifications were turned on
+    private int _enabledAfter;
 
     public WinRTRemoteCharacteristic(WinRTConnectionDriver connection, GattCharacteristic characteristic)
     {
@@ -19,22 +31,28 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
         _characteristic = characteristic;
         Uuid = BleUuid.FromGuid(characteristic.Uuid, inferType: true);
         Properties = WinRTMapping.ToProperties(characteristic.CharacteristicProperties);
-        // Before any CCCD write, so a value the peer sends right after enabling is not lost
-        _characteristic.ValueChanged += OnValueChanged;
     }
 
     public BleUuid Uuid { get; }
 
-    public GattProperty Properties { get; }
+    public GattProperty Properties { get; private set; }
 
-    /// <summary> Windows does not tell, so enabling notifications again does nothing here </summary>
-    public bool NotificationsMayBeOff => false;
+    /// <summary> After a new discovery of the services, as they may have changed </summary>
+    public bool NotificationsMayBeOff => _enabledAfter != _connection.ServiceDiscoveries;
+
+    /// <summary> Goes on with the object of a later discovery, as the earlier one may be closed </summary>
+    public void Renew(GattCharacteristic characteristic)
+    {
+        _characteristic = characteristic;
+        Properties = WinRTMapping.ToProperties(characteristic.CharacteristicProperties);
+    }
 
     public async Task<byte[]> ReadAsync(GattRequest request)
     {
-        _connection.ThrowIfGone(this, Uuid);
-        GattReadResult result = await NativeCall
-            .RunAsync(request, () => _characteristic.ReadValueAsync(BluetoothCacheMode.Uncached))
+        GattReadResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+                NativeCall.RunAsync(request, () => _characteristic.ReadValueAsync(BluetoothCacheMode.Uncached))
+            )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "read");
         return result.Value.ToArray();
@@ -42,10 +60,14 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
 
     public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
     {
-        _connection.ThrowIfGone(this, Uuid);
-        GattWriteResult result = await NativeCall
-            .RunAsync(request, () =>
-                _characteristic.WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithResponse)
+        GattWriteResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+                NativeCall.RunAsync(request, () =>
+                    _characteristic.WriteValueWithResultAsync(
+                        value.ToArray().AsBuffer(),
+                        GattWriteOption.WriteWithResponse
+                    )
+                )
             )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write");
@@ -61,38 +83,49 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
         CancellationToken connectionClosed
     )
     {
-        _connection.ThrowIfGone(this, Uuid);
         cancellationToken.ThrowIfCancellationRequested();
-        GattWriteResult result = await _characteristic
-            .WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithoutResponse)
-            .AsTask()
+        GattWriteResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+                _characteristic
+                    .WriteValueWithResultAsync(value.ToArray().AsBuffer(), GattWriteOption.WriteWithoutResponse)
+                    .AsTask()
+            )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write without response");
     }
 
     public async Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request)
     {
-        _connection.ThrowIfGone(this, Uuid);
-        GattDescriptorsResult result = await NativeCall
-            .RunAsync(request, () => _characteristic.GetDescriptorsAsync(BluetoothCacheMode.Uncached))
+        GattCharacteristic characteristic = _characteristic;
+        GattDescriptorsResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+                NativeCall.RunAsync(request, () => characteristic.GetDescriptorsAsync(BluetoothCacheMode.Uncached))
+            )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "discover descriptors");
-        return _connection.WrapDescriptors(this, result.Descriptors);
+        return _connection.WrapDescriptors(this, characteristic, result.Descriptors);
     }
 
     public async Task SetNotificationsAsync(bool enabled, GattRequest request)
     {
-        _connection.ThrowIfGone(this, Uuid);
-        GattWriteResult result = await NativeCall
-            .RunAsync(request, () =>
-                _characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
-                    enabled
-                        ? GattClientCharacteristicConfigurationDescriptorValue.Notify
-                        : GattClientCharacteristicConfigurationDescriptorValue.None
-                )
-            )
+        int discoveries = _connection.ServiceDiscoveries;
+        GattWriteResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+            {
+                // Before the CCCD write, so a value the peer sends right after enabling is not lost
+                if (enabled)
+                    Listen();
+                return NativeCall.RunAsync(request, () =>
+                    _characteristic.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
+                        enabled
+                            ? GattClientCharacteristicConfigurationDescriptorValue.Notify
+                            : GattClientCharacteristicConfigurationDescriptorValue.None
+                    )
+                );
+            })
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "write the CCCD");
+        _enabledAfter = discoveries;
     }
 
     private void OnValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
@@ -102,5 +135,29 @@ internal sealed class WinRTRemoteCharacteristic : IRemoteCharacteristicDriver
             _connection.Sink.OnNotification(this, args.CharacteristicValue.ToArray());
     }
 
-    public void Detach() => _characteristic.ValueChanged -= OnValueChanged;
+    /// <summary> Only one object has the handler, as Windows may report a value on several </summary>
+    private void Listen()
+    {
+        if (_characteristic.Equals(_heard))
+            return;
+        Detach();
+        _characteristic.ValueChanged += OnValueChanged;
+        _heard = _characteristic;
+    }
+
+    public void Detach()
+    {
+        GattCharacteristic? heard = _heard;
+        _heard = null;
+        if (heard is null)
+            return;
+        try
+        {
+            heard.ValueChanged -= OnValueChanged;
+        }
+        catch (ObjectDisposedException)
+        {
+            // Windows closed it when the peer's services changed, so it reports nothing anymore
+        }
+    }
 }

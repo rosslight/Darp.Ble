@@ -7,26 +7,28 @@ using Windows.Devices.Bluetooth.GenericAttributeProfile;
 namespace Darp.Ble.WinRT.Gatt;
 
 internal sealed class WinRTRemoteService(WinRTConnectionDriver connection, GattDeviceService service)
-    : IRemoteServiceDriver,
-        IDisposable
+    : IRemoteServiceDriver
 {
-#pragma warning disable CA2213 // The connection owns its services, not the other way round
     private readonly WinRTConnectionDriver _connection = connection;
-#pragma warning restore CA2213
-    private readonly GattDeviceService _service = service;
+
+    // Replaced once the services changed. The connection owns it
+    private GattDeviceService _service = service;
 
     public BleUuid Uuid { get; } = BleUuid.FromGuid(service.Uuid, inferType: true);
 
     /// <summary> One Windows call; Windows reads the pages itself, so an abandoned request cannot stop between them </summary>
     public async Task<IReadOnlyList<IRemoteCharacteristicDriver>> DiscoverCharacteristicsAsync(GattRequest request)
     {
-        _connection.ThrowIfGone(this, Uuid);
-        GattCharacteristicsResult result = await NativeCall
-            .RunAsync(request, () => _service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached))
+        GattDeviceService native = _service;
+        GattCharacteristicsResult result = await _connection
+            .CallAsync(this, Uuid, () =>
+                NativeCall.RunAsync(request, () => native.GetCharacteristicsAsync(BluetoothCacheMode.Uncached))
+            )
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "discover characteristics");
-        return _connection.WrapCharacteristics(this, result.Characteristics);
+        return _connection.WrapCharacteristics(this, native, result.Characteristics);
     }
 
-    public void Dispose() => _service.Dispose();
+    /// <summary> Goes on with the object of a later discovery, as the earlier one may be closed </summary>
+    public void Renew(GattDeviceService service) => _service = service;
 }

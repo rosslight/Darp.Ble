@@ -29,6 +29,9 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
     private readonly AttributeWrappers<GattCharacteristic, WinRTRemoteCharacteristic> _characteristics;
     private readonly AttributeWrappers<GattDescriptor, WinRTRemoteDescriptor> _descriptors;
     private readonly FoundAttributes _found = new();
+
+    // How often the peer's services changed since the connect, or a closed object said so. Objects found before are replaced
+    private int _serviceChanges;
     private bool _accessGranted;
     private int _ended;
 
@@ -37,21 +40,30 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
         _device = device;
         _session = session;
         _sink = sink;
-        // A service that arrives after the end is released; the others hold nothing to release
+        // Only a service holds something to release
         _services = new(
             _found,
             s => (s.AttributeHandle, s.Uuid),
             s => new WinRTRemoteService(this, s),
+            (service, s) => service.Renew(s),
             s => s.Dispose()
         );
         _characteristics = new(
             _found,
             c => (c.AttributeHandle, c.Uuid),
             c => new WinRTRemoteCharacteristic(this, c),
-            _ => { }
+            (characteristic, c) => characteristic.Renew(c),
+            release: null
         );
-        _descriptors = new(_found, d => (d.AttributeHandle, d.Uuid), d => new WinRTRemoteDescriptor(this, d), _ => { });
+        _descriptors = new(
+            _found,
+            d => (d.AttributeHandle, d.Uuid),
+            d => new WinRTRemoteDescriptor(this, d),
+            (descriptor, d) => descriptor.Renew(d),
+            release: null
+        );
         _device.ConnectionStatusChanged += OnConnectionStatusChanged;
+        _device.GattServicesChanged += OnServicesChanged;
         _session.SessionStatusChanged += OnSessionStatusChanged;
         _session.MaxPduSizeChanged += OnMaxPduSizeChanged;
         // The link may have ended before the handlers were attached
@@ -63,6 +75,9 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
     }
 
     public IConnectionSink Sink => _sink;
+
+    /// <summary> How often the services were discovered </summary>
+    public int ServiceDiscoveries { get; private set; }
 
     /// <summary>
     /// Waits briefly for the MTU Windows exchanges itself, about 0.2 s after the session is active, so the connection
@@ -98,7 +113,10 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
             .RunAsync(request, () => _device.GetGattServicesAsync(BluetoothCacheMode.Uncached))
             .ConfigureAwait(false);
         ThrowIfFailed(result.Status, result.ProtocolError, "discover services");
-        return _services.Wrap(result.Services) ?? throw Ended();
+        IReadOnlyList<WinRTRemoteService> services = _services.Wrap(result.Services, source: _serviceChanges)
+            ?? throw Ended();
+        ServiceDiscoveries++;
+        return services;
     }
 
     /// <summary> Windows asks the user once whether the app may use the device </summary>
@@ -116,30 +134,48 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
         _accessGranted = true;
     }
 
-    /// <summary> Wraps discovered characteristics; their wrappers receive the notifications </summary>
+    /// <summary> Wraps the characteristics discovered through an object of their service; their wrappers receive the notifications </summary>
     public IReadOnlyList<WinRTRemoteCharacteristic> WrapCharacteristics(
         WinRTRemoteService service,
+        GattDeviceService source,
         IReadOnlyList<GattCharacteristic> characteristics
-    ) => _characteristics.Wrap(characteristics, service) ?? throw Ended();
+    ) => _characteristics.Wrap(characteristics, source, service) ?? throw Ended();
 
-    /// <summary> Wraps discovered descriptors </summary>
+    /// <summary> Wraps the descriptors discovered through an object of their characteristic </summary>
     public IReadOnlyList<WinRTRemoteDescriptor> WrapDescriptors(
         WinRTRemoteCharacteristic characteristic,
+        GattCharacteristic source,
         IReadOnlyList<GattDescriptor> descriptors
-    ) => _descriptors.Wrap(descriptors, characteristic) ?? throw Ended();
+    ) => _descriptors.Wrap(descriptors, source, characteristic) ?? throw Ended();
 
     /// <summary> Whether a wrapper still stands for an attribute, as far as the last discoveries tell </summary>
     public bool IsFound(object attribute) => _found.Contains(attribute);
 
-    /// <summary> Keeps an object of an earlier discovery from reaching what took over its handle </summary>
-    /// <exception cref="GattException"> A later discovery no longer found the attribute (<see cref="GattErrorKind.NotFound"/>) </exception>
-    public void ThrowIfGone(object attribute, BleUuid uuid)
+    /// <summary>
+    /// Runs a Windows call on the object a wrapper has. An object of an earlier discovery must not reach what took over its
+    /// handle, and Windows closes such objects when the peer changes its services
+    /// </summary>
+    /// <exception cref="GattException"> The attribute has to be discovered again (<see cref="GattErrorKind.NotFound"/>): a later discovery no longer found it, or Windows closed its object </exception>
+    public async Task<T> CallAsync<T>(object attribute, BleUuid uuid, Func<Task<T>> call)
     {
         if (!IsFound(attribute))
             throw new GattException(
                 GattErrorKind.NotFound,
                 $"The peer's services changed and {uuid} is no longer where it was; discover it again"
             );
+        try
+        {
+            return await call().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Counts as a change, so the next discovery replaces the object, whatever Windows reported
+            Interlocked.Increment(ref _serviceChanges);
+            throw new GattException(
+                GattErrorKind.NotFound,
+                $"The peer's services changed and Windows closed {uuid}; discover the services again, and what is needed of them"
+            );
+        }
     }
 
     /// <summary> A discovery Windows answered after this connection ended; the core reports the end instead </summary>
@@ -150,6 +186,11 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
         if (sender.ConnectionStatus is BluetoothConnectionStatus.Disconnected)
             LinkDown(DisconnectReason.RemoteRequest);
     }
+
+    // Without a change, the objects of a new discovery are released and the earlier ones go on. That assumes two things
+    // Windows' documentation does not say: releasing the new objects leaves the earlier ones usable, and this event comes
+    // before the discovery that follows a change. If one is wrong, a call meets a closed object, which CallAsync reports
+    private void OnServicesChanged(BluetoothLEDevice sender, object args) => Interlocked.Increment(ref _serviceChanges);
 
     private void OnMaxPduSizeChanged(GattSession sender, object args) => _sink.OnMtuChanged(sender.MaxPduSize);
 
@@ -205,11 +246,12 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
         Interlocked.Exchange(ref _ended, 1);
         List<Exception> failures = [];
         Run(() => _device.ConnectionStatusChanged -= OnConnectionStatusChanged);
+        Run(() => _device.GattServicesChanged -= OnServicesChanged);
         Run(() => _session.SessionStatusChanged -= OnSessionStatusChanged);
         Run(() => _session.MaxPduSizeChanged -= OnMaxPduSizeChanged);
-        foreach (WinRTRemoteCharacteristic characteristic in _characteristics.End())
+        foreach (WinRTRemoteCharacteristic characteristic in _characteristics.End().Wrappers)
             Run(characteristic.Detach);
-        foreach (WinRTRemoteService service in _services.End())
+        foreach (GattDeviceService service in _services.End().Natives)
             Run(service.Dispose);
         Run(() => _session.MaintainConnection = false);
         Run(_session.Dispose);
