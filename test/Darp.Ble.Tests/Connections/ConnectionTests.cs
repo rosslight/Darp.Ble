@@ -2,6 +2,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -73,7 +74,8 @@ public sealed class ConnectionTests
             cancellationToken: Token
         );
 
-        await adapter.DisposeAsync();
+        // Closing waits for the requests of the connection, and there are none
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
 
         connection.Disconnected.IsCompleted.ShouldBeTrue();
         (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);

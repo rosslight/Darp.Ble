@@ -1,6 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Gatt;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
@@ -39,6 +40,71 @@ public sealed class MockRangeTests
         range.IsInRange.ShouldBeFalse();
         (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
         (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+    }
+
+    /// <summary> The simulated peripheral answers without a link, so nothing but the connection refuses the read. The many streams make its end take long </summary>
+    [Fact]
+    public async Task WhoeverSawThePeripheralLeave_CannotReadFromItAnyMore()
+    {
+        for (var round = 0; round < 10; round++)
+        {
+            var range = new MockRange();
+            var level = new LocalGattServiceBuilder(BleUuid.FromUInt16(0x180F));
+            level.AddCharacteristic(BleUuid.FromUInt16(0x2A19), GattProperty.Notify);
+            var sensor = new TaskCompletionSource<AdvertisingSet>();
+            var manager = new BleManager(
+                builder =>
+                    builder.AddMock(options =>
+                        options.AddPeripheral(
+                            async (device, _) =>
+                            {
+                                await device.Peripheral.AddServiceAsync(level, Token);
+                                sensor.SetResult(await device.Broadcaster.StartAdvertisingAsync(SensorData, Interval));
+                            },
+                            "Sensor",
+                            range: range
+                        )
+                    ),
+                timeProvider: _time
+            );
+            await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+            ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
+                (await sensor.Task).RandomAddress,
+                cancellationToken: Token
+            );
+            RemoteGattCharacteristic name = await FindAsync(connection, 0x1800, 0x2A00);
+            RemoteGattCharacteristic notifying = await FindAsync(connection, 0x180F, 0x2A19);
+            NotificationStream<byte[]>[] streams = [.. Enumerable.Range(0, 2_000).Select(_ => notifying.Subscribe())];
+            Task<byte[]> later = ReadOnceLostAsync(connection, name);
+
+            range.Leave();
+
+            (await Should.ThrowAsync<BleDisconnectedException>(later.WithWatchdog())).Info.Reason.ShouldBe(
+                DisconnectReason.LinkLost
+            );
+            foreach (NotificationStream<byte[]> stream in streams)
+                stream.Dispose();
+        }
+    }
+
+    private static async Task<byte[]> ReadOnceLostAsync(
+        ConnectedPeripheral connection,
+        RemoteGattCharacteristic characteristic
+    )
+    {
+        await connection.Disconnected.ConfigureAwait(false);
+        return await characteristic.ReadAsync(Token);
+    }
+
+    private static async Task<RemoteGattCharacteristic> FindAsync(
+        ConnectedPeripheral connection,
+        ushort service,
+        ushort characteristic
+    )
+    {
+        RemoteGattService found = await connection.DiscoverServiceAsync(BleUuid.FromUInt16(service), Token);
+        IReadOnlyList<RemoteGattCharacteristic> all = await found.DiscoverCharacteristicsAsync(Token);
+        return all.Single(candidate => candidate.Uuid == BleUuid.FromUInt16(characteristic));
     }
 
     [Fact]
