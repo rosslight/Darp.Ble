@@ -7,7 +7,8 @@ namespace Darp.Ble.Gap;
 
 /// <summary> An advertising set: what an adapter advertises, and how </summary>
 /// <remarks>
-/// Its operations run one at a time. Its state changes only after the backend accepted a change; a change that is refused leaves the set as it was.
+/// Its operations run one at a time. Its state changes only after the backend accepted a change.
+/// A change that is refused throws and is not undone: the set has the settings the backend took last.
 /// After a start or stop that failed, the backend may advertise or not, so every start stops the set first.
 /// A central that connects through the set stops it; with autoRestart the set starts again once no central is connected any more.
 /// A set the backend stopped because of an error, e.g. the radio turned off, stays stopped until it is started again
@@ -47,7 +48,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     // so a central that connected through it or an error ends it then too
     private bool _isChanging;
 
-    // The number of the restart that counts: an earlier one that still waits to try again ends, also once the set is stopped
+    // The number of the restart that counts: an earlier one that still waits ends, also once the app stops the set or changes
+    // the parameters while it advertises
     private int _lastRestart;
 
     // Set by disposal under the operations, so later calls fail
@@ -148,8 +150,10 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     /// <summary> Changes how the set advertises. Controllers reject this while advertising </summary>
     /// <param name="parameters"> The new parameters </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
+    /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the parameters apply </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
     /// <exception cref="InvalidOperationException"> The set advertises; use <see cref="SetAdvertisingParametersAndRestartAsync"/> </exception>
     /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
     public Task SetAdvertisingParametersAsync(
@@ -159,8 +163,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate(nameof(parameters));
-        return RunAsync(
-            async () =>
+        return ChangeAsync(
+            async closing =>
             {
                 if (IsAdvertising)
                 {
@@ -169,8 +173,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
                     );
                 }
                 // A start or stop that failed may have left the set on air
-                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-                await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
+                await StopCoreAsync(closing).ConfigureAwait(false);
+                await _driver.SetParametersAsync(parameters, closing).ConfigureAwait(false);
                 Parameters = parameters;
             },
             cancellationToken
@@ -178,11 +182,17 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Changes how the set advertises; a set that advertises is stopped first and started again afterwards </summary>
-    /// <remarks> A set that waits until no central is connected keeps waiting, and then starts with the new parameters </remarks>
+    /// <remarks>
+    /// When the parameters or the start are refused, the set is off and nothing is put back: call <see cref="StartAsync"/> to
+    /// start it. Calling this method again does not, as it only starts a set again that advertised.
+    /// A set that waits until no central is connected keeps waiting, and then starts with the parameters it has, also after a refusal
+    /// </remarks>
     /// <param name="parameters"> The new parameters </param>
-    /// <param name="cancellationToken"> Cancels the change; a set that advertised then still goes on as before, which the call waits for </param>
-    /// <returns> A task that completes once the parameters apply. When it fails, a set that advertised goes on as before; only when that fails too, which is logged, it may stay stopped </returns>
-    /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
+    /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
+    /// <returns> A task that completes once the parameters apply and a set that advertised does so again </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
+    /// <exception cref="BleException"> The backend did not take the parameters, or did not start with them; or the adapter is lost </exception>
     public Task SetAdvertisingParametersAndRestartAsync(
         AdvertisingParameters parameters,
         CancellationToken cancellationToken = default
@@ -190,28 +200,23 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate(nameof(parameters));
-        return RunAsync(
-            async () =>
+        return ChangeAsync(
+            async closing =>
             {
-                AdvertisingParameters previous = Parameters;
-                bool wasAdvertising;
                 lock (_lock)
                 {
-                    wasAdvertising = _isAdvertising;
-                    _isChanging = wasAdvertising;
+                    _isChanging = _isAdvertising;
+                    // An earlier restart is done, as the set advertises. It must not put the set back on air after a refusal
+                    if (_isAdvertising)
+                        _lastRestart++;
                 }
                 try
                 {
-                    await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-                    await _driver.SetParametersAsync(parameters, cancellationToken).ConfigureAwait(false);
+                    await StopCoreAsync(closing).ConfigureAwait(false);
+                    await _driver.SetParametersAsync(parameters, closing).ConfigureAwait(false);
                     Parameters = parameters;
                     if (IsChanging)
-                        await StartCoreAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch when (wasAdvertising)
-                {
-                    await TryAdvertiseAgainAsync(previous).ConfigureAwait(false);
-                    throw;
+                        await StartCoreAsync(closing).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -224,17 +229,22 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Changes the advertising data, also while advertising </summary>
-    /// <param name="data"> The new data </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
+    /// <remarks>
+    /// When the data are refused, a set that advertises stays on air. The controller may have discarded the earlier data too: the
+    /// set then sends none until it gets new ones, while <see cref="Data"/> still shows the earlier ones
+    /// </remarks>
+    /// <param name="data"> The new data; at most 31 bytes for a legacy type of advertising </param>
+    /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the data apply </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The data are too long for the set; nothing changed </exception>
     /// <exception cref="BleException"> The backend did not take the data, or the adapter is lost </exception>
     public Task SetAdvertisingDataAsync(AdvertisingData data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return RunAsync(
-            async () =>
+        return ChangeAsync(
+            async closing =>
             {
-                await _driver.SetDataAsync(data, cancellationToken).ConfigureAwait(false);
+                await _driver.SetDataAsync(data, closing).ConfigureAwait(false);
                 Data = data;
             },
             cancellationToken
@@ -242,17 +252,19 @@ public sealed class AdvertisingSet : IAsyncDisposable
     }
 
     /// <summary> Changes the scan response data, also while advertising </summary>
-    /// <param name="data"> The new data </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
+    /// <remarks> A refusal has the same effect as one of <see cref="SetAdvertisingDataAsync"/> </remarks>
+    /// <param name="data"> The new data; at most 31 bytes for a legacy type of advertising </param>
+    /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the data apply </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The data are too long for the set; nothing changed </exception>
     /// <exception cref="BleException"> The backend did not take the data, or the adapter is lost </exception>
     public Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return RunAsync(
-            async () =>
+        return ChangeAsync(
+            async closing =>
             {
-                await _driver.SetScanResponseDataAsync(data, cancellationToken).ConfigureAwait(false);
+                await _driver.SetScanResponseDataAsync(data, closing).ConfigureAwait(false);
                 ScanResponseData = data;
             },
             cancellationToken
@@ -262,7 +274,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <summary> Changes the address the set advertises with. Not while it advertises, as controllers refuse that or keep sending the earlier address </summary>
     /// <remarks> A set that waits until no central is connected keeps waiting, and then starts with the new address </remarks>
     /// <param name="address"> The new address </param>
-    /// <param name="cancellationToken"> Cancels the change </param>
+    /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the address applies </returns>
     /// <exception cref="InvalidOperationException"> The set advertises; stop it first </exception>
     /// <exception cref="NotSupportedException"> The adapter cannot set random addresses; see <see cref="BleAdapter.Capabilities"/> </exception>
@@ -271,8 +283,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(address);
         _broadcaster.Adapter.EnsureCanSetRandomAddress();
-        return RunAsync(
-            async () =>
+        return ChangeAsync(
+            async closing =>
             {
                 if (IsAdvertising)
                 {
@@ -281,8 +293,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
                     );
                 }
                 // A start or stop that failed may have left the set on air
-                await StopCoreAsync(cancellationToken).ConfigureAwait(false);
-                await _driver.SetRandomAddressAsync(address, cancellationToken).ConfigureAwait(false);
+                await StopCoreAsync(closing).ConfigureAwait(false);
+                await _driver.SetRandomAddressAsync(address, closing).ConfigureAwait(false);
             },
             cancellationToken
         );
@@ -506,31 +518,6 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _logger.LogAdvertisingStarted(RandomAddress);
     }
 
-    /// <summary> Undoes a failed change of the parameters of a set that advertised. A failure is only logged, as the caller throws the one of the change </summary>
-    /// <remarks> The caller cannot cancel it, as the set would stay off air; it ends when the set or its adapter closes </remarks>
-    private async Task TryAdvertiseAgainAsync(AdvertisingParameters previous)
-    {
-        try
-        {
-            // The change may have failed at the stop or at the start, so the set may be on air
-            await StopCoreAsync(_closing.Token).ConfigureAwait(false);
-            if (Parameters != previous)
-            {
-                await _driver.SetParametersAsync(previous, _closing.Token).ConfigureAwait(false);
-                Parameters = previous;
-            }
-            // Not when a central connected or the backend failed meanwhile, which ends the set as without the change
-            if (IsChanging)
-                await StartCoreAsync(_closing.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
-        catch (Exception e)
-        {
-            BeginRestart();
-            _logger.LogAdvertisingNotResumed(RandomAddress, e);
-        }
-    }
-
     /// <summary> Stops the set, unless the backend stopped it before and did not start it since </summary>
     private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
@@ -559,6 +546,23 @@ public sealed class AdvertisingSet : IAsyncDisposable
         if (wasAdvertising)
             _logger.LogAdvertisingStopped(RandomAddress);
     }
+
+    /// <summary> Runs a change of the settings to its end once it is its turn, as half a change would leave the set stopped; only closing the set ends it earlier </summary>
+    private Task ChangeAsync(Func<CancellationToken, Task> change, CancellationToken cancellationToken) =>
+        RunAsync(
+            async () =>
+            {
+                try
+                {
+                    await change(_closing.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+                {
+                    throw _broadcaster.Adapter.NotAdmitted(typeof(AdvertisingSet));
+                }
+            },
+            cancellationToken
+        );
 
     private async Task RunAsync(Func<Task> operation, CancellationToken cancellationToken)
     {

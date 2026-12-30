@@ -78,6 +78,19 @@ builder.AddSerialHciHost(options => options.CommandTimeout = TimeSpan.FromMinute
 
 A disconnect that the controller accepted may take the supervision timeout of the link and `CommandTimeout`. After that only the call fails; the connection counts as up, and you can try again.
 
+## When the controller refuses a change
+
+The call throws a `BleException` with the controller's status as `NativeCode`. The library assumes that an app that gets an exception decides itself what comes next, so it does not put earlier settings back or try again:
+
+| Refused | Afterwards |
+| --- | --- |
+| Parameters of an advertising set that advertises, or its start with them | The set is off until `StartAsync`; with `autoRestart` it also starts once the next central has left. `SetAdvertisingParametersAndRestartAsync` does not start a set that is off |
+| Advertising data or scan response data | The set stays on air. The controller may have discarded the earlier data too, so it may send none until you set data again |
+| Scan settings while scans run | Every running scan ends with the error, also those of other parts of the app. The next one runs with the earlier settings |
+| Scan settings that were set without a radio scan, also while `ConnectAsync` has paused the scans | `ConfigureAsync` has completed, and the scans end with the error once the radio is to scan. The new settings stay, so every scan fails until you set others |
+
+Intervals and scan windows outside the range of the specification, and data longer than 31 bytes on a legacy type of advertising, e.g. `AdvInd`, are not sent at all: the call throws an `ArgumentOutOfRangeException` and nothing changes.
+
 ## What the library expects of the controller
 
 It follows the Bluetooth Core Specification, and these points matter most:
@@ -89,6 +102,8 @@ It follows the Bluetooth Core Specification, and these points matter most:
 | Reports the end of a connection once, and nothing of it afterwards | A missing end is noticed at the next disconnect, or when the handle is used again. Later data can count for the next connection on the handle |
 | Gets what was sent to a connection before it gives its handle to another one | A disconnect or data meant for the old connection reaches the new one |
 | Accepts the command to stop an advertising set that is off | After a central connected through it, or a start that failed, the set does not start again. Dispose it and create another one |
+| Stops and removes an advertising set when asked | Disposing the set logs a warning. The set may stay on air, and creating another one then fails with the controller's status, until the adapter is opened again |
+| Leaves the scan off when it refuses to start it | The next start is refused, so the scan throws |
 | Reports the end of a cancelled attempt to connect | `ConnectAsync` waits for `CommandTimeout` longer and says so in its exception. A link that comes up later is taken down |
 
 ## Linux

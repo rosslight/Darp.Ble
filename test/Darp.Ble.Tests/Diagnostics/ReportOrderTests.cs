@@ -82,64 +82,6 @@ public sealed class ReportOrderTests
     }
 
     [Fact]
-    public async Task ScanSettingsRefused_LetsTheScansGoOnWithTheEarlierOnes()
-    {
-        await using BleAdapter adapter = await OpenAsync("ScanSettingsRefused");
-        await using ScanSession scan = await StartScanAsync(adapter);
-        BleScanParameters refused = adapter.Observer.Parameters with { ScanInterval = TimeSpan.FromMilliseconds(500) };
-        _observer.RefusedSettings = refused;
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            adapter.Observer.ConfigureAsync(refused, Token).WithWatchdog()
-        );
-
-        _observer.Report(TestAdvertisements.Get(1));
-        (await scan.TakeAsync(1).WithWatchdog()).ShouldHaveSingleItem();
-        _logFailures.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task ScanFailed_EndsTheScansThatCannotGoOnWithTheEarlierSettings()
-    {
-        await using BleAdapter adapter = await OpenAsync("ScanFailed");
-        ScanSession scan = await StartScanAsync(adapter);
-        _observer.StartFailure = new BleException("The radio does not start");
-
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active }, Token).WithWatchdog()
-        );
-
-        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
-        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
-        _logFailures.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task AdvertisingNotResumed_LetsTheSetStartAgain()
-    {
-        await using BleAdapter adapter = await OpenAsync("AdvertisingNotResumed");
-        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromSeconds(1),
-            autoRestart: true,
-            cancellationToken: Token
-        );
-        TestAdvertisingSetDriver driver = _broadcaster.Sets.ShouldHaveSingleItem();
-        // Neither the change nor the way back gets the set on air
-        _broadcaster.Failing.Add("start");
-        await Should.ThrowAsync<InvalidOperationException>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token).WithWatchdog()
-        );
-        _logFailures.ShouldBe(1);
-        _broadcaster.Failing.Clear();
-
-        await Watchdog.UntilAsync(
-            () => driver.Calls.Count(call => call is "start") == 2,
-            () => _time.Advance(TimeSpan.FromSeconds(1))
-        );
-    }
-
-    [Fact]
     public async Task RequestDuration_LetsTheNextRequestRun()
     {
         await using BleAdapter adapter = await OpenAsync();

@@ -34,14 +34,19 @@ public sealed class CallerCancellationTests : IDisposable
             ),
         ["Start a set"] = (roles, token) => roles.Stopped.StartAsync(token),
         ["Stop a set"] = (roles, token) => roles.Running.StopAsync(token),
-        ["Change a set's parameters"] = (roles, token) =>
+    };
+
+    private static readonly Dictionary<string, Func<Roles, CancellationToken, Task>> ChangesByName = new(
+        StringComparer.Ordinal
+    )
+    {
+        ["Parameters"] = (roles, token) =>
             roles.Stopped.SetAdvertisingParametersAsync(new AdvertisingParameters(), token),
-        ["Change a set's parameters and restart"] = (roles, token) =>
+        ["Parameters and restart"] = (roles, token) =>
             roles.Running.SetAdvertisingParametersAndRestartAsync(new AdvertisingParameters(), token),
-        ["Change a set's data"] = (roles, token) => roles.Running.SetAdvertisingDataAsync(Data, token),
-        ["Change a set's scan response"] = (roles, token) => roles.Running.SetScanResponseDataAsync(Data, token),
-        ["Change a set's address"] = (roles, token) =>
-            roles.Stopped.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), token),
+        ["Data"] = (roles, token) => roles.Running.SetAdvertisingDataAsync(Data, token),
+        ["Scan response"] = (roles, token) => roles.Running.SetScanResponseDataAsync(Data, token),
+        ["Address"] = (roles, token) => roles.Stopped.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), token),
     };
 
     private readonly CancellationTokenSource _caller = new();
@@ -49,6 +54,8 @@ public sealed class CallerCancellationTests : IDisposable
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     public static TheoryData<string> Calls => [.. CallsByName.Keys];
+
+    public static TheoryData<string> Changes => [.. ChangesByName.Keys];
 
     public void Dispose() => _caller.Dispose();
 
@@ -101,6 +108,36 @@ public sealed class CallerCancellationTests : IDisposable
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
 
         await ShouldCarryTheCallersTokenAsync(waiting);
+        await first.WithWatchdog();
+    }
+
+    /// <summary> Half a change would leave the set stopped, or with settings the app does not know of </summary>
+    [Theory]
+    [MemberData(nameof(Changes))]
+    public async Task AChangeOfASetThatBegan_RunsToItsEnd_AlthoughTheCallerGaveUp(string change)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet stopped = await adapter.Broadcaster.CreateAdvertisingSetAsync(
+            new AdvertisingParameters(),
+            cancellationToken: Token
+        );
+        await using AdvertisingSet running = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        Task first = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address);
+        Task changing = ChangesByName[change](new Roles(adapter, stopped, running), _caller.Token);
+
+        await _caller.CancelAsync();
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+
+        await changing.WithWatchdog();
+        sets.OnAir.ShouldBe([1]);
         await first.WithWatchdog();
     }
 

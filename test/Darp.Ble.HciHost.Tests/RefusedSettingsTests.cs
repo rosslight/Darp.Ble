@@ -11,115 +11,234 @@ using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
-/// <summary> A change of settings that is refused leaves what ran before as it was, and the app sees what the controller does </summary>
+/// <summary> A change of settings that is refused throws and is not undone, and the app sees what the controller does </summary>
 public sealed class RefusedSettingsTests
 {
-    private const int NotPutBackWarning = 2135;
-
     private static readonly AdvertisingData Earlier = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x06 });
     private static readonly AdvertisingData Later = AdvertisingData.From(new byte[] { 0x02, 0x01, 0x04 });
-    private static readonly AdvertisingData TooLong = AdvertisingData.Empty.WithCompleteLocalName("Too long");
+
+    // One byte more than legacy advertising carries
+    private static readonly AdvertisingData LongerThanLegacy = AdvertisingData.From(
+        (byte[])[0x1F, 0xFF, .. new byte[30]]
+    );
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    [Theory]
-    [InlineData(10, typeof(ArgumentOutOfRangeException))] // Below the 20 ms of the specification: never sent
-    [InlineData(50, typeof(BleException))] // Refused by the controller
-    public async Task ParametersTheControllerDoesNotTake_LeaveTheSetAdvertisingAsBefore(int intervalMs, Type exception)
+    [Fact]
+    public async Task ParametersTheControllerRefuses_LeaveTheSetOff_UntilItIsStarted()
     {
         await using var controller = new FakeController();
-        // 100 ms
-        var sets = new FakeAdvertisingSets(controller) { ShortestInterval = 160 };
+        var sets = new FakeAdvertisingSets(controller);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
-        AdvertisingParameters parameters = set.Parameters;
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-        TimeSpan interval = TimeSpan.FromMilliseconds(intervalMs);
+        AdvertisingParameters earlier = set.Parameters;
+        sets.Refuse(FakeAdvertisingSets.SetParameters, HciCommandStatus.UnsupportedFeatureOrParameterValue);
 
-        Exception thrown = await Should.ThrowAsync<Exception>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(
-                parameters with
+        BleException refusal = await Should.ThrowAsync<BleException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token)
+        );
+
+        refusal.NativeCode.ShouldBe((int)HciCommandStatus.UnsupportedFeatureOrParameterValue);
+        set.Parameters.ShouldBe(earlier);
+        sets.OnAir.ShouldBeEmpty();
+        sets.Accept();
+        await set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
+        sets.OnAir.ShouldBeEmpty();
+        await set.StartAsync(Token);
+        sets.OnAir.ShouldBe([0]);
+    }
+
+    [Theory]
+    [InlineData(FakeAdvertisingSets.SetData)]
+    [InlineData(FakeAdvertisingSets.SetScanResponse)]
+    internal async Task DataTheControllerRefuses_AreSentOnce_AndTheSetStaysOnAir(HciOpCode opCode)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
+        bool isScanResponse = opCode is FakeAdvertisingSets.SetScanResponse;
+        sets.Refuse(opCode, HciCommandStatus.UnspecifiedError);
+        controller.StartRecording();
+
+        await Should.ThrowAsync<BleException>(() => ChangeAsync(set, isScanResponse, Later));
+
+        controller.Commands.ShouldBe([opCode]);
+        sets.OnAir.ShouldBe([0]);
+        (isScanResponse ? set.ScanResponseData : set.Data).ShouldBe(Earlier);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DataLongerThanLegacyAdvertisingCarries_AreNotSent(bool isScanResponse)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
+        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => ChangeAsync(set, isScanResponse, LongerThanLegacy));
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            adapter.Broadcaster.CreateAdvertisingSetAsync(
+                set.Parameters,
+                isScanResponse ? null : LongerThanLegacy,
+                isScanResponse ? LongerThanLegacy : null,
+                Token
+            )
+        );
+
+        controller.Commands.ShouldBeEmpty();
+        sets.Sent(0).ShouldBe(sent);
+    }
+
+    /// <summary> How much a set takes follows the type the controller took last </summary>
+    [Fact]
+    public async Task ASetThatIsNoLongerLegacy_TakesLongerData()
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        AdvertisingParameters extended = set.Parameters with { Type = BleEventType.None };
+        sets.Refuse(FakeAdvertisingSets.SetParameters, HciCommandStatus.UnsupportedFeatureOrParameterValue);
+        await Should.ThrowAsync<BleException>(() => set.SetAdvertisingParametersAndRestartAsync(extended, Token));
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            set.SetAdvertisingDataAsync(LongerThanLegacy, Token)
+        );
+        sets.Accept();
+
+        await set.SetAdvertisingParametersAsync(extended, Token);
+
+        await set.SetAdvertisingDataAsync(LongerThanLegacy, Token);
+        set.Data.ShouldBe(LongerThanLegacy);
+    }
+
+    [Theory]
+    [InlineData(19.9, 1000)]
+    [InlineData(1000, 10485760)]
+    public async Task AdvertisingIntervalsOutsideTheRange_AreNotSent_AndTheSetStaysOnAir(
+        double shortest,
+        double longest
+    )
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        AdvertisingParameters outside = set.Parameters with
+        {
+            MinPrimaryAdvertisingInterval = TimeSpan.FromMilliseconds(shortest),
+            MaxPrimaryAdvertisingInterval = TimeSpan.FromMilliseconds(longest),
+        };
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(outside, Token)
+        );
+
+        controller.Commands.ShouldBeEmpty();
+        sets.OnAir.ShouldBe([0]);
+    }
+
+    [Theory]
+    [InlineData(20, 0x000020)]
+    [InlineData(10485759.375, 0xFFFFFF)]
+    public async Task TheShortestAndTheLongestAdvertisingInterval_AreSent(double milliseconds, int sent)
+    {
+        await using var controller = new FakeController();
+        var sets = new FakeAdvertisingSets(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
+        TimeSpan interval = TimeSpan.FromMilliseconds(milliseconds);
+        AdvertisingParameters parameters = set.Parameters with
+        {
+            MinPrimaryAdvertisingInterval = interval,
+            MaxPrimaryAdvertisingInterval = interval,
+        };
+
+        await set.SetAdvertisingParametersAndRestartAsync(parameters, Token);
+
+        sets.Sent(0).ShouldNotBeNull().Interval.ShouldBe(sent);
+    }
+
+    [Theory]
+    [InlineData(2.4, 100)]
+    [InlineData(100, 40960)]
+    public async Task ScanTimingsOutsideTheRange_AreNotSent_AndTheScansGoOn(double window, double interval)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<IGapAdvertisement> running = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        await HearAsync(running, controller);
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            adapter.Observer.ConfigureAsync(
+                new BleScanParameters
                 {
-                    MinPrimaryAdvertisingInterval = interval,
-                    MaxPrimaryAdvertisingInterval = interval,
+                    ScanWindow = TimeSpan.FromMilliseconds(window),
+                    ScanInterval = TimeSpan.FromMilliseconds(interval),
                 },
                 Token
             )
         );
 
-        thrown.ShouldBeOfType(exception);
-        set.Parameters.ShouldBe(parameters);
-        sets.Sent(0).ShouldBe(sent);
+        controller.Commands.ShouldBeEmpty();
     }
 
-    /// <summary> The controller takes the parameters, but refuses to start: scannable extended advertising needs a scan response </summary>
     [Fact]
-    public async Task ParametersTheControllerDoesNotStartWith_LeaveTheSetAdvertisingAsBefore()
+    public async Task ScanSettingsTheControllerRefuses_EndTheScans()
     {
         await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
+        // The interval follows the opcode, the length, address type, filter policy, PHYs and scan type
+        controller.Answer(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, command =>
+            [
+                HciMessage.CommandCompleteEventToHost(
+                    BitConverter.ToUInt16(command.PduBytes, 7) > 16000 ? "01412012" : "01412000"
+                ),
+            ]
+        );
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
-        AdvertisingParameters parameters = set.Parameters;
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
+        BleScanParameters parameters = adapter.Observer.Parameters;
+        // Disposed only at the end, which fails while a read of it runs
+        IAsyncEnumerator<IGapAdvertisement> running = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
+        await HearAsync(running, controller);
 
-        await Should.ThrowAsync<BleException>(() =>
-            set.SetAdvertisingParametersAndRestartAsync(
-                new AdvertisingParameters { Type = BleEventType.Scannable },
-                Token
-            )
+        BleException refusal = await Should.ThrowAsync<BleException>(() =>
+            adapter.Observer.ConfigureAsync(new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(20) }, Token)
         );
 
-        set.Parameters.ShouldBe(parameters);
-        sets.Sent(0).ShouldBe(sent);
+        (await Should.ThrowAsync<BleException>(() => EndAsync(running).WithWatchdog())).ShouldBeSameAs(refusal);
+        await running.DisposeAsync();
+        adapter.Observer.Parameters.ShouldBe(parameters);
+        await using IAsyncEnumerator<IGapAdvertisement> later = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+        await HearAsync(later, controller);
     }
 
-    [Theory]
-    [InlineData(false, new byte[] { 0x02, 0x01, 0x04 })]
-    [InlineData(true, new byte[] { 0x02, 0x01, 0x04 })]
-    [InlineData(false, new byte[] { 0x00, 0x00, 0x00 })] // Bytes, but no section
-    [InlineData(true, new byte[] { 0x00, 0x00, 0x00 })]
-    public async Task DataTheControllerDoesNotTake_LeaveTheEarlierOnAir(bool isScanResponse, byte[] bytes)
+    /// <summary> Reports advertisements until the scan delivers one </summary>
+    private static async Task HearAsync(IAsyncEnumerator<IGapAdvertisement> scan, FakeController controller)
     {
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller) { LongestData = 5 };
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
-        // The latest data the controller took, not those the set was created with
-        AdvertisingData latest = AdvertisingData.From(bytes);
-        await ChangeAsync(set, isScanResponse, latest);
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-
-        await Should.ThrowAsync<BleException>(() => ChangeAsync(set, isScanResponse, TooLong));
-
-        (isScanResponse ? set.ScanResponseData : set.Data).ShouldBe(latest);
-        sets.Sent(0).ShouldBe(sent);
+        Task<bool> hearing = scan.MoveNextAsync().AsTask();
+        // Again and again, as a scan that is starting does not listen yet
+        await Watchdog.UntilAsync(() => hearing.IsCompleted, step: () => _ = controller.PushAsync(Report));
+        (await hearing).ShouldBeTrue();
     }
 
-    /// <summary> The controller discarded the earlier data with the refused ones, and refuses the earlier ones too </summary>
-    [Theory]
-    [InlineData(FakeAdvertisingSets.SetData)]
-    [InlineData(FakeAdvertisingSets.SetScanResponse)]
-    internal async Task ASetWithAnUnknownSetting_DoesNotStart_UntilTheControllerTakesTheEarlierOne(HciOpCode opCode)
+    private static async Task EndAsync(IAsyncEnumerator<IGapAdvertisement> scan)
     {
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvScanInd);
-        FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
-        await set.StopAsync(Token);
-        sets.Refuse(opCode, HciCommandStatus.UnspecifiedError);
-        await Should.ThrowAsync<BleException>(() =>
-            ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later)
-        );
-
-        await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
-        sets.OnAir.ShouldBeEmpty();
-
-        sets.Accept();
-        await set.StartAsync(Token);
-        sets.Sent(0).ShouldBe(sent);
+        while (await scan.MoveNextAsync()) { }
     }
+
+    private static readonly HciMessage Report = HciMessage.LeEventToHost(
+        "0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C0012020000"
+    );
 
     /// <summary> The link comes up while the set stops, and the controller reports the end of the set only afterwards </summary>
     [Theory]
@@ -158,57 +277,6 @@ public sealed class RefusedSettingsTests
         await enables.ShouldEndWithAsync(set, autoRestart ? [false, true] : [false]);
     }
 
-    /// <summary> The link comes up while the set stops, and the controller reports the end of the set only while the next start puts a setting back </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ACentralThatIsReportedWhileASettingIsPutBack_StopsTheSet(bool autoRestart)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using AdvertisingSet set = await StartConnectableAsync(adapter, autoRestart);
-        var enables = new RecordedEnables(controller, number =>
-            number is 1
-                ? [HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral), RecordedEnables.Accepted]
-                : [RecordedEnables.Accepted]
-        );
-        // The data are refused, and so are the earlier ones at first; the start puts those back
-        AnswerInTurn(
-            controller,
-            FakeAdvertisingSets.SetData,
-            [DataAnswer("45")],
-            [DataAnswer("45")],
-            [HciAdapter.SetTerminated(0, 1), DataAnswer("00")],
-            [DataAnswer("00")]
-        );
-
-        await set.StopAsync(Token);
-        await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
-        await set.StartAsync(Token);
-
-        enables.Sent.ShouldBe([false, true]);
-        await DisconnectAsync(adapter, controller);
-        await enables.ShouldEndWithAsync(set, autoRestart ? [false, true, false, true] : [false, true]);
-        // Whatever is on air, stopping the set ends it
-        await set.StopAsync(Token);
-        enables.Sent[^1].ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task DataThatCannotBePutBack_AreLogged()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: loggerFactory);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
-        sets.Refuse(FakeAdvertisingSets.SetData, HciCommandStatus.UnspecifiedError);
-
-        await Should.ThrowAsync<BleException>(() => set.SetAdvertisingDataAsync(Later, Token));
-
-        loggerFactory.Entries.Count(entry => entry.EventId.Id == NotPutBackWarning).ShouldBe(1);
-    }
-
     [Theory]
     [InlineData(BleEventType.AdvNonConnInd)] // The controller takes the address, but keeps sending the earlier one
     [InlineData(BleEventType.AdvInd)] // The controller refuses it
@@ -229,67 +297,6 @@ public sealed class RefusedSettingsTests
         set.RandomAddress.ShouldBe(address);
         AddressOf(sets.Sent(0)).ShouldBe(address);
     }
-
-    [Theory]
-    [InlineData(41, typeof(ArgumentOutOfRangeException))] // Above the 40.96 s of the specification: never sent
-    [InlineData(20, typeof(BleException))] // Refused by the controller
-    public async Task ScanSettingsTheControllerDoesNotTake_LeaveTheScansAsTheyWere(int intervalSeconds, Type exception)
-    {
-        await using var controller = new FakeController();
-        // The interval follows the opcode, the length, address type, filter policy, PHYs and scan type
-        controller.Answer(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, command =>
-            [
-                HciMessage.CommandCompleteEventToHost(
-                    BitConverter.ToUInt16(command.PduBytes, 7) > 16000 ? "01412012" : "01412000"
-                ),
-            ]
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        BleScanParameters parameters = adapter.Observer.Parameters;
-        await using IAsyncEnumerator<IGapAdvertisement> running = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        await HearAsync(running, controller, 1);
-
-        Exception thrown = await Should.ThrowAsync<Exception>(() =>
-            adapter.Observer.ConfigureAsync(
-                new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(intervalSeconds) },
-                Token
-            )
-        );
-
-        thrown.ShouldBeOfType(exception);
-        adapter.Observer.Parameters.ShouldBe(parameters);
-        await HearAsync(running, controller, 2);
-        await running.DisposeAsync();
-        await using IAsyncEnumerator<IGapAdvertisement> later = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        await HearAsync(later, controller, 3);
-    }
-
-    /// <summary> Reports advertisements with this number until the scan delivers one; those of an earlier call do not count </summary>
-    private static async Task HearAsync(
-        IAsyncEnumerator<IGapAdvertisement> scan,
-        FakeController controller,
-        byte number
-    )
-    {
-        Task hearing = ReadUntilAsync(scan, number);
-        // Again and again, as a scan that is starting does not listen yet
-        await Watchdog.UntilAsync(() => hearing.IsCompleted, step: () => _ = controller.PushAsync(Report(number)));
-        await hearing;
-    }
-
-    private static async Task ReadUntilAsync(IAsyncEnumerator<IGapAdvertisement> scan, byte number)
-    {
-        do (await scan.MoveNextAsync()).ShouldBeTrue();
-        while (scan.Current.Data.ToByteArray()[^1] != number);
-    }
-
-    /// <summary> One legacy report; the number is the last byte of its data </summary>
-    private static HciMessage Report(byte number) =>
-        HciMessage.LeEventToHost($"0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C00120200{number:X2}");
 
     private static BleAddress AddressOf(FakeAdvertisingSets.Transmission? sent)
     {
@@ -325,15 +332,6 @@ public sealed class RefusedSettingsTests
 
     private static Task ChangeAsync(AdvertisingSet set, bool isScanResponse, AdvertisingData data) =>
         isScanResponse ? set.SetScanResponseDataAsync(data, Token) : set.SetAdvertisingDataAsync(data, Token);
-
-    /// <summary> Answers each command with the next answer; the last one stays </summary>
-    private static void AnswerInTurn(FakeController controller, HciOpCode opCode, params HciMessage[][] answers)
-    {
-        var number = 0;
-        controller.Answer(opCode, _ => answers[Math.Min(number++, answers.Length - 1)]);
-    }
-
-    private static HciMessage DataAnswer(string status) => HciMessage.CommandCompleteEventToHost($"013720{status}");
 
     private static Task<AdvertisingSet> StartAsync(BleAdapter adapter, BleEventType type) =>
         adapter.Broadcaster.StartAdvertisingAsync(

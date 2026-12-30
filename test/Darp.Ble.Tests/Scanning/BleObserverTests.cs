@@ -113,8 +113,8 @@ public sealed class BleObserverTests
         await scan.DisposeAsync();
         _driver.StopFailure = null;
         await adapter.DisposeAsync();
-        // The change, going on with the earlier settings, and disposal
-        _driver.StopCount.ShouldBe(3);
+        // The change and disposal
+        _driver.StopCount.ShouldBe(2);
         _driver.IsScanning.ShouldBeFalse();
     }
 
@@ -137,53 +137,23 @@ public sealed class BleObserverTests
     }
 
     [Fact]
-    public async Task ConfigureAsync_WhenTheRestartFails_EndsTheScans()
+    public async Task ConfigureAsync_WhenTheRestartFails_EndsTheScans_AndTheNextOneHasTheEarlierSettings()
     {
         await using BleAdapter adapter = await OpenAsync();
         ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
         var failure = new BleException("Start rejected");
         _driver.StartFailure = failure;
 
-        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(new BleScanParameters(), Token));
+        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(Refused, Token));
 
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
         await scan.DisposeAsync();
-    }
-
-    [Fact]
-    public async Task ConfigureAsync_WithSettingsTheRadioDoesNotTake_Throws_AndTheScansGoOnWithTheEarlierOnes()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await OpenAsync(loggerFactory);
-        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
-        BleScanParameters earlier = adapter.Observer.Parameters;
-        _driver.RefusedSettings = Refused;
-
-        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(Refused, Token));
-
-        adapter.Observer.Parameters.ShouldBe(earlier);
-        _driver.Starts.ShouldBe([earlier, earlier]);
-        await using ScanSession later = await StartScanAsync(adapter.Observer.ScanAsync(Token), skipWarmUpOf: scan);
-        _driver.Report(Adv(1));
-        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
-        (await later.TakeAsync(1)).ShouldBe([Adv(1)]);
-        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1106).ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task ConfigureAsync_WhenOnlyTheFirstStopFails_Throws_AndTheScansGoOn()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
-        BleScanParameters earlier = adapter.Observer.Parameters;
-        _driver.StopFailure = new BleException("Stop rejected");
-        _driver.StopsFailOnce = true;
-
-        await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(Refused, Token));
-
-        adapter.Observer.Parameters.ShouldBe(earlier);
-        _driver.Report(Adv(1));
-        (await scan.TakeAsync(1)).ShouldBe([Adv(1)]);
+        adapter.Observer.Parameters.ShouldBe(new BleScanParameters());
+        _driver.StartFailure = null;
+        await using ScanSession next = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+        _driver.Starts.ShouldBe([new BleScanParameters(), new BleScanParameters()]);
+        // For the change only: a start that failed left the radio off
+        _driver.StopCount.ShouldBe(1);
     }
 
     [Fact]

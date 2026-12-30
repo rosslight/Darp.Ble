@@ -14,8 +14,14 @@ public sealed record BleScanParameters
 
     internal void Validate(string parameterName)
     {
-        if (ScanInterval <= TimeSpan.Zero || ScanWindow <= TimeSpan.Zero)
-            throw new ArgumentException("The scan interval and window must be positive", parameterName);
+        // The Bluetooth range of both (Core Vol 4 Part E 7.8.64): 0x0004 to 0xFFFF units of 0.625 ms
+        if (ScanWindow < TimeSpan.FromMilliseconds(2.5) || ScanInterval > TimeSpan.FromMilliseconds(0.625) * 0xFFFF)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                "The scan interval and window must be between 2.5 ms and 40.959375 s"
+            );
+        }
         if (ScanWindow > ScanInterval)
             throw new ArgumentException("The scan window must not be longer than the scan interval", parameterName);
     }

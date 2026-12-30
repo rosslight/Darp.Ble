@@ -8,6 +8,7 @@ namespace Darp.Ble.Backends;
 public interface IObserverDriver
 {
     /// <summary> Starts scanning and reports every advertisement to the sink until stopped </summary>
+    /// <remarks> A start that fails or is cancelled leaves the radio off: the core does not ask for a stop then </remarks>
     /// <param name="parameters"> The radio settings; the driver rounds the timings to the controller's units </param>
     /// <param name="sink"> Receives the reports of this run; a new run gets a new sink </param>
     /// <param name="cancellationToken"> Cancels starting </param>

@@ -27,9 +27,6 @@ internal sealed class TestObserverDriver : IObserverDriver
 
     public Exception? StopFailure { get; set; }
 
-    /// <summary> Whether only the next stop fails with <see cref="StopFailure"/> </summary>
-    public bool StopsFailOnce { get; set; }
-
     /// <summary> When set, stopping waits until the test completes it </summary>
     public TaskCompletionSource? HoldStop { get; set; }
 
@@ -58,11 +55,7 @@ internal sealed class TestObserverDriver : IObserverDriver
         if (HoldStop is not null)
             await HoldStop.Task.ConfigureAwait(false);
         if (StopFailure is { } failure)
-        {
-            if (StopsFailOnce)
-                StopFailure = null;
             throw failure;
-        }
         IsScanning = false;
     }
 

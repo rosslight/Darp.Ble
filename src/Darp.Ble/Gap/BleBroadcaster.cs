@@ -32,8 +32,9 @@ public sealed class BleBroadcaster
     /// <param name="scanResponseData"> The scan response data, if the set has one </param>
     /// <param name="cancellationToken"> Cancels creating </param>
     /// <returns> The set. Disposing it stops and removes it; disposing the adapter disposes it too </returns>
-    /// <exception cref="ArgumentException"> The intervals are not positive, or the maximum is shorter than the minimum </exception>
-    /// <exception cref="BleException"> The backend did not create the set, or the adapter is lost </exception>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; or the data are too long, more than 31 bytes for a legacy type of advertising </exception>
+    /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum </exception>
+    /// <exception cref="BleException"> The backend did not create the set, e.g. because it could not stop an earlier one that was disposed; or the adapter is lost </exception>
     public Task<AdvertisingSet> CreateAdvertisingSetAsync(
         AdvertisingParameters parameters,
         AdvertisingData? data = null,
@@ -101,6 +102,7 @@ public sealed class BleBroadcaster
     /// while no central is connected, until the set is stopped </param>
     /// <param name="cancellationToken"> Cancels creating and starting </param>
     /// <returns> The advertising set. Disposing it stops advertising </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> The interval is shorter than 20 ms or longer than 10485.759375 s; or the data are too long, more than 31 bytes for a legacy type of advertising </exception>
     /// <exception cref="BleException"> The backend did not create or start the set, or the adapter is lost </exception>
     public async Task<AdvertisingSet> StartAdvertisingAsync(
         AdvertisingData data,

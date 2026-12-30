@@ -108,24 +108,16 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     {
         try
         {
-            // First, as it may still send commands
-            await _broadcaster.DisposeAsync().ConfigureAwait(false);
+            await _device.Host.EndUnownedLinksAsync().ConfigureAwait(false);
         }
         finally
         {
-            // Also when that failed, or links and the transport would stay open
-            try
-            {
-                // After the sets are removed, so a link that comes up meanwhile is taken down too
-                await _device.Host.EndUnownedLinksAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                _central.Dispose();
-                _observer.Dispose();
-                _peripheral.Dispose();
-                await _device.DisposeAsync().ConfigureAwait(false);
-            }
+            // Also when that failed, or the transport would stay open
+            _broadcaster.Dispose();
+            _central.Dispose();
+            _observer.Dispose();
+            _peripheral.Dispose();
+            await _device.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

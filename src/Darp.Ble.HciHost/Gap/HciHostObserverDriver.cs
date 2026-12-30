@@ -79,15 +79,9 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                 )
                 .ConfigureAwait(false);
         }
-        catch (BleException e)
-            when (e.NativeCode
-                    is null
-                        or (int)HciCommandStatus.CommandDisallowed
-                        or (int)HciCommandStatus.UnknownHciCommand
-            )
+        catch (BleException e) when (e.NativeCode is null or (int)HciCommandStatus.CommandDisallowed)
         {
-            // The controller does not scan any more, or cannot scan at all: the core also asks for a stop after a start that
-            // was refused, and does not connect before it succeeds. Without a status it is lost, and the scan with it
+            // The controller does not scan any more. Without a status it is lost, and the scan with it
         }
     }
 

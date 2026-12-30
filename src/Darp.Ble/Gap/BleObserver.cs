@@ -32,14 +32,16 @@ public sealed class BleObserver
     /// <summary> Changes the radio settings of all scans </summary>
     /// <remarks>
     /// While scans run, the radio scan restarts with the new settings; the scans keep running and see a short gap. When the
-    /// radio does not take the settings, the call throws and the scans go on with the earlier ones.
-    /// Without a radio scan, the radio learns of the settings only when the next one starts. While the adapter connects, its scans
-    /// are paused; settings the radio does not take afterwards are logged, and the scans go on with the earlier ones
+    /// radio does not take the settings, the call throws, every running scan ends with the same error and <see cref="Parameters"/>
+    /// stay as they were.
+    /// Without a radio scan, also while the adapter connects, the radio learns of the settings only when it scans again. When it
+    /// does not take them then, the scans end with the error until other settings are set
     /// </remarks>
     /// <param name="parameters"> The new radio settings </param>
     /// <param name="cancellationToken"> Cancels waiting for other scan commands </param>
     /// <returns> A task that completes once the settings apply </returns>
-    /// <exception cref="ArgumentException"> The interval or window is not positive, or the window is longer than the interval; or the controller has no such timing, while scans run </exception>
+    /// <exception cref="ArgumentOutOfRangeException"> The interval or window is shorter than 2.5 ms or longer than 40.959375 s; nothing changed </exception>
+    /// <exception cref="ArgumentException"> The window is longer than the interval; nothing changed </exception>
     /// <exception cref="BleException"> The radio did not take the settings while scans run; or the adapter is lost </exception>
     public Task ConfigureAsync(BleScanParameters parameters, CancellationToken cancellationToken = default) =>
         _coordinator.ConfigureAsync(parameters, cancellationToken);

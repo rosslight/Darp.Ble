@@ -6,7 +6,7 @@ using Darp.Ble.HciHost.Verify;
 namespace Darp.Ble.HciHost.Tests;
 
 /// <summary> The advertising sets of a fake controller, which refuses what a controller refuses (Core Vol 4 Part E 7.8.52 to 7.8.59) </summary>
-/// <remarks> By default it takes every interval and any length of data; a real controller has limits of its own </remarks>
+/// <remarks> It takes every interval and any length of data; a real controller has limits of its own </remarks>
 internal sealed class FakeAdvertisingSets
 {
     public const HciOpCode SetAddress = HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS;
@@ -18,9 +18,7 @@ internal sealed class FakeAdvertisingSets
 
     private const byte Success = 0x00;
     private const byte CommandDisallowed = 0x0C;
-    private const byte UnsupportedParameterValue = 0x11;
     private const byte UnknownAdvertisingIdentifier = 0x42;
-    private const byte PacketTooLong = 0x45;
 
     // Bits of the event properties
     private const byte Connectable = 0b001;
@@ -53,12 +51,6 @@ internal sealed class FakeAdvertisingSets
                 return [.. _sets.Where(set => set.Value.OnAir is not null).Select(set => set.Key).Order()];
         }
     }
-
-    /// <summary> The shortest advertising interval the controller supports, in units of 0.625 ms </summary>
-    public int ShortestInterval { get; init; }
-
-    /// <summary> The most data the controller fits into the air time of an advertisement </summary>
-    public int LongestData { get; init; } = int.MaxValue;
 
     /// <summary> What the set with this handle sends, or null while it does not advertise </summary>
     public Transmission? Sent(byte handle)
@@ -100,8 +92,6 @@ internal sealed class FakeAdvertisingSets
             return CommandDisallowed;
         // The handle, the event properties, the shortest and the longest interval of three bytes each
         int interval = BinaryPrimitives.ReadInt32LittleEndian([.. parameters.AsSpan(6, 3), 0]);
-        if (interval < ShortestInterval)
-            return UnsupportedParameterValue;
         _sets[parameters[0]] = set with { Properties = parameters[1], Interval = interval };
         return Success;
     }
@@ -123,15 +113,11 @@ internal sealed class FakeAdvertisingSets
             return UnknownAdvertisingIdentifier;
         // The handle, the operation, the fragment preference, the length
         string data = Convert.ToHexString(parameters.AsSpan(4, parameters[3]));
-        bool isTooLong = parameters[3] > LongestData;
-        // Data that are too long discard the earlier data too (7.8.54 and 7.8.55)
-        if (isTooLong)
-            data = "";
         set = isScanResponse ? set with { ScanResponse = data } : set with { Data = data };
         if (set.OnAir is { } sent)
             set = set with { OnAir = sent with { Data = set.Data, ScanResponse = set.ScanResponse } };
         _sets[parameters[0]] = set;
-        return isTooLong ? PacketTooLong : Success;
+        return Success;
     }
 
     private byte EnableOrDisable(byte[] parameters)

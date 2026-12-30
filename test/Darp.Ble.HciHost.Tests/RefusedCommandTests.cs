@@ -175,16 +175,18 @@ public sealed class RefusedCommandTests
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        // Unknown HCI Command, e.g. a controller without the scanning role. It refuses the stop before connecting too
+        // Unknown HCI Command, e.g. a controller without the scanning role, which would refuse to stop too
         controller.AnswerCommandComplete(opCode, refusal);
         await Should.ThrowAsync<BleException>(async () =>
         {
             await foreach (IGapAdvertisement _ in adapter.Observer.ScanAsync(Token)) { }
         });
+        controller.StartRecording();
 
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller).WaitAsync(Watchdog, Token);
         await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
 
+        controller.Commands.ShouldNotContain(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
         (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }
 

@@ -134,6 +134,66 @@ public sealed class RestartTests
         Sent(controller).ShouldBe("stop0 start0");
     }
 
+    /// <summary> The set waits for its start until the app has started it; from then on the refusal leaves it off </summary>
+    [Theory]
+    [InlineData(false, "start0")]
+    [InlineData(true, "")]
+    public async Task ARestartThatWaitsToTryAgain_GoesOnAfterARefusedChange_UnlessTheSetAdvertisedBefore(
+        bool isStartedByTheApp,
+        string sent
+    )
+    {
+        var time = new FakeTimeProvider();
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        await using AdvertisingSet set = await StartSetAsync(adapter);
+        await RefuseTheRestartAsync(controller, logs);
+        AcceptAll(controller);
+        if (isStartedByTheApp)
+            await set.StartAsync(Token);
+        controller.AnswerCommandComplete(FakeAdvertisingSets.SetParameters, "0136201200");
+
+        await Should.ThrowAsync<BleException>(() => set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token));
+        controller.StartRecording();
+        await PassAsync(time, TimeSpan.FromMinutes(1));
+
+        Sent(controller).ShouldBe(sent);
+    }
+
+    /// <summary> The central leaves while the app's stop, start and change wait their turn, so the restart comes after them </summary>
+    [Theory]
+    [InlineData(false, "stop0 start0 stop0")]
+    [InlineData(true, "stop0 start0 stop0 start0")]
+    public async Task ARestartQueuedBehindAChangeThatIsRefused_DoesNotStartTheSet(bool isStartRefused, string sent)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using AdvertisingSet set = await StartSetAsync(adapter);
+        await PushAsync(controller, "L0");
+        controller.StartRecording();
+        controller.Hold(Enable);
+        Task stopping = set.StopAsync(Token);
+        await controller.WaitForCommandAsync(Enable).WithWatchdog();
+        Task starting = set.StartAsync(Token);
+        Task changing = set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
+        await PushAsync(controller, "D");
+        await SettleAsync();
+
+        if (!isStartRefused)
+            controller.AnswerCommandComplete(FakeAdvertisingSets.SetParameters, "0136201200");
+        var starts = 0;
+        controller.Answer(Enable, command =>
+            [IsStart(command) && ++starts is 2 && isStartRefused ? Refused : Accepted]
+        );
+        await controller.PushAsync(Accepted);
+        await Task.WhenAll(stopping, starting).WithWatchdog();
+        await Should.ThrowAsync<BleException>(changing.WithWatchdog());
+        await SettleAsync();
+
+        Sent(controller).ShouldBe(sent);
+    }
+
     /// <summary> Otherwise the tries, and their warnings, would add up with each central that leaves </summary>
     [Fact]
     public async Task ARestartThatWaitsToTryAgain_IsReplacedByTheOneAfterTheNextCentral()
