@@ -19,6 +19,7 @@ namespace Darp.Ble.Gap;
 internal sealed class ScanCoordinator(
     IObserverDriver driver,
     string backend,
+    DiagnosticsSettings diagnostics,
     ILogger logger,
     Func<Exception> notAdmitted
 )
@@ -26,6 +27,7 @@ internal sealed class ScanCoordinator(
     private readonly Func<Exception> _notAdmitted = notAdmitted;
     private readonly IObserverDriver _driver = driver;
     private readonly string _backend = backend;
+    private readonly DiagnosticsSettings _diagnostics = diagnostics;
     private readonly ILogger _logger = logger;
 
     // Guards the fields below; held only for them, never across a driver call
@@ -254,7 +256,7 @@ internal sealed class ScanCoordinator(
             await TryStopRadioAsync().ConfigureAwait(false);
             // A run that reported its failure left no scans; these waited for a connect, or their run never reported one
             if (loss is not null && listeners.Length > 0)
-                _logger.LogScanFailed(loss);
+                _logger.LogScanFailed(_diagnostics.Exception(loss));
         }
         finally
         {
@@ -339,7 +341,7 @@ internal sealed class ScanCoordinator(
         }
         catch (Exception e)
         {
-            _logger.LogScanStopFailed(e);
+            _logger.LogScanStopFailed(_diagnostics.Exception(e));
             return e;
         }
     }
@@ -378,7 +380,7 @@ internal sealed class ScanCoordinator(
         }
         foreach (ItemQueue<IGapAdvertisement> listener in listeners)
             listener.Complete(error);
-        _logger.LogScanFailed(error);
+        _logger.LogScanFailed(_diagnostics.Exception(error));
     }
 
     /// <summary> Ends every scan with the error and logs it; only called under <see cref="_commands"/>, so no scan joins meanwhile </summary>
@@ -395,7 +397,7 @@ internal sealed class ScanCoordinator(
         foreach (ItemQueue<IGapAdvertisement> listener in listeners)
             listener.Complete(error);
         if (listeners.Length > 0)
-            _logger.LogScanFailed(error);
+            _logger.LogScanFailed(_diagnostics.Exception(error));
     }
 
     private static ItemQueue<IGapAdvertisement>[] Without(

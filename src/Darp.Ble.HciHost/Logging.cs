@@ -13,7 +13,7 @@ internal static partial class Logging
     public static partial void LogAdvertisingSetCleanupFailed(
         this ILogger logger,
         byte advertisingHandle,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(
@@ -25,7 +25,7 @@ internal static partial class Logging
     public static partial void LogControllerCleanupFailed(
         this ILogger logger,
         string? controllerName,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(

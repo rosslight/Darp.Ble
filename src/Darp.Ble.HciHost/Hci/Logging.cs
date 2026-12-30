@@ -25,7 +25,7 @@ internal static partial class Logging
 
     public static Activity? StartCommandResponseActivity<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand
-    >(TCommand command, ulong deviceAddress)
+    >(TCommand command, ulong deviceAddress, HciSettings settings)
         where TCommand : IHciCommand
     {
         Activity? activity = HciActivity.StartActivity("Query command {Name}");
@@ -36,7 +36,7 @@ internal static partial class Logging
         activity.SetTag("Name", commandName);
         activity.SetTag("DeviceAddress", $"{deviceAddress:X12}");
 
-        activity.SetDeconstructedTags("Request", command);
+        activity.SetDeconstructedTags("Request", command, settings);
         activity.SetTag("Request.OpCode", $"{commandName}_COMMAND");
         return activity;
     }
@@ -47,6 +47,14 @@ internal static partial class Logging
         activity?.SetTag("Name", commandOpCode.ToString().ToUpperInvariant());
         activity?.SetTag("DeviceAddress", $"{deviceAddress:X12}");
         return activity;
+    }
+
+    /// <summary> Marks the span as failed, with the exception if the settings allow it </summary>
+    public static void SetFailure(this Activity activity, Exception exception, HciSettings settings)
+    {
+        if (settings.IncludeAddresses)
+            activity.AddException(exception);
+        activity.SetStatus(ActivityStatusCode.Error, settings.Describe(exception));
     }
 
     [LoggerMessage(
@@ -65,7 +73,7 @@ internal static partial class Logging
     )]
     public static partial void LogH4TransportWithError(
         this ILogger logger,
-        Exception ex,
+        Exception? ex,
         string direction,
         string message
     );
@@ -76,7 +84,7 @@ internal static partial class Logging
         Level = LogLevel.Warning,
         Message = "H4Transport: Could not send packet {@Packet} due to error while encoding"
     )]
-    public static partial void LogPacketSendingErrorEncoding(this ILogger logger, IHciPacket packet);
+    public static partial void LogPacketSendingErrorEncoding(this ILogger logger, object packet);
 
     [LoggerMessage(
         EventId = 2003,
@@ -84,7 +92,7 @@ internal static partial class Logging
         Level = LogLevel.Critical,
         Message = "H4Transport: Received unknown hci packet of type 0x{Type:X2}. Remaining buffer: {Remaining}. This Error is not recoverable!"
     )]
-    public static partial void LogPacketReceivingUnknownPacket(this ILogger logger, byte type, string remaining);
+    public static partial void LogPacketReceivingUnknownPacket(this ILogger logger, byte type, object remaining);
 
     [LoggerMessage(
         EventId = 2004,
@@ -100,7 +108,7 @@ internal static partial class Logging
         Level = LogLevel.Warning,
         Message = "H4Transport: Closing the stream failed"
     )]
-    public static partial void LogH4StreamCloseFailed(this ILogger logger, Exception exception);
+    public static partial void LogH4StreamCloseFailed(this ILogger logger, Exception? exception);
 
     [LoggerMessage(
         EventId = 2005,
@@ -168,7 +176,7 @@ internal static partial class Logging
         ushort connectionHandle,
         string reason,
         int assembledLength,
-        HciAclPacket packet
+        object packet
     );
 
     [LoggerMessage(
@@ -180,7 +188,7 @@ internal static partial class Logging
     public static partial void LogUnsupportedPacketBoundaryFlag(
         this ILogger logger,
         ushort connectionHandle,
-        HciAclPacket packet
+        object packet
     );
 
     [LoggerMessage(
@@ -208,7 +216,7 @@ internal static partial class Logging
         this ILogger logger,
         ushort connectionHandle,
         int length,
-        string start
+        object start
     );
 
     [LoggerMessage(
@@ -229,11 +237,7 @@ internal static partial class Logging
         Level = LogLevel.Debug,
         Message = "Connection [0x{ConnectionHandle:X3}]: Received le datachange event: {@PacketData}"
     )]
-    public static partial void LogDataLengthChanged(
-        this ILogger logger,
-        ushort connectionHandle,
-        HciLeDataLengthChangeEvent packetData
-    );
+    public static partial void LogDataLengthChanged(this ILogger logger, ushort connectionHandle, object packetData);
 
     [LoggerMessage(
         EventId = 2092,
@@ -297,7 +301,7 @@ internal static partial class Logging
         Level = LogLevel.Critical,
         Message = "The controller is lost, and every connection, scan and advertising set with it. It works again once the adapter is closed and opened"
     )]
-    public static partial void LogControllerLost(this ILogger logger, Exception exception);
+    public static partial void LogControllerLost(this ILogger logger, Exception? exception);
 
     [LoggerMessage(
         EventId = 2122,
@@ -305,24 +309,37 @@ internal static partial class Logging
         Level = LogLevel.Error,
         Message = "A part of the host threw when it learned that the transport failed"
     )]
-    public static partial void LogTransportFailureNotHandled(this ILogger logger, Exception exception);
+    public static partial void LogTransportFailureNotHandled(this ILogger logger, Exception? exception);
 
-    /// <summary> Adds the packet and its bytes to the logs of the scope. Check the level first, as both are allocated </summary>
-    public static IDisposable? BeginPacketScope<T>(this ILogger logger, T packet, byte[] payload) =>
-        logger.BeginScope(
-            new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["@Packet"] = packet,
-                ["PacketPayload"] = payload,
-            }
-        );
+    /// <summary> Adds the packet and its bytes to the logs of the scope, if the settings allow it. Check the level first, as both are allocated </summary>
+    public static IDisposable? BeginPacketScope<T>(
+        this ILogger logger,
+        T packet,
+        byte[] payload,
+        HciSettings settings
+    ) =>
+        settings.IncludeAddresses
+            ? logger.BeginScope(
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["@Packet"] = packet,
+                    ["PacketPayload"] = payload,
+                }
+            )
+            : null;
 
-    /// <summary> Adds the bytes of a packet to the logs of the scope, unless they are off </summary>
+    /// <summary> Adds the bytes of a packet to the logs of the scope, unless they are off or the settings leave them out </summary>
     /// <param name="logger"> The logger </param>
     /// <param name="level"> The level of the event that is logged within the scope </param>
     /// <param name="payload"> The bytes, only copied when the level is on </param>
-    public static IDisposable? BeginPayloadScope(this ILogger logger, LogLevel level, ReadOnlySpan<byte> payload) =>
-        logger.IsEnabled(level)
+    /// <param name="settings"> What logs may contain </param>
+    public static IDisposable? BeginPayloadScope(
+        this ILogger logger,
+        LogLevel level,
+        ReadOnlySpan<byte> payload,
+        HciSettings settings
+    ) =>
+        settings.IncludeAddresses && logger.IsEnabled(level)
             ? logger.BeginScope(
                 new Dictionary<string, object?>(StringComparer.Ordinal) { ["PacketPayload"] = payload.ToArray() }
             )
@@ -342,10 +359,10 @@ internal static partial class Logging
         activity.SetTag("DeviceAddress", connection.Address);
         activity.SetTag("Connection.Handle", $"{connection.ConnectionHandle:X4}");
         activity.SetTag("Connection.ServerAddress", connection.Address);
-        activity.SetTag("Connection.ClientAddress", connection.PeerAddress);
+        activity.SetTag("Connection.ClientAddress", connection.Device.Settings.Shown(connection.PeerAddress));
         activity.SetTag("Connection.Role", "Server");
 
-        activity.SetDeconstructedTags("Request", request);
+        activity.SetDeconstructedTags("Request", request, connection.Device.Settings);
         activity.SetTag("Request.OpCode", requestName);
         return activity;
     }

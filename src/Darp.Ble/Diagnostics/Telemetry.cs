@@ -69,7 +69,7 @@ internal static class Telemetry
     /// <param name="activity"> The span, null when nobody listens </param>
     /// <param name="outcome"> The outcome </param>
     /// <param name="exception"> The failure, if any </param>
-    /// <param name="settings"> What the span may show; peer operations pass theirs, so a message naming the peer can be left out </param>
+    /// <param name="settings"> What the span may show of the failure; nothing when null </param>
     public static void Finish(
         Activity? activity,
         string outcome,
@@ -82,10 +82,7 @@ internal static class Telemetry
         activity.SetTag(OutcomeTag, outcome);
         if (outcome is not (Success or Cancelled))
         {
-            string? description =
-                exception is null ? null
-                : settings is null ? exception.Message
-                : settings.Describe(exception);
+            string? description = exception is null ? null : settings?.Describe(exception);
             activity.SetStatus(ActivityStatusCode.Error, description);
         }
         activity.Stop();

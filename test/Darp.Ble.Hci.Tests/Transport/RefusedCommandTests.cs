@@ -25,7 +25,7 @@ public sealed class RefusedCommandTests
     [InlineData(true)]
     public async Task ACommandThatCannotBeEncoded_EndsTheSession(bool hasLogger)
     {
-        await using var transport = new H4TransportLayer(new MinimalController(), null);
+        await using var transport = new H4TransportLayer(new MinimalController(), HciSettings.Default, null);
         await using HciDevice device = await OpenAsync(transport, hasLogger ? NullLoggerFactory.Instance : null);
 
         (CommandOutcome outcome, _) = await device
@@ -41,7 +41,7 @@ public sealed class RefusedCommandTests
     [Fact]
     public async Task ACommandNobodyLogs_IsEncodedOnce()
     {
-        await using var transport = new H4TransportLayer(new MinimalController(), null);
+        await using var transport = new H4TransportLayer(new MinimalController(), HciSettings.Default, null);
         await using HciDevice device = await OpenAsync(transport, NullLoggerFactory.Instance);
         var writes = new StrongBox<int>();
 

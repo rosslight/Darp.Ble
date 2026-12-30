@@ -88,7 +88,7 @@ internal static class L2CapSignaling
         connection.Logger.LogMalformedSignalingFrameDropped(
             connection.ConnectionHandle,
             frame.Length,
-            Convert.ToHexString(frame[..Math.Min(frame.Length, Mtu)])
+            connection.Device.Settings.Shown(Convert.ToHexString(frame[..Math.Min(frame.Length, Mtu)]))
         );
     }
 

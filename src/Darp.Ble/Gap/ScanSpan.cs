@@ -7,15 +7,17 @@ namespace Darp.Ble.Gap;
 internal sealed class ScanSpan
 {
     private readonly Activity _activity;
+    private readonly DiagnosticsSettings _diagnostics;
     private Exception? _error;
 
-    private ScanSpan(Activity activity)
+    private ScanSpan(Activity activity, DiagnosticsSettings diagnostics)
     {
         _activity = activity;
+        _diagnostics = diagnostics;
     }
 
     /// <summary> Starts the span, or returns null when nobody listens </summary>
-    public static ScanSpan? Start(string backend)
+    public static ScanSpan? Start(string backend, DiagnosticsSettings diagnostics)
     {
         Activity? previous = Activity.Current;
         Activity? activity = Telemetry.Source.StartActivity("Scan", ActivityKind.Consumer);
@@ -24,7 +26,7 @@ internal sealed class ScanSpan
         Activity.Current = previous;
         if (activity.IsAllDataRequested)
             activity.SetTag(Telemetry.BackendTag, backend);
-        return new ScanSpan(activity);
+        return new ScanSpan(activity, diagnostics);
     }
 
     /// <summary> Records why the scan failed; a later failure, e.g. stopping the radio, replaces an earlier cancellation </summary>
@@ -41,6 +43,6 @@ internal sealed class ScanSpan
             _error is not null ? Telemetry.OutcomeOf(_error)
             : cancelled ? Telemetry.Cancelled
             : Telemetry.Success;
-        Telemetry.Finish(_activity, outcome, _error);
+        Telemetry.Finish(_activity, outcome, _error, _diagnostics);
     }
 }

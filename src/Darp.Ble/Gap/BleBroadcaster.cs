@@ -1,4 +1,5 @@
 using Darp.Ble.Backends;
+using Darp.Ble.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Gap;
@@ -8,6 +9,7 @@ public sealed class BleBroadcaster
 {
     private readonly IBroadcasterDriver _driver;
     private readonly TimeProvider _timeProvider;
+    private readonly DiagnosticsSettings _diagnostics;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
     private readonly List<AdvertisingSet> _sets = [];
@@ -15,11 +17,18 @@ public sealed class BleBroadcaster
     // Disposal waits for every creation it admitted
     private readonly OperationTracker _creations = new();
 
-    internal BleBroadcaster(BleAdapter adapter, IBroadcasterDriver driver, TimeProvider timeProvider, ILogger logger)
+    internal BleBroadcaster(
+        BleAdapter adapter,
+        IBroadcasterDriver driver,
+        TimeProvider timeProvider,
+        DiagnosticsSettings diagnostics,
+        ILogger logger
+    )
     {
         Adapter = adapter;
         _driver = driver;
         _timeProvider = timeProvider;
+        _diagnostics = diagnostics;
         _logger = logger;
     }
 
@@ -68,6 +77,7 @@ public sealed class BleBroadcaster
                 scanResponseData,
                 autoRestart,
                 _timeProvider,
+                _diagnostics,
                 _logger
             );
             events.Attach(set);

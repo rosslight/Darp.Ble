@@ -37,7 +37,7 @@ internal static partial class Logging
         string backend,
         string? adapterName,
         BleOpenErrorKind kind,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(
@@ -50,7 +50,7 @@ internal static partial class Logging
         this ILogger logger,
         string backend,
         string? adapterName,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(
@@ -77,7 +77,7 @@ internal static partial class Logging
     );
 
     [LoggerMessage(EventId = 1103, EventName = "ScanFailed", Level = LogLevel.Warning, Message = "Scan failed")]
-    public static partial void LogScanFailed(this ILogger logger, Exception exception);
+    public static partial void LogScanFailed(this ILogger logger, Exception? exception);
 
     [LoggerMessage(
         EventId = 1104,
@@ -93,7 +93,7 @@ internal static partial class Logging
         Level = LogLevel.Warning,
         Message = "The radio scan could not be stopped after its last scan ended; the radio may still scan"
     )]
-    public static partial void LogScanStopFailed(this ILogger logger, Exception exception);
+    public static partial void LogScanStopFailed(this ILogger logger, Exception? exception);
 
     [LoggerMessage(
         EventId = 1200,
@@ -120,7 +120,7 @@ internal static partial class Logging
     public static partial void LogAdvertisingRestartFailed(
         this ILogger logger,
         BleAddress address,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(
@@ -129,7 +129,7 @@ internal static partial class Logging
         Level = LogLevel.Warning,
         Message = "Advertising set {Address} stopped because of an error"
     )]
-    public static partial void LogAdvertisingFailed(this ILogger logger, BleAddress address, Exception exception);
+    public static partial void LogAdvertisingFailed(this ILogger logger, BleAddress address, Exception? exception);
 
     [LoggerMessage(
         EventId = 1204,
@@ -140,7 +140,7 @@ internal static partial class Logging
     public static partial void LogAdvertisingCleanupFailed(
         this ILogger logger,
         BleAddress address,
-        Exception exception
+        Exception? exception
     );
 
     [LoggerMessage(

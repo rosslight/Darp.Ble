@@ -12,7 +12,7 @@ internal sealed record DiagnosticsSettings(bool IncludeAddresses)
     /// <summary> A peer address as logs and spans may show it </summary>
     public object Peer(BleAddress address) => IncludeAddresses ? address : Hidden;
 
-    /// <summary> An exception of a peer operation as logs may attach it; its message may name the peer, so it is left out with the addresses </summary>
+    /// <summary> An exception as logs may attach it; it may name a peer or hold what one sent, so it is left out with the addresses </summary>
     public Exception? Exception(Exception exception) => IncludeAddresses ? exception : null;
 
     /// <summary> How a span describes a failure: the message, or only the exception's type when addresses are left out </summary>

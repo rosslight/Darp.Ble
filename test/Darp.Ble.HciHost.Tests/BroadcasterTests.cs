@@ -67,12 +67,20 @@ public sealed class BroadcasterTests
             .ShouldBe([0, 1, 0]);
     }
 
-    [Fact]
-    public async Task ASetTheControllerNeitherConfiguresNorRemoves_FailsWithWhyItCouldNotBeCreated()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASetTheControllerNeitherConfiguresNorRemoves_FailsWithWhyItCouldNotBeCreated(
+        bool includeAddresses
+    )
     {
         var loggerFactory = new RecordingLoggerFactory();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: loggerFactory);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(
+            controller,
+            loggerFactory: loggerFactory,
+            includeAddresses: includeAddresses
+        );
         // Memory Capacity Exceeded for the data, Command Disallowed for the removal
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_DATA, "01372007");
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Remove_Advertising_Set, "013C200C");
@@ -82,10 +90,9 @@ public sealed class BroadcasterTests
         );
 
         exception.NativeCode.ShouldBe(0x07);
-        loggerFactory
-            .Entries.Single(entry => entry.EventId.Id == 2110)
-            .Exception.ShouldBeOfType<BleException>()
-            .NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+        Exception? logged = loggerFactory.Entries.Single(entry => entry.EventId.Id == 2110).Exception;
+        (logged as BleException)?.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
+        (logged is BleException).ShouldBe(includeAddresses);
     }
 
     [Fact]

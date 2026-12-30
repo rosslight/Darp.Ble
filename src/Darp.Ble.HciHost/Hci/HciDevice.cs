@@ -96,7 +96,7 @@ internal sealed class HciDevice : IAsyncDisposable
         Address = randomAddress;
         Settings = settings;
         Host = new HciHost(this, transportLayer, loggerFactory?.CreateLogger<HciHost>());
-        GattServer = new GattServer(loggerFactory?.CreateLogger<GattServer>());
+        GattServer = new GattServer(settings, loggerFactory?.CreateLogger<GattServer>());
     }
 
     /// <summary>Initializes the host and prepares the controller for use.</summary>

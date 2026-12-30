@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Darp.Ble.Backends;
+using Darp.Ble.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Gap;
@@ -11,15 +12,17 @@ public sealed class BleObserver
 {
     private readonly ScanCoordinator _coordinator;
     private readonly QueueOptions _defaultQueue;
+    private readonly DiagnosticsSettings _diagnostics;
     private readonly ILogger _logger;
 
-    internal BleObserver(BleAdapter adapter, IObserverDriver driver, QueueOptions defaultQueue, ILogger logger)
+    internal BleObserver(BleAdapter adapter, IObserverDriver driver, BleCoreOptions options, ILogger logger)
     {
         Adapter = adapter;
-        _coordinator = new ScanCoordinator(driver, adapter.Backend, logger, () =>
+        _coordinator = new ScanCoordinator(driver, adapter.Backend, options.Diagnostics, logger, () =>
             adapter.NotAdmitted(typeof(BleObserver))
         );
-        _defaultQueue = defaultQueue;
+        _defaultQueue = options.AdvertisementQueue;
+        _diagnostics = options.Diagnostics;
         _logger = logger;
     }
 
@@ -73,7 +76,7 @@ public sealed class BleObserver
     {
         ArgumentNullException.ThrowIfNull(queue);
         // One span per scan, never per advertisement; nothing when nobody listens
-        ScanSpan? span = ScanSpan.Start(Adapter.Backend);
+        ScanSpan? span = ScanSpan.Start(Adapter.Backend, _diagnostics);
         try
         {
             ItemQueue<IGapAdvertisement> listener;

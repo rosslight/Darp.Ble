@@ -10,14 +10,18 @@ namespace Darp.Ble.HciHost;
 /// <summary> One HCI controller; each opening opens a transport of its own and sets the controller up </summary>
 internal sealed class HciHostAdapterSource(
     string? name,
-    Func<BleBackendContext, CancellationToken, ValueTask<ITransportLayer>> openTransport,
+    Func<BleBackendContext, HciSettings, CancellationToken, ValueTask<ITransportLayer>> openTransport,
     BleAddress? randomAddress,
     HciSettings settings,
     bool includeGattService
 ) : IBleAdapterSource
 {
-    private readonly Func<BleBackendContext, CancellationToken, ValueTask<ITransportLayer>> _openTransport =
-        openTransport;
+    private readonly Func<
+        BleBackendContext,
+        HciSettings,
+        CancellationToken,
+        ValueTask<ITransportLayer>
+    > _openTransport = openTransport;
     private readonly BleAddress? _randomAddress = randomAddress;
     private readonly HciSettings _settings = settings;
     private readonly bool _includeGattService = includeGattService;
@@ -28,17 +32,19 @@ internal sealed class HciHostAdapterSource(
     {
         cancellationToken.ThrowIfCancellationRequested();
         BleAddress address = _randomAddress ?? BleAddress.NewRandomStaticAddress();
+        HciSettings deviceSettings = _settings with { IncludeAddresses = context.IncludeAddresses };
         // What to close when the setup fails: the transport until a device owns it
         IAsyncDisposable? opened = null;
         try
         {
-            ITransportLayer transport = await _openTransport(context, cancellationToken).ConfigureAwait(false);
+            ITransportLayer transport = await _openTransport(context, deviceSettings, cancellationToken)
+                .ConfigureAwait(false);
             opened = transport;
             // Owned by the driver once the setup succeeded
             var device = new HciDevice(
                 transport,
                 address.Value,
-                _settings,
+                deviceSettings,
                 context.TimeProvider,
                 context.LoggerFactory
             );
@@ -50,7 +56,7 @@ internal sealed class HciHostAdapterSource(
         catch (Exception e)
         {
             if (opened is not null)
-                await CloseAsync(opened, context.LoggerFactory).ConfigureAwait(false);
+                await CloseAsync(opened, deviceSettings, context.LoggerFactory).ConfigureAwait(false);
             // Whoever opens the stream knows best why it could not
             if (e is BleOpenException)
                 throw;
@@ -67,7 +73,7 @@ internal sealed class HciHostAdapterSource(
         }
     }
 
-    private async Task CloseAsync(IAsyncDisposable opened, ILoggerFactory loggerFactory)
+    private async Task CloseAsync(IAsyncDisposable opened, HciSettings deviceSettings, ILoggerFactory loggerFactory)
     {
         try
         {
@@ -76,7 +82,9 @@ internal sealed class HciHostAdapterSource(
         catch (Exception closingFailure)
         {
             // The caller needs to know why the setup failed
-            loggerFactory.CreateLogger<HciHostAdapterSource>().LogControllerCleanupFailed(Name, closingFailure);
+            loggerFactory
+                .CreateLogger<HciHostAdapterSource>()
+                .LogControllerCleanupFailed(Name, deviceSettings.Exception(closingFailure));
         }
     }
 

@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Sockets;
+using Darp.Ble.Data;
+using Darp.Ble.Gap;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
@@ -79,6 +83,91 @@ public sealed class StreamTests
 
         exception.GetBaseException().ShouldBeOfType<InvalidH4PacketTypeException>();
         exception.IsTransient.ShouldBeTrue();
+    }
+
+    /// <summary> A single byte too many, and the rest is a report with the address of a peer. The exception holds all of it </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task BytesThatAreNoPacket_ReachLogsAndSpansOnlyWithAddresses(bool isOpen, bool includeAddresses)
+    {
+        byte[] bytes = Convert.FromHexString(
+            "FF043E220D011000016655443322110100FF7FB40000FF0000000000000807FF4C00ABCD9137"
+        );
+        var spans = new ConcurrentQueue<Activity>();
+        // Tells the spans of this test from those of others that run at the same time
+        using Activity root = new Activity("Test").Start();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name.StartsWith("Darp.Ble", StringComparison.Ordinal),
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = span =>
+            {
+                if (span.TraceId == root.TraceId && span.Status is ActivityStatusCode.Error)
+                    spans.Enqueue(span);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var logger = new RecordingLoggerFactory();
+        var stream = new ControllerStream(closingFailure: new IOException("Does not close"));
+        var manager = new BleManager(
+            builder =>
+                builder
+                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
+                    .AddHciHost(_ => ValueTask.FromResult<Stream>(stream)),
+            logger
+        );
+        BleAdapterInfo info = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
+
+        Exception? failure;
+        if (isOpen)
+        {
+            await using BleAdapter adapter = await info.OpenAsync(Token);
+            await adapter.Broadcaster.StartAdvertisingAsync(
+                AdvertisingData.Empty,
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: Token
+            );
+            await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
+                .Observer.ScanAsync(Token)
+                .GetAsyncEnumerator(Token);
+            Task<bool> next = scan.MoveNextAsync().AsTask();
+            await Watchdog.UntilAsync(() => logger.Entries.Any(entry => entry.EventId.Name is "ScanStarted"));
+            stream.Push(bytes);
+            await Should.ThrowAsync<BleException>(next.WithWatchdog());
+            failure = await adapter.Closed.WithWatchdog();
+        }
+        else
+        {
+            stream.Push(bytes);
+            failure = await Should.ThrowAsync<BleOpenException>(() => info.OpenAsync(Token));
+        }
+
+        int[] events = isOpen ? [1103, 1203, 2001, H4StreamCloseFailed, 2107] : [1002, 2001, H4StreamCloseFailed];
+        RecordingLoggerFactory.Entry[] Logged() =>
+            [.. logger.Entries.Where(entry => events.Contains(entry.EventId.Id))];
+        await Watchdog.UntilAsync(() => Logged().Length == events.Length);
+        Logged().ShouldAllBe(entry => entry.Exception != null == includeAddresses);
+        Logged()
+            .ShouldContain(entry =>
+                entry.Message.Contains(
+                    includeAddresses ? "Received invalid packet type" : "exception InvalidH4PacketTypeException.",
+                    StringComparison.Ordinal
+                )
+            );
+        // The app gets the cause either way
+        failure.ShouldNotBeNull().GetBaseException().ShouldBeOfType<InvalidH4PacketTypeException>();
+        spans.ShouldNotBeEmpty();
+        if (includeAddresses)
+            return;
+        logger.Entries.ShouldAllBe(entry => entry.Exception == null);
+        spans.ShouldAllBe(span => !span.Events.Any());
+        spans.ShouldAllBe(span =>
+            span.StatusDescription != null && span.StatusDescription.EndsWith("Exception", StringComparison.Ordinal)
+        );
     }
 
     [Fact]

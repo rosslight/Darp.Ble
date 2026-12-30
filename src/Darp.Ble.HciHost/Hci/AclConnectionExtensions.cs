@@ -27,7 +27,7 @@ internal static class AclConnectionExtensions
         where TAttPdu : IAttPdu, IBinaryWritable
     {
         ArgumentNullException.ThrowIfNull(connection);
-        activity?.SetDeconstructedTags("Response", attPdu);
+        activity?.SetDeconstructedTags("Response", attPdu, connection.Device.Settings);
         // Dropped once the link is down: nobody waits for it
         if (connection.DisconnectToken.IsCancellationRequested)
             return;
@@ -96,8 +96,14 @@ internal static class AclConnectionExtensions
         }
         if (connection.Logger?.IsEnabled(LogLevel.Trace) is true)
         {
-            using (connection.Logger.BeginDeconstructedScope(attPdu))
-            using (connection.Logger.BeginPayloadScope(LogLevel.Trace, frame.AsSpan(4, pduLength)))
+            using (connection.Logger.BeginDeconstructedScope(attPdu, connection.Device.Settings))
+            using (
+                connection.Logger.BeginPayloadScope(
+                    LogLevel.Trace,
+                    frame.AsSpan(4, pduLength),
+                    connection.Device.Settings
+                )
+            )
             {
                 connection.Logger.LogAttPacketTransmission(
                     "Host",
