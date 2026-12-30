@@ -67,6 +67,37 @@ public sealed class BleObserverTests
     }
 
     [Fact]
+    public async Task AScanThatNobodyReads_KeepsTheLast10000Reports()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+
+        // One more than the queue holds
+        _driver.Report([Adv(1), Adv(2), .. Enumerable.Repeat(Adv(3), 9_999)]);
+
+        // By its address, so a failure tells which report came
+        (await scan.TakeAsync(1))[0].Address.ShouldBe(Adv(2).Address);
+    }
+
+    [Fact]
+    public async Task AConfiguredQueue_IsUsedByScansThatDoNotBringTheirOwn()
+    {
+        await using BleAdapter adapter = await OpenAsync(configureQueues: queues =>
+            queues.Advertisements = new QueueOptions(2, QueueFullMode.DropOldest)
+        );
+        await using ScanSession configured = await StartScanAsync(adapter.Observer.ScanAsync(Token));
+        await using ScanSession own = await StartScanAsync(
+            adapter.Observer.ScanAsync(new QueueOptions(3, QueueFullMode.DropNewest), Token),
+            skipWarmUpOf: configured
+        );
+
+        _driver.Report(Adv(1), Adv(2), Adv(3), Adv(4));
+
+        (await configured.TakeAsync(2)).ShouldBe([Adv(3), Adv(4)]);
+        (await own.TakeAsync(3)).ShouldBe([Adv(1), Adv(2), Adv(3)]);
+    }
+
+    [Fact]
     public async Task UnboundedQueue_KeepsEveryReport()
     {
         await using BleAdapter adapter = await OpenAsync();
@@ -313,10 +344,18 @@ public sealed class BleObserverTests
         driver.DisposeCount.ShouldBe(1);
     }
 
-    private async Task<BleAdapter> OpenAsync(ILoggerFactory? loggerFactory = null)
+    private async Task<BleAdapter> OpenAsync(
+        ILoggerFactory? loggerFactory = null,
+        Action<BleQueueDefaults>? configureQueues = null
+    )
     {
         var manager = new BleManager(
-            builder => builder.AddBackend(new TestBackend(new TestAdapterDriver { Observer = _driver })),
+            builder =>
+            {
+                if (configureQueues is not null)
+                    builder.ConfigureQueues(configureQueues);
+                builder.AddBackend(new TestBackend(new TestAdapterDriver { Observer = _driver }));
+            },
             loggerFactory
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
