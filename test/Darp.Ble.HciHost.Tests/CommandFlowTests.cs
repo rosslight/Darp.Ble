@@ -50,6 +50,52 @@ public sealed class CommandFlowTests
             .ShouldBe([HciPacketType.HciEvent, HciPacketType.HciCommand, HciPacketType.HciEvent]);
     }
 
+    /// <summary> The first caller goes on only after the second change is done, as may happen on a busy machine </summary>
+    [Fact]
+    public async Task OfTwoAddressChangesAtOnce_TheAdapterKeepsTheOneTheControllerTookLast()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        var firstAddress = BleAddress.CreateRandomAddress((UInt48)0xC10000000001);
+        var secondAddress = BleAddress.CreateRandomAddress((UInt48)0xC20000000002);
+        using var secondIsDone = new ManualResetEventSlim();
+        ActivityTraceId firstTrace = default;
+        var wasFirstHeld = false;
+        // The span of a command ends on the way back to its caller, once the next command has its turn
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Darp.Ble.Hci",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = span =>
+            {
+                if (span.TraceId == firstTrace)
+                    wasFirstHeld = secondIsDone.Wait(Watchdog, CancellationToken.None);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        // Answered below, once both changes wait: an answer that is already there would let the first go on in this test's call
+        controller.Hold(HciOpCode.HCI_LE_Set_Random_Address);
+        controller.StartRecording();
+        Task first;
+        using (Activity trace = new Activity("First").Start())
+        {
+            firstTrace = trace.TraceId;
+            first = adapter.SetRandomAddressAsync(firstAddress, Token);
+        }
+        Task second = adapter.SetRandomAddressAsync(secondAddress, Token);
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Random_Address, occurrence: 2).WithWatchdog();
+        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("01052000"));
+        await second.WithWatchdog();
+        secondIsDone.Set();
+        await first.WithWatchdog();
+
+        wasFirstHeld.ShouldBeTrue();
+        adapter.RandomAddress.ShouldBe(secondAddress);
+    }
+
     /// <summary> An answer that a dongle still had for an earlier session says nothing about the room for the reset </summary>
     [Fact]
     public async Task NoRoomReportedBeforeTheReset_DoesNotHoldItBack()
