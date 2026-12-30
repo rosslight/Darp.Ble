@@ -322,14 +322,7 @@ public sealed class ConnectedCentral
         try
         {
             CancellationToken lifetime = _lifetime.Token;
-            try
-            {
-                await _handlerTurn.WaitAsync(lifetime).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-            {
-                throw Ended();
-            }
+            await _handlerTurn.WaitAsync(lifetime).ConfigureAwait(false);
             try
             {
                 return await RunWithTurnAsync(operation, uuid, handler, lifetime).ConfigureAwait(false);

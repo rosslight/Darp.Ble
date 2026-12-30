@@ -189,7 +189,9 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
 
     // Without a change, the objects of a new discovery are released and the earlier ones go on. That assumes two things
     // Windows' documentation does not say: releasing the new objects leaves the earlier ones usable, and this event comes
-    // before the discovery that follows a change. If one is wrong, a call meets a closed object, which CallAsync reports
+    // before Windows answers the discovery that follows a change. Measured on Windows 11, it comes while that discovery
+    // runs, so the count is read once its result is there. If one is wrong, a call meets a closed object, which CallAsync
+    // reports
     private void OnServicesChanged(BluetoothLEDevice sender, object args) => Interlocked.Increment(ref _serviceChanges);
 
     private void OnMaxPduSizeChanged(GattSession sender, object args) => _sink.OnMtuChanged(sender.MaxPduSize);
