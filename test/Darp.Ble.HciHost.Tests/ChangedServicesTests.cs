@@ -18,6 +18,9 @@ public sealed class ChangedServicesTests
     private const ushort ValueHandle = 0x0003;
     private const ushort CccdHandle = 0x0004;
 
+    // The value of the second one: a declaration follows the CCCD of the first
+    private const ushort SecondValueHandle = 0x0006;
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -128,6 +131,35 @@ public sealed class ChangedServicesTests
 
         (await before[0].ReadAsync(Token)).ShouldBe([1]);
         await ShouldBeNotFoundAsync(() => before[1].ReadAsync(Token));
+    }
+
+    /// <summary> The object before has the same service, and its handle is in the range of it again </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACharacteristicThatWasRemoved_StaysNotFound_WhenItsServiceGrowsAgain(bool discoversAllOfTheShrunk)
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = Peripheral(controller, 0x2A19, 0x2A1A);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
+        RemoteGattCharacteristic removed = (await service.DiscoverCharacteristicsAsync(Token))[1];
+        RemoteDescriptor itsCccd = (await removed.DiscoverDescriptorsAsync(Token))[0];
+
+        AddService(peripheral.RemoveServices(), 0x2A19);
+        await connection.DiscoverServicesAsync(Token);
+        if (discoversAllOfTheShrunk)
+            await service.DiscoverCharacteristicsAsync(Token);
+        AddService(peripheral.RemoveServices(), 0x2A19, 0x2A1B);
+        // Only the services are discovered again
+        await connection.DiscoverServicesAsync(Token);
+
+        await ShouldBeNotFoundAsync(() => removed.WriteAsync(new byte[] { 9 }, Token));
+        await ShouldBeNotFoundAsync(() => itsCccd.WriteAsync(new byte[] { 1, 0 }, Token));
+        peripheral.ValueOf(SecondValueHandle).ShouldBeEmpty();
+        peripheral.ValueOf((ushort)(SecondValueHandle + 1)).ShouldBe([0x00, 0x00]);
+        (await service.DiscoverCharacteristicsAsync(Token))[1].Uuid.ShouldBe(BleUuid.FromUInt16(0x2A1B));
     }
 
     [Fact]
@@ -252,10 +284,18 @@ public sealed class ChangedServicesTests
     }
 
     /// <summary> A battery service with one characteristic, which has a CCCD </summary>
-    private static FakePeripheral Peripheral(FakeController controller) =>
-        new FakePeripheral(controller, 0x0001).AddService(0x180F, service =>
-            service.AddCharacteristic(0x2A19, Everything)
-        );
+    private static FakePeripheral Peripheral(FakeController controller) => Peripheral(controller, 0x2A19);
+
+    /// <summary> A battery service with these characteristics, each with a CCCD </summary>
+    private static FakePeripheral Peripheral(FakeController controller, params ushort[] characteristics) =>
+        AddService(new FakePeripheral(controller, 0x0001), characteristics);
+
+    private static FakePeripheral AddService(FakePeripheral peripheral, params ushort[] characteristics) =>
+        peripheral.AddService(0x180F, service =>
+        {
+            foreach (ushort uuid in characteristics)
+                service.AddCharacteristic(uuid, Everything);
+        });
 
     /// <summary> The same characteristic with a description at the handle its CCCD had, and the CCCD behind it </summary>
     private static void MoveTheCccd(FakePeripheral peripheral) =>

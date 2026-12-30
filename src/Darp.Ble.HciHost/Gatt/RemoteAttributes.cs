@@ -8,14 +8,16 @@ namespace Darp.Ble.HciHost.Gatt;
 /// <remarks>
 /// An object stands for the attribute with its handle and UUID in the same service or characteristic. A discovery that finds
 /// the attribute again returns the same object. One that covers the handle and does not find it, or finds the service or
-/// characteristic around it gone, leaves the object without an attribute: its operations fail instead of reaching whatever
-/// took over the handle
+/// characteristic around it gone or ending before it, leaves the object without an attribute for good: its operations fail
+/// instead of reaching whatever took over the handle, also when the service or characteristic grows again
 /// </remarks>
 internal sealed class RemoteAttributes
 {
     // Guards the map and where its attributes lie: a discovery changes them while writes without response and the read
     // loop look attributes up
     private readonly Lock _lock = new();
+
+    // Only the attributes that are still there: each one belongs to a parent that is in here too and reaches up to it
     private readonly Dictionary<ushort, HciHostRemoteAttribute> _byHandle = [];
 
     /// <summary> Takes over what a discovery of the services, characteristics or descriptors in a handle range found </summary>
@@ -55,6 +57,9 @@ internal sealed class RemoteAttributes
                 _byHandle.Remove(old.Handle);
             foreach (T attribute in attributes)
                 _byHandle[attribute.Handle] = attribute;
+            // A service or characteristic that is gone or shrank takes what it no longer holds with it
+            foreach (HciHostRemoteAttribute lost in _byHandle.Values.Where(a => !IsInItsParent(a)).ToArray())
+                _byHandle.Remove(lost.Handle);
         }
         return attributes;
     }
@@ -90,7 +95,7 @@ internal sealed class RemoteAttributes
     public bool IsFound(HciHostRemoteAttribute attribute)
     {
         lock (_lock)
-            return IsFoundCore(attribute);
+            return IsKnown(attribute);
     }
 
     /// <summary> The attribute of the kind at a handle, if a discovery found one </summary>
@@ -100,18 +105,23 @@ internal sealed class RemoteAttributes
         lock (_lock)
         {
             attribute = _byHandle.GetValueOrDefault(handle) as T;
-            return attribute is not null && IsFoundCore(attribute);
+            return attribute is not null;
         }
     }
 
     /// <summary> Called under <see cref="_lock"/> </summary>
-    private bool IsFoundCore(HciHostRemoteAttribute attribute)
-    {
-        if (!ReferenceEquals(_byHandle.GetValueOrDefault(attribute.Handle), attribute))
-            return false;
-        return attribute.Parent is not { } parent
-            || (attribute.Handle > parent.Handle && attribute.Handle <= EndOfCore(parent) && IsFoundCore(parent));
-    }
+    private bool IsKnown(HciHostRemoteAttribute attribute) =>
+        ReferenceEquals(_byHandle.GetValueOrDefault(attribute.Handle), attribute);
+
+    /// <summary> Called under <see cref="_lock"/> </summary>
+    private bool IsInItsParent(HciHostRemoteAttribute attribute) =>
+        attribute.Parent is not { } parent
+        || (
+            attribute.Handle > parent.Handle
+            && attribute.Handle <= EndOfCore(parent)
+            && IsKnown(parent)
+            && IsInItsParent(parent)
+        );
 
     /// <summary> Called under <see cref="_lock"/> </summary>
     private static ushort EndOfCore(HciHostRemoteAttribute attribute) =>
