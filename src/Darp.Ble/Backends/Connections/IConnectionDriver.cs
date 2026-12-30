@@ -18,15 +18,11 @@ namespace Darp.Ble.Backends;
 /// <item> The platform or radio refused the operation, e.g. the app may not use the device: <see cref="BleException"/>; the
 /// connection stays and the caller gets the exception as is. The same goes for an answer of the peer that is malformed </item>
 /// </list>
-/// Disposing it ends this app's connection and must end every task still running, also when it fails. It fails when the link
-/// could not be taken down, which <see cref="ConnectedPeripheral.DisconnectAsync"/> reports to the app. The link may still be
-/// up then, so the driver goes on to report its end through <see cref="IConnectionSink.OnDisconnected"/>, and the core
-/// disposes it again: when the app disconnects again, once the end was reported after the failure, and when the adapter
-/// closes. Disposing it then tries again, or only releases what is left when the link is down. The core never does so while
-/// a disposal runs or after the adapter closed
+/// The core disposes a connection it got exactly once: when the link is down, or when the adapter closes and the link stayed
+/// up. Disposing releases what the driver holds. Nothing is called or reported afterwards
 /// </remarks>
 [Experimental(Experiments.Backends)]
-public interface IConnectionDriver : IAsyncDisposable
+public interface IConnectionDriver : ILinkDriver, IAsyncDisposable
 {
     /// <summary> Agrees on the ATT MTU with the peer </summary>
     /// <param name="clientMtu"> The largest MTU the core can use; the driver may offer less </param>

@@ -170,7 +170,7 @@ public sealed class ClosingTests
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task closing = Task.CompletedTask;
-        TestCentralConnection first = Connecting(1);
+        TestCentralConnection first = Connecting(_peripheral, 1);
         BleAdapter adapter = await HostAsync(
             async (adapter, central, _) =>
             {
@@ -377,7 +377,7 @@ public sealed class ClosingTests
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         broadcaster.Sets.ShouldHaveSingleItem().HoldDisposal = stopped;
         Task closing = adapter.DisposeAsync().AsTask();
-        peripheral.Sink.OnCentralConnected(Connecting(1));
+        peripheral.Sink.OnCentralConnected(Connecting(peripheral, 1));
 
         stopped.SetResult();
         // Time for a driver that is released too early
@@ -432,12 +432,12 @@ public sealed class ClosingTests
         return await adapters[0].OpenAsync(Token);
     }
 
-    private static TestCentralConnection Connecting(byte address) =>
-        new(new BleAddress(BleAddressType.Public, (UInt48)address));
+    private static TestCentralConnection Connecting(TestPeripheralDriver driver, byte address) =>
+        new(driver, new BleAddress(BleAddressType.Public, (UInt48)address));
 
     private TestCentralConnection Connect(byte address)
     {
-        TestCentralConnection central = Connecting(address);
+        TestCentralConnection central = Connecting(_peripheral, address);
         _peripheral.Sink.OnCentralConnected(central);
         return central;
     }

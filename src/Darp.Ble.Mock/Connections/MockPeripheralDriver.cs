@@ -112,26 +112,9 @@ internal sealed class MockPeripheralDriver(bool includeGattService) : IPeriphera
         return Task.CompletedTask;
     }
 
-    public ValueTask NotifyAsync(
-        ICentralConnectionDriver central,
-        GattCharacteristicDefinition characteristic,
-        ReadOnlyMemory<byte> value,
-        CancellationToken cancellationToken
-    )
-    {
-        ((MockCentralConnection)central).Link.Notify(characteristic, value.Span, cancellationToken);
-        return ValueTask.CompletedTask;
-    }
-
     public void SetGapIdentity(string deviceName, AppearanceValues appearance)
     {
         lock (_lock)
             _identity = (deviceName, appearance);
-    }
-
-    public Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken)
-    {
-        ((MockCentralConnection)central).Link.DisconnectFromPeripheral();
-        return Task.CompletedTask;
     }
 }

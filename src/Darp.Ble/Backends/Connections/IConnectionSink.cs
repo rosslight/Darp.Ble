@@ -7,7 +7,8 @@ namespace Darp.Ble.Backends;
 [Experimental(Experiments.Backends)]
 public interface IConnectionSink
 {
-    /// <summary> Reports that the link ended without this app asking for it, or after disposing the driver failed to end it </summary>
+    /// <summary> The link is down. Not needed for an end that <see cref="ILinkDriver.DisconnectAsync"/> completed for </summary>
+    /// <remarks> Only when the link is really down, not when a disconnect was refused. A second report is ignored </remarks>
     /// <param name="info"> Why it ended </param>
     void OnDisconnected(DisconnectInfo info);
 

@@ -127,7 +127,9 @@ public sealed class BleAdapter : IAsyncDisposable
     /// of them calls it: such a call waits for everything but them, so a handler can close its own adapter.
     /// A handler must not wait for the closing of another adapter that waits for this handler in turn, as neither ends then: two
     /// handlers that each close the other's adapter, or a handler of a simulated mock peripheral that closes the mock adapter
-    /// while it closes already
+    /// while it closes already.
+    /// The same goes for a callback that a handler registered on its cancellation token: it may run after the handler returned,
+    /// and must return without waiting for the closing, which waits for it
     /// </remarks>
     /// <returns> A task that completes once the driver is disposed and, unless a handler or the disposal of a state calls it, the handlers returned and the states are disposed </returns>
     public ValueTask DisposeAsync()

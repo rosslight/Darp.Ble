@@ -188,13 +188,12 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
     }
 
     public async ValueTask NotifyAsync(
-        ICentralConnectionDriver central,
+        WinRTCentralLink link,
         GattCharacteristicDefinition characteristic,
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken
     )
     {
-        var link = (WinRTCentralLink)central;
         cancellationToken.ThrowIfCancellationRequested();
         GattLocalCharacteristic? native;
         lock (_lock)
@@ -223,15 +222,13 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
         throw new NotSupportedException("Windows serves the GAP service itself");
 
     /// <summary> Ends this app's connection to the central; Windows may keep the link for other apps </summary>
-    public Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken)
+    public void Disconnect(WinRTCentralLink link)
     {
-        var link = (WinRTCentralLink)central;
         lock (_announcing)
         {
             if (_sessions.End(link))
-                End(link, new DisconnectInfo(DisconnectReason.LocalRequest));
+                _subscriptions.Forget(link);
         }
-        return Task.CompletedTask;
     }
 
     /// <summary> The central of a session; announced to the core before its first request. Null for a session that closed </summary>
@@ -247,7 +244,7 @@ internal sealed class WinRTPeripheralDriver(Radio radio, ILogger logger) : IPeri
             if (session.SessionStatus is GattSessionStatus.Closed)
                 return null;
             (WinRTCentralLink? link, bool isNew) = _sessions.Resolve(deviceId, session, () =>
-                new WinRTCentralLink(deviceId, address)
+                new WinRTCentralLink(this, deviceId, address)
             );
             if (link is null)
                 return null;

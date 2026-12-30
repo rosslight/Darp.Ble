@@ -38,9 +38,6 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
-    // Set by the first disposal; the ones after a failure share it
-    private Task? _listeningEnded;
-
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
     public HciHostConnectionDriver(HciDevice device, AclConnection connection, IConnectionSink? sink, ILogger logger)
     {
@@ -324,35 +321,25 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void Error(AttOpCode opCode, ushort handle, AttErrorCode code) =>
         _connection.EnqueueGattErrorResponse(opCode, handle, code, null);
 
-    /// <summary>
-    /// Takes the link down unless it is down already; the core has failed this connection's operations before. A link that
-    /// stays up still reports its end, so another try learns of it before the handle can go to the next link
-    /// </summary>
-    public async ValueTask DisposeAsync()
+    /// <summary> Takes the link down unless it is down already. A link that stays up still reports its end, so another try learns of it before the handle can go to the next link </summary>
+    public Task DisconnectAsync()
     {
-        try
-        {
-            await _disconnector.DisconnectAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            // Also when disconnecting failed: nothing answers on a released link
-            Client.End(new BleException("The connection was released"));
-            _assemblerSubscription.Dispose();
-            // Waits by itself: a link that stayed up may go down later without another disposal
-            if (_listeningEnded is null)
-            {
-                // The wait may outlive the caller by far and must not keep what flows with it, e.g. the app's async locals
-                using AsyncFlowControl _ = ExecutionContext.SuppressFlow();
-                _listeningEnded = StopListeningOnceDownAsync();
-            }
-        }
+        // At once: disconnecting a peer that is out of range takes as long as its supervision timeout
+        Client.End(new BleException("The connection was released"));
+        return _disconnector.DisconnectAsync();
     }
 
-    private async Task StopListeningOnceDownAsync()
+    /// <summary> The link is down or given up: nothing listens to it any more </summary>
+    public void Release()
     {
-        await _down.Task.ConfigureAwait(false);
-        _device.Host.TransportFailed -= OnTransportFailed;
+        _assemblerSubscription.Dispose();
         _hostSubscription.Dispose();
+        _device.Host.TransportFailed -= OnTransportFailed;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Release();
+        return ValueTask.CompletedTask;
     }
 }

@@ -83,7 +83,7 @@ public sealed class UnsubscribeTests
         LocalGattCharacteristic first = service.AddCharacteristic(0x2A19, GattProperty.Notify);
         LocalGattCharacteristic second = service.AddCharacteristic(0x2A1B, GattProperty.Notify);
         await adapter.Peripheral.AddServiceAsync(service, Token);
-        var connection = new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)1));
+        var connection = new TestCentralConnection(_driver, new BleAddress(BleAddressType.Public, (UInt48)1));
         _driver.Sink.OnCentralConnected(connection);
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         _driver.Sink.OnSubscriptionChanged(connection, first.Definition, enabled: true);

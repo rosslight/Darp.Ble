@@ -49,19 +49,8 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
         return Task.CompletedTask;
     }
 
-    public ValueTask NotifyAsync(
-        ICentralConnectionDriver central,
-        GattCharacteristicDefinition characteristic,
-        ReadOnlyMemory<byte> value,
-        CancellationToken cancellationToken
-    ) => ((HciHostCentralLink)central).NotifyAsync(characteristic, value, cancellationToken);
-
     public void SetGapIdentity(string deviceName, AppearanceValues appearance) =>
         _database.Identity = (deviceName, appearance);
-
-    // The core learns the end from Disconnection Complete, through OnCentralDisconnected
-    public Task DisconnectAsync(ICentralConnectionDriver central, CancellationToken cancellationToken) =>
-        ((HciHostCentralLink)central).DisconnectAsync().WaitAsync(cancellationToken);
 
     [MessageSink]
     private void OnConnectionComplete(HciLeEnhancedConnectionCompleteV1Event hciEvent)

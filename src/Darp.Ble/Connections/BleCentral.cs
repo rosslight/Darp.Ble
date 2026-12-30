@@ -23,8 +23,8 @@ public sealed class BleCentral
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
 
-    // Until their link is down and their backend released them, so disposal waits for connections whose link is already
-    // down too, and tries again to end the links that stayed up
+    // From the link coming up until it is down and the driver released, also those that ConnectAsync never handed out. So
+    // disposal waits for every one, and tries again to end the links that stayed up
     private readonly List<ConnectedPeripheral> _connections = [];
 
     // Disposal cancels the connection attempts it admitted and waits for them
@@ -53,13 +53,21 @@ public sealed class BleCentral
     public BleAdapter Adapter { get; }
 
     /// <summary> The open connections, as a snapshot </summary>
-    /// <remarks> A connection leaves it once its <see cref="ConnectedPeripheral.Disconnected"/> completed </remarks>
+    /// <remarks>
+    /// Open means not known to be down: a connection leaves the list once its <see cref="ConnectedPeripheral.Disconnected"/>
+    /// completed. So one whose link could not be taken down stays in it, although its calls all fail
+    /// </remarks>
     public IReadOnlyList<ConnectedPeripheral> Connections
     {
         get
         {
             lock (_lock)
-                return [.. _connections.Where(connection => !connection.Disconnected.IsCompleted)];
+                return
+                [
+                    .. _connections.Where(connection =>
+                        connection.Lifetime.IsOpened && !connection.Disconnected.IsCompleted
+                    ),
+                ];
         }
     }
 
@@ -204,30 +212,24 @@ public sealed class BleCentral
             _diagnostics,
             _logger
         );
+        lock (_lock)
+            _connections.Add(connection);
         events.Attach(connection);
         try
         {
             await _observer.ResumeAsync().ConfigureAwait(false);
             await connection.ExchangeMtuAsync(cancellationToken).ConfigureAwait(false);
-            lock (_lock)
-            {
-                // A link that comes up after the caller gave up, or while the adapter closes, is never handed out
-                cancellationToken.ThrowIfCancellationRequested();
-                // Checked under this lock: a teardown that starts later removes the connection after it was added
-                if (connection.Ending is { } ending)
-                    throw new BleDisconnectedException(ending);
-                _connections.Add(connection);
-                connection.CountOpen();
-            }
+            // A link that comes up after the caller gave up, or while the adapter closes, is never handed out
+            cancellationToken.ThrowIfCancellationRequested();
+            if (connection.Lifetime.Open() is { } ending)
+                throw new BleDisconnectedException(ending);
         }
         catch (Exception e)
         {
-            // An ATT timeout may have ended it already; nobody asked for another try then
+            // A link that stays up is left for the disposal of the adapter
             Exception? takeDownFailure = await connection
-                .End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: true, tryAgain: false)
+                .Lifetime.EndAsync(new DisconnectInfo(DisconnectReason.LocalRequest))
                 .ConfigureAwait(false);
-            if (takeDownFailure is not null)
-                await KeepStayingUpAsync(connection).ConfigureAwait(false);
             // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly
             if (e is BleException failure)
             {
@@ -254,23 +256,6 @@ public sealed class BleCentral
         return connection;
     }
 
-    /// <summary> Nobody got the connection, but its link is still up: closing the adapter tries again to end it, unless it closes already </summary>
-    private Task KeepStayingUpAsync(ConnectedPeripheral connection)
-    {
-        lock (_lock)
-        {
-            if (!_closing.IsCancellationRequested)
-            {
-                // The link may have gone down meanwhile; the connection was removed then
-                if (!connection.IsReleased)
-                    _connections.Add(connection);
-                return Task.CompletedTask;
-            }
-        }
-        // Disposal may have looked at the connections already, so the attempt that failed was the last
-        return connection.GiveUpAsync();
-    }
-
     internal void Remove(ConnectedPeripheral connection)
     {
         lock (_lock)
@@ -287,16 +272,19 @@ public sealed class BleCentral
     internal async Task DisposeAsync()
     {
         CloseAdmission();
-        // All there are: a cancelled attempt adds no connection any more, but ends its own link
+        // At once: the link to a peripheral that is out of range ends only after its supervision timeout, and an attempt
+        // may take as long
+        await Task.WhenAll(CloseConnections().Append(_attempts.CloseAndWaitAsync())).ConfigureAwait(false);
+        // Links that came up while their attempt was cancelled, if they stayed up then
+        await Task.WhenAll(CloseConnections()).ConfigureAwait(false);
+        _closing.Dispose();
+    }
+
+    private Task[] CloseConnections()
+    {
         ConnectedPeripheral[] connections;
         lock (_lock)
             connections = [.. _connections];
-        // At once: the link to a peripheral that is out of range ends only after its supervision timeout, and an attempt
-        // may take as long
-        await Task.WhenAll(
-                connections.Select(connection => connection.CloseAsync()).Append(_attempts.CloseAndWaitAsync())
-            )
-            .ConfigureAwait(false);
-        _closing.Dispose();
+        return [.. connections.Select(connection => connection.Lifetime.CloseAsync())];
     }
 }

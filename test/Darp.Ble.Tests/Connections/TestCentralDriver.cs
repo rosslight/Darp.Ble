@@ -19,11 +19,11 @@ internal sealed class TestCentralDriver : ICentralDriver
     /// <summary> Runs when a connect is cancelled, on the thread that cancels it </summary>
     public Action? OnConnectCancelled { get; set; }
 
-    /// <summary> How many disposals of each connection fail </summary>
-    public int FailingDisposals { get; init; }
+    /// <summary> How many disconnects of each connection fail </summary>
+    public int FailingDisconnects { get; init; }
 
-    /// <summary> When set, disposing each connection waits until the test completes it </summary>
-    public TaskCompletionSource? HoldDispose { get; init; }
+    /// <summary> When set, taking each link down waits until the test completes it </summary>
+    public TaskCompletionSource? HoldDisconnect { get; init; }
 
     /// <summary> Runs once the link is up, before the core gets the connection </summary>
     public Action? OnConnected { get; init; }
@@ -64,8 +64,8 @@ internal sealed class TestCentralDriver : ICentralDriver
         }
         var connection = new TestConnectionDriver(sink)
         {
-            FailingDisposals = FailingDisposals,
-            HoldDispose = HoldDispose,
+            FailingDisconnects = FailingDisconnects,
+            HoldDisconnect = HoldDisconnect,
         };
         _connected.TrySetResult(connection);
         OnConnected?.Invoke();

@@ -4427,6 +4427,7 @@ Darp.Ble.QueueOptions.QueueOptions(int capacity, Darp.Ble.QueueFullMode fullMode
 [DARPBLE0001]Darp.Ble.Backends.ICentralConnectionDriver
 [DARPBLE0001]Darp.Ble.Backends.ICentralConnectionDriver.Address.get -> Darp.Ble.Data.BleAddress!
 [DARPBLE0001]Darp.Ble.Backends.ICentralConnectionDriver.Mtu.get -> int
+[DARPBLE0001]Darp.Ble.Backends.ICentralConnectionDriver.NotifyAsync(Darp.Ble.Backends.GattCharacteristicDefinition! characteristic, System.ReadOnlyMemory<byte> value, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 [DARPBLE0001]Darp.Ble.Backends.ICentralDriver
 [DARPBLE0001]Darp.Ble.Backends.ICentralDriver.ConnectAsync(Darp.Ble.Data.BleAddress! address, Darp.Ble.Connections.BleConnectionParameters! parameters, Darp.Ble.Backends.IConnectionSink! sink, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Darp.Ble.Backends.IConnectionDriver!>!
 [DARPBLE0001]Darp.Ble.Backends.IConnectionDriver
@@ -4446,11 +4447,11 @@ Darp.Ble.QueueOptions.QueueOptions(int capacity, Darp.Ble.QueueFullMode fullMode
 [DARPBLE0001]Darp.Ble.Backends.IObserverDriver
 [DARPBLE0001]Darp.Ble.Backends.IObserverDriver.StartScanAsync(Darp.Ble.Gap.BleScanParameters! parameters, Darp.Ble.Backends.IScanSink! sink, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 [DARPBLE0001]Darp.Ble.Backends.IObserverDriver.StopScanAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+[DARPBLE0001]Darp.Ble.Backends.ILinkDriver
+[DARPBLE0001]Darp.Ble.Backends.ILinkDriver.DisconnectAsync() -> System.Threading.Tasks.Task!
 [DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver
 [DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver.AddServiceAsync(Darp.Ble.Backends.GattServiceDefinition! service, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 [DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver.Attach(Darp.Ble.Backends.IGattServerSink! sink) -> void
-[DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver.DisconnectAsync(Darp.Ble.Backends.ICentralConnectionDriver! central, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
-[DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver.NotifyAsync(Darp.Ble.Backends.ICentralConnectionDriver! central, Darp.Ble.Backends.GattCharacteristicDefinition! characteristic, System.ReadOnlyMemory<byte> value, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 [DARPBLE0001]Darp.Ble.Backends.IPeripheralDriver.SetGapIdentity(string! deviceName, Darp.Ble.Data.AssignedNumbers.AppearanceValues appearance) -> void
 [DARPBLE0001]Darp.Ble.Backends.IRemoteCharacteristicDriver
 [DARPBLE0001]Darp.Ble.Backends.IRemoteCharacteristicDriver.DiscoverDescriptorsAsync(Darp.Ble.Backends.GattRequest! request) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Darp.Ble.Backends.IRemoteDescriptorDriver!>!>!

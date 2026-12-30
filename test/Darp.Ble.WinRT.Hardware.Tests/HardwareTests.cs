@@ -183,4 +183,97 @@ public sealed class HardwareTests
         stored.ShouldBe([7]);
         (await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token)).ShouldBe([9]);
     }
+
+    /// <summary> Windows never cancels a read it has. The connection and the adapter wait for it, so it has to end once the session is released </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingWithAReadInFlight_Ends(bool isDisconnectedFirst)
+    {
+        BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        var isReading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        service.AddCharacteristic(ValueUuid, GattProperty.Read, onRead: async (_, ct) =>
+        {
+            isReading.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return [];
+        });
+        await dongle.Peripheral.AddServiceAsync(service, Token);
+        await using AdvertisingSet set = await dongle.Broadcaster.StartAdvertisingAsync(
+            Marker(4),
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            cancellationToken: Token
+        );
+        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 4));
+        ConnectedPeripheral connection = await windows.Central.ConnectAsync(heard.Address, cancellationToken: Token);
+        RemoteGattCharacteristic remote = await FindValueAsync(connection);
+        Task<byte[]> read = remote.ReadAsync(Token);
+        await isReading.Task.WaitAsync(Patience, Token);
+
+        if (isDisconnectedFirst)
+            await connection.DisconnectAsync(Token).WaitAsync(Patience, Token);
+        await windows.DisposeAsync().AsTask().WaitAsync(Patience, Token);
+
+        await Should.ThrowAsync<BleDisconnectedException>(read.WaitAsync(Patience, Token));
+        (await connection.Disconnected.WaitAsync(Patience, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+    }
+
+    /// <summary> Nor does it cancel a notification it has, for which the adapter waits </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingWithANotificationInFlight_Ends(bool isDisconnectedFirst)
+    {
+        BleAdapter windows = await OpenWindowsAsync();
+        await using BleAdapter dongle = await OpenDongleAsync();
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        LocalGattCharacteristic value = service.AddCharacteristic(ValueUuid, GattProperty.Notify);
+        await windows.Peripheral.AddServiceAsync(service, Token);
+        await using AdvertisingSet set = await windows.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            cancellationToken: Token
+        );
+        IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
+            advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
+        );
+        await using ConnectedPeripheral connection = await dongle.Central.ConnectAsync(
+            heard.Address,
+            cancellationToken: Token
+        );
+        RemoteGattCharacteristic remote = await FindValueAsync(connection);
+        using NotificationStream<byte[]> notifications = remote.Subscribe();
+        await remote.EnableNotificationsAsync(Token);
+        // Once one arrived, Windows takes the next ones
+        await value.NotifyAllAsync(new byte[] { 0 }, Token);
+        await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token);
+        ConnectedCentral central = windows.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task[] notifying =
+        [
+            .. Enumerable.Range(1, 20).Select(i => value.NotifyAsync(central, new[] { (byte)i }, Token).AsTask()),
+        ];
+
+        if (isDisconnectedFirst)
+            await central.DisconnectAsync(Token).WaitAsync(Patience, Token);
+        await windows.DisposeAsync().AsTask().WaitAsync(Patience, Token);
+
+        (await central.Disconnected.WaitAsync(Patience, Token)).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        // Each was sent or failed with the end of the connection
+        foreach (Task notification in notifying)
+        {
+            Exception? failure = await Record.ExceptionAsync(() => notification.WaitAsync(Patience, Token));
+            if (failure is not null)
+                failure.ShouldBeOfType<BleDisconnectedException>();
+        }
+    }
+
+    private static async Task<RemoteGattCharacteristic> FindValueAsync(ConnectedPeripheral connection)
+    {
+        RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
+        return (await service.DiscoverCharacteristicsAsync(Token)).Single(c => c.Uuid.Value == ValueUuid.Value);
+    }
 }

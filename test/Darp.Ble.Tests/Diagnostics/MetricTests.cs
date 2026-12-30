@@ -141,6 +141,8 @@ public sealed class MetricTests
         await central.Disconnected;
 
         const string count = "darp.ble.connection.count";
+        // Whoever waits for the end learns of it before it is measured
+        await Watchdog.UntilAsync(() => measurements.Of(count, ("darp.ble.role", "peripheral")).Count == 2);
         measurements.Of(count, ("darp.ble.role", "central")).ShouldBe([1, -1]);
         measurements.Of(count, ("darp.ble.role", "peripheral")).ShouldBe([1, -1]);
     }

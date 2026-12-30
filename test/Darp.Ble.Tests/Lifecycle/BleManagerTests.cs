@@ -240,7 +240,7 @@ public sealed class BleManagerTests
             cancellationToken: Token
         );
         peripheral.Sink.OnCentralConnected(
-            new TestCentralConnection(new BleAddress(BleAddressType.Public, (UInt48)0x02))
+            new TestCentralConnection(peripheral, new BleAddress(BleAddressType.Public, (UInt48)0x02))
         );
         // After connecting, which would pause the scan and log its stop
         await Scanning.ScanSession.StartAsync(

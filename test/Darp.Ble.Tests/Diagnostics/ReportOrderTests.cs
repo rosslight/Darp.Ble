@@ -285,17 +285,144 @@ public sealed class ReportOrderTests
         wasDisposed.ShouldBeFalse();
     }
 
-    [Fact]
-    public async Task ConnectionCleanupFailed_EndsTheConnection()
+    /// <summary> The link of a central is down for the advertising sets and the app before the listener learns of it </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectionCount_EndsTheConnectionOfACentral(bool isLost)
     {
-        var central = new TestCentralDriver { FailingDisposals = 1 };
+        var peripheral = new TestPeripheralDriver();
+        var driver = new TestAdapterDriver { Broadcaster = _broadcaster, Peripheral = peripheral };
+        BleAdapter adapter = await OpenAsync(driver);
+        await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver set = _broadcaster.Sets.ShouldHaveSingleItem();
+        var peer = new TestCentralConnection(peripheral, Address);
+        peripheral.Sink.OnCentralConnected(peer);
+        set.Sink.OnStoppedByConnection();
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        using (ListenerFault fault = ListenerFault.OnMeasure("darp.ble.connection.count"))
+        {
+            if (isLost)
+                peripheral.Sink.OnCentralDisconnected(peer, new DisconnectInfo(DisconnectReason.LinkLost));
+            else
+                await Record.ExceptionAsync(() => central.DisconnectAsync(Token).WithWatchdog());
+
+            await central.Disconnected.WithWatchdog();
+            await Watchdog.UntilAsync(() => fault.Count is 1);
+            await Watchdog.UntilAsync(() => set.Calls.Count(call => call is "start") == 2);
+        }
+
+        await Record.ExceptionAsync(() => adapter.DisposeAsync().AsTask().WithWatchdog());
+        driver.DisposeCount.ShouldBe(1);
+    }
+
+    /// <summary> As for a peripheral; and a disconnect that failed is logged before the adapter is closed </summary>
+    [Theory]
+    [InlineData("CentralDisconnected", 0)]
+    [InlineData("ConnectionCleanupFailed", 1)]
+    public async Task DisposingTheAdapter_WaitsForTheLastLogOfACentral(string held, int failures)
+    {
+        using var release = new ManualResetEventSlim();
+        var reporting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peripheral = new TestPeripheralDriver { FailingDisconnects = failures };
+        BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Broadcaster = _broadcaster, Peripheral = peripheral },
+            entry =>
+            {
+                if (!string.Equals(entry.EventId.Name, held, StringComparison.Ordinal))
+                    return;
+                reporting.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+            }
+        );
+        var peer = new TestCentralConnection(peripheral, Address);
+        peripheral.Sink.OnCentralConnected(peer);
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        if (failures == 0)
+            peripheral.Sink.OnCentralDisconnected(peer, new DisconnectInfo(DisconnectReason.LinkLost));
+        Task disconnecting = failures == 0 ? Task.CompletedTask : central.DisconnectAsync(Token);
+        await reporting.Task.WithWatchdog();
+
+        Task disposing = adapter.DisposeAsync().AsTask();
+
+        await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(300), Token));
+        bool wasDisposed = disposing.IsCompleted;
+        release.Set();
+        await disposing.WithWatchdog();
+        await Record.ExceptionAsync(() => disconnecting.WithWatchdog());
+        wasDisposed.ShouldBeFalse();
+    }
+
+    /// <summary> The adapter had disconnected its centrals already, and still stops a set </summary>
+    [Fact]
+    public async Task DisposingTheAdapter_WaitsForTheLastLogOfACentralThatConnectsMeanwhile()
+    {
+        using var release = new ManualResetEventSlim();
+        var reporting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peripheral = new TestPeripheralDriver();
+        BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Broadcaster = _broadcaster, Peripheral = peripheral },
+            entry =>
+            {
+                if (entry.EventId.Name is not "CentralDisconnected")
+                    return;
+                reporting.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+            }
+        );
+        await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Token
+        );
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _broadcaster.Sets.ShouldHaveSingleItem().HoldDisposal = stopped;
+        Task disposing = adapter.DisposeAsync().AsTask();
+        peripheral.Sink.OnCentralConnected(new TestCentralConnection(peripheral, Address));
+        await reporting.Task.WithWatchdog();
+
+        stopped.SetResult();
+
+        await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(300), Token));
+        bool wasDisposed = disposing.IsCompleted;
+        release.Set();
+        await disposing.WithWatchdog();
+        wasDisposed.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ConnectionCleanupFailed_EndsTheConnectionWhoseReleaseFailed()
+    {
+        await using BleAdapter adapter = await OpenAsync("ConnectionCleanupFailed");
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        link.HoldDispose = new TaskCompletionSource();
+        link.HoldDispose.SetException(new IOException("The handle is gone"));
+
+        await Should.ThrowAsync<InvalidOperationException>(() => connection.DisconnectAsync(Token).WithWatchdog());
+
+        await connection.Disconnected.WithWatchdog();
+        adapter.Central.Connections.ShouldBeEmpty();
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ConnectionCleanupFailed_LetsTheNextCallTryAgain()
+    {
+        var central = new TestCentralDriver { FailingDisconnects = 1 };
         await using BleAdapter adapter = await OpenAsync(
             new TestAdapterDriver { Central = central, Observer = _observer },
             "ConnectionCleanupFailed"
         );
         ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        await Should.ThrowAsync<InvalidOperationException>(() => connection.DisconnectAsync(Token).WithWatchdog());
 
-        await Should.ThrowAsync<BleException>(() => connection.DisconnectAsync(Token).WithWatchdog());
+        await connection.DisconnectAsync(Token).WithWatchdog();
 
         await connection.Disconnected.WithWatchdog();
         _logFailures.ShouldBe(1);

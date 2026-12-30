@@ -145,7 +145,7 @@ await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertis
 
 `adapter.Central.ConnectAsync(address)` returns a `ConnectedPeripheral` once the link is up and the MTU is agreed, or throws a `BleConnectException` whose `Kind` says why (`Unreachable`, `TimedOut`, `Rejected`, `Busy`).
 It has no time limit of its own: HciHost and WinRT keep trying until the token is cancelled, so pass one that times out.
-You own the connection: disposing it disconnects. `Disconnected` completes once with the reason, also when the peripheral disconnects first.
+You own the connection: disposing it disconnects. `Disconnected` completes once with the reason when the link is down, also when the peripheral disconnects first. When the backend cannot take the link down, `DisconnectAsync` throws and `Disconnected` stays open: call it again, and limit how long you wait for `Disconnected`. Disposing the connection and an ATT timeout only log that.
 The adapter's scans pause while it connects and continue afterwards.
 
 ```csharp
@@ -159,7 +159,7 @@ foreach (RemoteGattCharacteristic characteristic in await service.DiscoverCharac
     Console.WriteLine($"{characteristic.Uuid} {characteristic.Properties}");
 ```
 
-Requests of a connection run one at a time, in call order. A request whose peer does not answer within 30 seconds ends the connection with `DisconnectReason.AttTimeout`, and requests of an ended connection throw a `BleDisconnectedException` with the same `DisconnectInfo`.
+Requests of a connection run one at a time, in call order. A request whose peer does not answer within 30 seconds ends the connection with `DisconnectReason.AttTimeout` and disconnects, and requests of an ended connection throw a `BleDisconnectedException` with the same `DisconnectInfo`.
 All connections of an HciHost adapter share the send buffers of its controller. A device that accepts no data for 10 seconds while another connection needs them, or longer on a connection with long intervals or a long supervision timeout, is disconnected with `DisconnectReason.Stalled` two to three seconds later, or later still while your process is busy. A pause of your process, such as in a debugger or in standby, does not count, unless several follow each other almost without a break.
 
 ### Read, write and notifications
@@ -189,7 +189,7 @@ For a high-rate characteristic, pass a queue that fits, e.g. one that drops the 
 
 ### Host a service
 
-`adapter.Peripheral.AddServiceAsync(builder)` adds a complete service. `ConnectedCentrals` lists the centrals that are connected; `WatchCentralsAsync()` yields them, then each central that connects. A central's `Disconnected` completes once it left.
+`adapter.Peripheral.AddServiceAsync(builder)` adds a complete service. `ConnectedCentrals` lists the centrals that are connected; `WatchCentralsAsync()` yields them, then each central that connects. A central's `Disconnected` completes once its link is down.
 Read and write handlers get the `ConnectedCentral` that asked and a token that is cancelled when its connection ends.
 Declarations work on this side too: a typed declaration decodes what centrals write and encodes what handlers return. `NotifyAsync(central, value)` notifies one central, `NotifyAllAsync(value)` every central that turned notifications on.
 `central.MaxNotificationLength` tells how long a notification to a central can be: 20 bytes until it asks for a larger MTU, and never more than 512. `NotifyAsync` throws for a longer value; `NotifyAllAsync` logs and skips the centrals it does not fit, and throws for one over 512 bytes, which fits none.

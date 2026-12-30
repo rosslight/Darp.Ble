@@ -29,8 +29,6 @@ public sealed class BlePeripheral
     // In the order the centrals connected, which ConnectedCentrals and WatchCentralsAsync keep
     private readonly OrderedDictionary<ICentralConnectionDriver, ConnectedCentral> _centrals = [];
 
-    // The links that are up. A central above is gone earlier when its disconnect was refused
-    private readonly HashSet<ICentralConnectionDriver> _links = [];
     private readonly Dictionary<GattAttributeDefinition, IHostedAttribute> _hosted = [];
 
     // One queue per WatchCentralsAsync loop; written under the lock, so a central is queued in the order it connected
@@ -140,7 +138,11 @@ public sealed class BlePeripheral
     }
 
     /// <summary> The connected centrals, as a snapshot </summary>
-    /// <remarks> A central leaves the list once its <see cref="ConnectedCentral.Disconnected"/> completed </remarks>
+    /// <remarks>
+    /// Connected means not known to be down: a central leaves the list once its <see cref="ConnectedCentral.Disconnected"/>
+    /// completed. So one whose link could not be taken down stays in it, although its connection ended for this app and its
+    /// states are disposed
+    /// </remarks>
     public IReadOnlyList<ConnectedCentral> ConnectedCentrals
     {
         get
@@ -154,7 +156,8 @@ public sealed class BlePeripheral
     /// <summary> The centrals connected now, then each new one once its connection is up; ends when the adapter is disposed </summary>
     /// <remarks>
     /// Each loop has its own queue. A central may send requests before the loop reads it; handlers get the central
-    /// themselves. A central that disconnected meanwhile is still yielded
+    /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that this app
+    /// disconnected, also when its link could not be taken down
     /// </remarks>
     /// <param name="cancellationToken"> Ends the loop </param>
     /// <returns> The centrals, in the order they connected </returns>
@@ -169,7 +172,7 @@ public sealed class BlePeripheral
         {
             // In one step with the snapshot, so no central is missed or yielded twice
             ObjectDisposedException.ThrowIf(_operations.IsClosed, typeof(BlePeripheral));
-            foreach (ConnectedCentral central in _centrals.Values.Where(central => !central.Disconnected.IsCompleted))
+            foreach (ConnectedCentral central in _centrals.Values.Where(central => central.Lifetime.Ending is null))
                 watcher.TryWrite(central);
             _watchers.Add(watcher);
         }
@@ -193,7 +196,7 @@ public sealed class BlePeripheral
 
     internal void OnCentralConnected(ICentralConnectionDriver connection)
     {
-        var central = new ConnectedCentral(this, _driver, connection, _timeProvider, _diagnostics, _logger);
+        var central = new ConnectedCentral(this, connection, _timeProvider, _diagnostics, _logger);
         bool closed;
         bool drained;
         lock (_lock)
@@ -201,7 +204,6 @@ public sealed class BlePeripheral
             // Disposal closes admission before it drains, so a drained peripheral is always closed
             drained = _drained;
             closed = _operations.IsClosed;
-            _links.Add(connection);
             // Disposal waits for every central it can still see, also one it rejects
             if (!drained)
                 _centrals.Add(connection, central);
@@ -212,32 +214,31 @@ public sealed class BlePeripheral
             }
         }
         if (!closed)
-            central.CountOpen();
+            central.Lifetime.Open();
         _logger.LogCentralConnected(central.Peer);
         // A central that connects while the adapter closes is let go at once; after disposal the driver's own disposal ends it
-        if (closed)
-            _ = central.End(new DisconnectInfo(DisconnectReason.LocalRequest), takeLinkDown: !drained);
+        var rejected = new DisconnectInfo(DisconnectReason.LocalRequest);
+        if (drained)
+            central.Lifetime.ReportDown(rejected);
+        else if (closed)
+            _ = central.Lifetime.EndAsync(rejected);
     }
 
     internal void OnCentralDisconnected(ICentralConnectionDriver connection, DisconnectInfo info)
     {
         ConnectedCentral? central;
         lock (_lock)
-        {
-            _links.Remove(connection);
             _centrals.TryGetValue(connection, out central);
-        }
-        _ = central?.End(info, takeLinkDown: false);
-        Adapter.OnCentralLeft();
+        central?.Lifetime.ReportDown(info);
     }
 
-    /// <summary> Whether the link to a central is up </summary>
+    /// <summary> Whether the link to a central is up, also one the app disconnected in vain </summary>
     internal bool HasLink
     {
         get
         {
             lock (_lock)
-                return _links.Count > 0;
+                return _centrals.Values.Any(central => !central.Disconnected.IsCompleted);
         }
     }
 
