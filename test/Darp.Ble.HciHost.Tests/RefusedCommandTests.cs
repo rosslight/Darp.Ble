@@ -43,14 +43,14 @@ public sealed class RefusedCommandTests
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
         await device.InitializeAsync(Token);
 
-        HciCommandFailedException exception = await Should.ThrowAsync<HciCommandFailedException>(() =>
-            device.Host.QueryCommandCompletionAsync<
+        BleException exception = await Should.ThrowAsync<BleException>(() =>
+            device.Host.RunAsync<
                 HciLeReadNumberOfSupportedAdvertisingSetsCommand,
                 HciLeReadNumberOfSupportedAdvertisingSetsResult
-            >(default, Token)
+            >(default, "read the number of advertising sets", Token)
         );
 
-        exception.Status.ShouldBe(HciCommandStatus.CommandDisallowed);
+        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
     }
 
     [Fact]
@@ -73,7 +73,9 @@ public sealed class RefusedCommandTests
         });
 
         exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
-        exception.InnerException.ShouldBeOfType<HciCommandFailedException>();
+        exception
+            .InnerException.ShouldBeOfType<HciException>()
+            .Message.ShouldContain(nameof(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters));
     }
 
     [Fact]

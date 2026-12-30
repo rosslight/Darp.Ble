@@ -157,8 +157,9 @@ public sealed class CallerCancellationTests : IDisposable
     }
 
     private static Task<HciStatusResult> SetRandomAddressAsync(HciDevice device, CancellationToken cancellationToken) =>
-        device.Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
+        device.Host.RunAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
             new HciLeSetRandomAddressCommand(1),
+            "set the random address",
             cancellationToken
         );
 

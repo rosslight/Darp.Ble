@@ -77,7 +77,7 @@ public sealed class StreamTests
 
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => info.OpenAsync(Token));
 
-        exception.InnerException.ShouldNotBeNull().InnerException.ShouldBeOfType<InvalidH4PacketTypeException>();
+        exception.GetBaseException().ShouldBeOfType<InvalidH4PacketTypeException>();
         exception.IsTransient.ShouldBeTrue();
     }
 

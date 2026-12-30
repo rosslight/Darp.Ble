@@ -89,7 +89,8 @@ public sealed class CommandFlowTests
         // The command was sent a second after its turn came
         device.Host.Over.IsCompleted.ShouldBeFalse();
         time.Run(Moment);
-        await Should.ThrowAsync<TimeoutException>(first.WaitAsync(Watchdog, Token));
+        BleException exception = await Should.ThrowAsync<BleException>(first.WaitAsync(Watchdog, Token));
+        exception.InnerException.ShouldBeOfType<TimeoutException>();
     }
 
     [Fact]
@@ -417,7 +418,7 @@ public sealed class CommandFlowTests
         // Hardware Failure
         controller.AnswerCommandComplete(HciOpCode.HCI_Reset, "01030C03");
         await using var device = new HciDevice(controller, 0, HciSettings.Default, new FakeTimeProvider(), null);
-        await Should.ThrowAsync<HciCommandFailedException>(() => device.InitializeAsync(Token).WithWatchdog());
+        await Should.ThrowAsync<BleException>(() => device.InitializeAsync(Token).WithWatchdog());
 
         await Should.ThrowAsync<InvalidOperationException>(() => device.InitializeAsync(Token).WithWatchdog());
 
@@ -425,14 +426,15 @@ public sealed class CommandFlowTests
     }
 
     private static Task<HciStatusResult> SetEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetEventMask, HciStatusResult>(default, Token);
+        device.Host.RunAsync<SetEventMask, HciStatusResult>(default, "set the event mask", Token);
 
     private static Task<HciStatusResult> SetLeEventMaskAsync(HciDevice device) =>
-        device.Host.QueryCommandCompletionAsync<SetLeEventMask, HciStatusResult>(default, Token);
+        device.Host.RunAsync<SetLeEventMask, HciStatusResult>(default, "set the LE event mask", Token);
 
     private static Task<HciStatusResult> SetRandomAddressAsync(HciDevice device, Hci.Payload.Command.UInt48 address) =>
-        device.Host.QueryCommandCompletionAsync<SetRandomAddress, HciStatusResult>(
+        device.Host.RunAsync<SetRandomAddress, HciStatusResult>(
             new SetRandomAddress(address),
+            "set the random address",
             Token
         );
 

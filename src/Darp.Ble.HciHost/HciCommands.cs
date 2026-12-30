@@ -9,13 +9,13 @@ using Darp.Ble.Hci.Payload.Result;
 namespace Darp.Ble.HciHost;
 
 /// <summary>
-/// The edge of the drivers, where the outcome of a command becomes an exception the app may see. Connecting has its own
+/// The edge of the drivers and the setup, where the outcome of a command becomes an exception the app may see. Connecting has its own
 /// kinds of failure in <see cref="Connections.HciHostCentralDriver"/>, and taking a link down does not fail
 /// </summary>
 internal static class HciCommands
 {
     /// <summary> Runs a command the controller answers once it is done </summary>
-    /// <param name="device"> The controller </param>
+    /// <param name="host"> The host of the controller </param>
     /// <param name="command"> The command </param>
     /// <param name="action"> What the command does, as in "The controller could not start scanning" </param>
     /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
@@ -24,12 +24,14 @@ internal static class HciCommands
     public static async Task<TResult> RunAsync<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
-    >(this HciDevice device, TCommand command, string action, CancellationToken cancellationToken)
+    >(this Hci.Host.HciHost host, TCommand command, string action, CancellationToken cancellationToken)
         where TCommand : IHciCommand
         where TResult : unmanaged, IBinaryReadable<TResult>
     {
-        (CommandOutcome outcome, TResult answer) = await device
-            .Host.RunCommandAsync<TCommand, TResult>(command, cancellationToken)
+        (CommandOutcome outcome, TResult answer) = await host.RunCommandAsync<TCommand, TResult>(
+                command,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         outcome.ThrowIfFailed(action, cancellationToken);
         return answer;

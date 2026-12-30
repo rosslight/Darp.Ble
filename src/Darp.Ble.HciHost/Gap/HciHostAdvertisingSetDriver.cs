@@ -2,6 +2,7 @@ using Darp.Ble.Backends;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
+using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
@@ -36,18 +37,18 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
 
-    public Task StartAsync(CancellationToken cancellationToken) => RunEnableAsync(enabled: true, cancellationToken);
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        CommandOutcome outcome = await EnableAsync(enabled: true, cancellationToken).ConfigureAwait(false);
+        outcome.ThrowIfFailed("start advertising", cancellationToken);
+    }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            await RunEnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
-        }
-        catch (BleException e) when (e.NativeCode is null)
-        {
-            // Without a status the controller is lost, and the set with it
-        }
+        CommandOutcome outcome = await EnableAsync(enabled: false, cancellationToken).ConfigureAwait(false);
+        // A lost controller took the set with it
+        if (!outcome.IsControllerLost)
+            outcome.ThrowIfFailed("stop advertising", cancellationToken);
     }
 
     /// <summary> A central connected through the set, which stopped </summary>
@@ -80,7 +81,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     public async Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken)
     {
         await _device
-            .RunAsync<HciLeSetExtendedAdvertisingParametersV1Command, HciLeSetExtendedAdvertisingParametersResult>(
+            .Host.RunAsync<HciLeSetExtendedAdvertisingParametersV1Command, HciLeSetExtendedAdvertisingParametersResult>(
                 new HciLeSetExtendedAdvertisingParametersV1Command
                 {
                     AdvertisingHandle = Handle,
@@ -116,7 +117,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     {
         CheckLength(data, _type, _maxDataLength, nameof(data));
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
-        return _device.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciStatusResult>(
+        return _device.Host.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciStatusResult>(
             new HciLeSetExtendedAdvertisingDataCommand
             {
                 AdvertisingHandle = Handle,
@@ -134,7 +135,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     {
         CheckLength(data, _type, _maxDataLength, nameof(data));
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
-        return _device.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciStatusResult>(
+        return _device.Host.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciStatusResult>(
             new HciLeSetExtendedScanResponseDataCommand
             {
                 AdvertisingHandle = Handle,
@@ -151,7 +152,7 @@ internal sealed class HciHostAdvertisingSetDriver(
     public async Task SetRandomAddressAsync(BleAddress address, CancellationToken cancellationToken)
     {
         await _device
-            .RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciStatusResult>(
+            .Host.RunAsync<HciLeSetAdvertisingSetRandomAddressCommand, HciStatusResult>(
                 new HciLeSetAdvertisingSetRandomAddressCommand
                 {
                     AdvertisingHandle = Handle,
@@ -170,17 +171,15 @@ internal sealed class HciHostAdvertisingSetDriver(
     {
         try
         {
-            await _device
-                .RunAsync<HciLeRemoveAdvertisingSetCommand, HciStatusResult>(
+            (CommandOutcome outcome, _) = await _device
+                .Host.RunCommandAsync<HciLeRemoveAdvertisingSetCommand, HciStatusResult>(
                     new HciLeRemoveAdvertisingSetCommand { AdvertisingHandle = Handle },
-                    "remove the advertising set",
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
-        }
-        catch (BleException e) when (e.NativeCode is null or (int)HciCommandStatus.UnknownAdvertisingIdentifier)
-        {
-            // The controller has no set on the handle, e.g. as it refused to create it. Without a status it is lost, and the set with it
+            // The controller has no set on the handle, e.g. as it refused to create it, or it is lost, and the set with it
+            if (!outcome.IsControllerLost && !outcome.IsRefusedWith(HciCommandStatus.UnknownAdvertisingIdentifier))
+                outcome.ThrowIfFailed("remove the advertising set", CancellationToken.None);
         }
         finally
         {
@@ -188,9 +187,10 @@ internal sealed class HciHostAdvertisingSetDriver(
         }
     }
 
-    private async Task RunEnableAsync(bool enabled, CancellationToken cancellationToken) =>
-        await _device
-            .RunAsync<HciLeSetExtendedAdvertisingEnableCommand, HciStatusResult>(
+    private async Task<CommandOutcome> EnableAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        (CommandOutcome outcome, _) = await _device
+            .Host.RunCommandAsync<HciLeSetExtendedAdvertisingEnableCommand, HciStatusResult>(
                 new HciLeSetExtendedAdvertisingEnableCommand
                 {
                     Enable = enabled ? (byte)0x01 : (byte)0x00,
@@ -199,8 +199,9 @@ internal sealed class HciHostAdvertisingSetDriver(
                     Duration = new ushort[1],
                     MaxExtendedAdvertisingEvents = new byte[1],
                 },
-                enabled ? "start advertising" : "stop advertising",
                 cancellationToken
             )
             .ConfigureAwait(false);
+        return outcome;
+    }
 }

@@ -62,14 +62,14 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         await device.InitializeAsync(cancellationToken).ConfigureAwait(false);
         await device.ChangeRandomAddressAsync(device.Address, cancellationToken).ConfigureAwait(false);
         HciLeReadMaximumAdvertisingDataLengthResult maxDataLength = await device
-            .RunAsync<HciLeReadMaximumAdvertisingDataLengthCommand, HciLeReadMaximumAdvertisingDataLengthResult>(
+            .Host.RunAsync<HciLeReadMaximumAdvertisingDataLengthCommand, HciLeReadMaximumAdvertisingDataLengthResult>(
                 default,
                 "read the maximum advertising data length",
                 cancellationToken
             )
             .ConfigureAwait(false);
         HciLeReadNumberOfSupportedAdvertisingSetsResult sets = await device
-            .RunAsync<
+            .Host.RunAsync<
                 HciLeReadNumberOfSupportedAdvertisingSetsCommand,
                 HciLeReadNumberOfSupportedAdvertisingSetsResult
             >(default, "read the number of advertising sets", cancellationToken)

@@ -104,7 +104,7 @@ public sealed class H4TransportLayerTests
         _ = Task.Run(port.Break, Token);
 
         await second.Task.WaitAsync(Watchdog, Token);
-        await Should.ThrowAsync<HciException>(() => waiting.WaitAsync(Watchdog, Token));
+        await Should.ThrowAsync<BleException>(() => waiting.WaitAsync(Watchdog, Token));
         closes.Set();
         await disposal.WaitAsync(Watchdog, Token);
     }

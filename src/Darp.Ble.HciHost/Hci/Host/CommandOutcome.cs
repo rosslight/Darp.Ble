@@ -44,12 +44,15 @@ internal readonly record struct CommandOutcome(
     /// <summary> Whether the controller refused the command with the status </summary>
     public bool IsRefusedWith(HciCommandStatus status) => Result is CommandResult.Refused && Status == status;
 
+    /// <summary> Whether the session was over before an answer: the controller is lost, with everything it did </summary>
+    public bool IsControllerLost => Result is CommandResult.SessionOver or CommandResult.Unanswered;
+
     /// <summary> The failure in the terms of the HCI layer; not for a command that was accepted </summary>
     /// <param name="cancellationToken"> The token of the caller </param>
     public Exception ToException(CancellationToken cancellationToken) =>
         Result switch
         {
-            CommandResult.Refused => new HciCommandFailedException(OpCode, Status),
+            CommandResult.Refused => new HciException($"The controller rejected {OpCode}: {Status}"),
             CommandResult.Cancelled => new OperationCanceledException($"{OpCode} was not sent", cancellationToken),
             CommandResult.LinkDown => new HciException($"{OpCode} was not sent, as its link is down"),
             CommandResult.SessionOver => new HciException(
