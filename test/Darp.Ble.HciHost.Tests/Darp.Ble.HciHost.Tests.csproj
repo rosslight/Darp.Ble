@@ -24,7 +24,6 @@
   <ItemGroup>
     <Compile Include="..\Shared\UnobservedExceptions.cs" Link="UnobservedExceptions.cs" />
     <Compile Include="..\Shared\Watchdog.cs" Link="Watchdog.cs" />
-    <Compile Include="..\Shared\MockHost.cs" Link="MockHost.cs" />
     <Compile Include="..\Shared\FakeTimeExtensions.cs" Link="FakeTimeExtensions.cs" />
     <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
   </ItemGroup>
