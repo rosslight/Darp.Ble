@@ -138,6 +138,42 @@ public sealed class LinkEndPathTests
         (await next.WithWatchdog()).ShouldBeFalse();
     }
 
+    /// <summary> The handler looks without a pause, so it notices a token that is cancelled a moment later in nearly every round </summary>
+    [Fact]
+    public async Task AHandlerThatSeesItsCentralDisconnected_HasACancelledToken()
+    {
+        const int rounds = 20;
+        var driver = new TestPeripheralDriver();
+        await using BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Broadcaster = new TestBroadcasterDriver(), Peripheral = driver }
+        );
+        var entered = new SemaphoreSlim(0);
+        var early = 0;
+        var hasEnded = false;
+        var service = new LocalGattServiceBuilder(0x180F);
+        service.AddCharacteristic(0x2A19, GattProperty.Notify | GattProperty.Read, onRead: (central, ct) =>
+        {
+            entered.Release();
+            hasEnded = central.Disconnected.SpinWithWatchdog();
+            if (!ct.IsCancellationRequested)
+                early++;
+            return ValueTask.FromResult<byte[]>([]);
+        });
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+
+        for (var round = 0; round < rounds; round++)
+        {
+            TestCentralConnection peer = driver.ConnectSubscribed(1);
+            Task read = driver.Sink.OnReadRequest(peer, driver.AddedCharacteristic);
+            await entered.WaitAsync(Token);
+            driver.Sink.OnCentralDisconnected(peer, new DisconnectInfo(DisconnectReason.RemoteRequest));
+            await read.WithWatchdog();
+            hasEnded.ShouldBeTrue("the handler did not see its central disconnected");
+        }
+
+        early.ShouldBe(0);
+    }
+
     [Fact]
     public async Task ACentralBeingDisconnected_IsNotYieldedToANewLoop_AndItsRequestsAreRefused()
     {
