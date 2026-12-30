@@ -192,6 +192,7 @@ ushort value = await remote.ReadAsync();
 ```
 
 `Subscribe()` starts a stream without any I/O, so it can exist before notifications are on; `EnableNotificationsAsync()` turns them on once per connection.
+Turn notifications on and off with `EnableNotificationsAsync()` and `DisableNotificationsAsync()`, not by writing the client characteristic configuration descriptor (0x2902) yourself: the library keeps its own view of it, so a later call may do nothing although the peripheral has the opposite setting.
 Read a stream only after `EnableNotificationsAsync()` completed. Until then its values are queued, and reading it throws an `InvalidOperationException`. When enabling fails, every open stream of the characteristic ends with an `InvalidOperationException` too, also one of another part of the app that enables at the same time.
 A stream ends with its connection: normally when you disconnected, with a `BleDisconnectedException` when the link was lost.
 
@@ -296,7 +297,7 @@ The roles behave the same on every backend; where a platform decides something i
   Windows can accept notifications faster than the link carries them, so `NotifyAsync` can complete seconds before the central receives the value. Notifications still waiting when the link ends are lost.
   A request counts as sent once its Windows call started, and disposing a connection ends it for this app while Windows may keep the link for others.
   A request the peripheral does not answer keeps the link up until Windows gives the request up, 30 s after it was sent. `DisconnectAsync` and closing the adapter wait for that.
-  When a peripheral changes its services, Windows closes what it returned for them before. Then discover the services, characteristics and descriptors again and enable notifications again; the objects the app already had go on after that. Until then, calls on them fail with a `GattException` (`NotFound`), and a running notification stream is silent without an error.
+  When a peripheral changes its services, Windows closes what it returned for them before. Then discover the services, characteristics and descriptors again and enable notifications again; the objects the app already had go on after that, with the `Properties` they were found with. Until then, calls on them fail with a `GattException` (`NotFound`), and a running notification stream is silent without an error.
   A notification sent right after a central subscribed can go to nobody, without an error.
   When the Bluetooth radio turns off, scans end with a transient `BleException` and non-connectable advertising sets stop until they are started again; connectable sets advertise again once the radio is back. Starting a scan or a connectable set while the radio is off throws a transient `BleException`.
 - **Android** scans, on Android 12 or later; the other roles are not ported to 2.0 yet. Android chooses the scan type and timing itself, and the backend reports legacy advertisements only.

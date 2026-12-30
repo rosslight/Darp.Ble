@@ -214,7 +214,6 @@ internal sealed class AclPacketQueue
         Pump();
     }
 
-    [Obsolete("Should be called by the HciHost only")]
     internal void OnHciNumberOfPacketsEvent(HciNumberOfCompletedPacketsEvent hciEvent)
     {
         lock (_lock)

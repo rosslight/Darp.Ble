@@ -108,10 +108,8 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
         void Handle(int times)
         {
-#pragma warning disable CS0618 // The test takes the place of the host
             for (var i = 0; i < times; i++)
                 queue.OnHciNumberOfPacketsEvent(completed);
-#pragma warning restore CS0618
         }
     }
 
@@ -831,9 +829,7 @@ public sealed class AclPacketQueueTests : IAsyncDisposable
 
     private static void CompletePackets(AclPacketQueue queue, ushort count, params ushort[] links)
     {
-#pragma warning disable CS0618 // The test takes the place of the host
         queue.OnHciNumberOfPacketsEvent(CompletedPackets(count, links));
-#pragma warning restore CS0618
     }
 
     private static HciNumberOfCompletedPacketsEvent CompletedPackets(ushort count, params ushort[] links) =>

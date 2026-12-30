@@ -27,7 +27,11 @@ public sealed class RemoteGattCharacteristic
     /// <summary> The UUID of the characteristic </summary>
     public BleUuid Uuid { get; }
 
-    /// <summary> What the characteristic supports </summary>
+    /// <summary> What the characteristic supports, as the discovery that returned this object found it </summary>
+    /// <remarks>
+    /// When the peripheral changes its services later, this object keeps what it has, also where it goes on working; the
+    /// objects of the new discovery have the new properties
+    /// </remarks>
     public GattProperty Properties { get; }
 
     /// <summary> Reads the value </summary>
@@ -100,6 +104,11 @@ public sealed class RemoteGattCharacteristic
     }
 
     /// <summary> Turns notifications on for this connection; does nothing when they are on, whoever enabled them. After the services were discovered again they may be off, so it turns them on again </summary>
+    /// <remarks>
+    /// Turn notifications on and off only with this method and <see cref="DisableNotificationsAsync"/>, not by writing the client
+    /// characteristic configuration descriptor (0x2902): the library does not see such a write, so a later call may do nothing although
+    /// the peripheral has the opposite setting
+    /// </remarks>
     /// <param name="cancellationToken"> Cancels the change; after it was sent, only the wait ends and the device's answer still counts </param>
     /// <returns> A task that completes once notifications are on </returns>
     /// <exception cref="GattException"> The characteristic does not notify, it has no descriptor to turn them on and off, a later discovery no longer found it (<see cref="GattErrorKind.NotFound"/>), or the peripheral answered with an ATT error </exception>

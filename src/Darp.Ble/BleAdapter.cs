@@ -157,7 +157,7 @@ public sealed class BleAdapter : IAsyncDisposable
     /// <remarks>
     /// Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer.
     /// Only a logger, a metric or trace listener or a <see cref="TimeProvider"/> that throws, which they must not, makes it
-    /// throw: the steps left are skipped then, but the driver is released
+    /// throw: the steps left are skipped then, but the driver is released.
     /// It also waits until the handlers of hosted services returned and the states of the centrals were disposed, unless one
     /// of them calls it: such a call waits for everything but them, so a handler can close its own adapter.
     /// A handler must not wait for the closing of another adapter that waits for this handler in turn, as neither ends then: two

@@ -29,7 +29,7 @@ public sealed class RemoteDescriptor
     public Task<byte[]> ReadAsync(CancellationToken cancellationToken = default) =>
         _connection.RunAsync(GattOperation.ReadDescriptor(Uuid), _driver.ReadAsync, cancellationToken);
 
-    /// <summary> Writes the value </summary>
+    /// <summary> Writes the value. Notifications are turned on and off with <see cref="RemoteGattCharacteristic.EnableNotificationsAsync"/> and <see cref="RemoteGattCharacteristic.DisableNotificationsAsync"/>, not by writing their descriptor (0x2902) </summary>
     /// <param name="value"> The value; copied, so the caller may reuse the buffer at once </param>
     /// <param name="cancellationToken"> Cancels the write; after it was sent, only the wait ends </param>
     /// <returns> A task that completes once the peripheral accepted the value </returns>

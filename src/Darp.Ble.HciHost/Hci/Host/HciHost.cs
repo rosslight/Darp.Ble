@@ -513,9 +513,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             case HciEventCode.HCI_Number_Of_Completed_Packets
                 when HciNumberOfCompletedPacketsEvent.TryReadLittleEndian(packet.DataBytes.Span, out var evt):
                 LogEventPacketControllerToHost(evt, packet.DataBytes);
-#pragma warning disable CS0618 // This is the only place where its fine to enqueue this event
                 AclPacketQueue.OnHciNumberOfPacketsEvent(evt);
-#pragma warning restore CS0618 // Type or member is obsolete
                 break;
             case HciEventCode.HCI_LE_Meta
                 when HciLeMetaEvent.TryReadLittleEndian(packet.DataBytes.Span, out var leMetaEvent):

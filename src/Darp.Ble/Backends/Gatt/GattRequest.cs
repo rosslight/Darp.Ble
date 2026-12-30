@@ -34,8 +34,10 @@ public sealed class GattRequest
     }
 
     /// <summary> The caller's cancellation until the backend accepted the operation's first packet </summary>
-    /// <remarks> Pass it to waits before sending, e.g. for buffer space. Never pass it to a transaction the backend accepted </remarks>
-    /// <remarks> It includes the end of the connection </remarks>
+    /// <remarks>
+    /// Pass it to waits before sending, e.g. for buffer space. Never pass it to a transaction the backend accepted. It includes
+    /// the end of the connection
+    /// </remarks>
     public CancellationToken HandOffToken => _handOff.Token;
 
     /// <summary> Whether the caller gave up after the request's first transaction was sent </summary>
