@@ -15,6 +15,7 @@ namespace Darp.Ble.HciHost.Tests;
 public sealed class CommandFailureTests
 {
     private const string RemoveSet = "Remove an advertising set";
+    private const string StopSet = "Dispose an advertising set that advertises";
     private const string StopScan = "Stop a scan";
     private const string CloseAdapter = "Close the adapter while it scans";
 
@@ -78,6 +79,12 @@ public sealed class CommandFailureTests
             WithSet(set => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token))
         ),
         [RemoveSet] = (HciOpCode.HCI_LE_Remove_Advertising_Set, WithSet(set => set.DisposeAsync().AsTask())),
+        [StopSet] = (HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, async (adapter, _) =>
+        {
+            AdvertisingSet set = await CreateSetAsync(adapter);
+            await set.StartAsync(Token);
+            return () => set.DisposeAsync().AsTask();
+        }),
         ["Connect"] = (
             HciOpCode.HCI_LE_Extended_Create_Connection_V1,
             Direct(adapter => adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token))
@@ -99,7 +106,7 @@ public sealed class CommandFailureTests
     };
 
     // Ending something never fails; the log says what the controller did not undo
-    private static readonly string[] Endings = [RemoveSet, StopScan, CloseAdapter];
+    private static readonly string[] Endings = [RemoveSet, StopSet, StopScan, CloseAdapter];
 
     public static TheoryData<string, Failure> Cases => WithEveryFailure(Operations.Keys.Except(Endings));
 
@@ -138,7 +145,7 @@ public sealed class CommandFailureTests
         Exception? exception = await FailAsync(operation, failure, loggerFactory);
 
         exception.ShouldBeNull();
-        string warning = operation is RemoveSet ? "AdvertisingCleanupFailed" : "ScanStopFailed";
+        string warning = operation is RemoveSet or StopSet ? "AdvertisingCleanupFailed" : "ScanStopFailed";
         // Each of these failures ends the adapter, and its scans and sets with it, so nothing is left behind
         loggerFactory
             .Entries.Count(entry => string.Equals(entry.EventId.Name, warning, StringComparison.Ordinal))

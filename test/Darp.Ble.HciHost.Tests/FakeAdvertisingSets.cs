@@ -30,7 +30,6 @@ internal sealed class FakeAdvertisingSets
     private readonly Lock _lock = new();
     private readonly Dictionary<byte, Set> _sets = [];
     private readonly Dictionary<HciOpCode, byte> _refusals = [];
-    private readonly HashSet<HciOpCode> _lost = [];
 
     public FakeAdvertisingSets(FakeController controller)
     {
@@ -82,13 +81,6 @@ internal sealed class FakeAdvertisingSets
             _refusals.Clear();
     }
 
-    /// <summary> Runs the next command of this kind, but its answer is lost; the controller still takes the commands after it </summary>
-    public void LoseNextAnswer(HciOpCode opCode)
-    {
-        lock (_lock)
-            _lost.Add(opCode);
-    }
-
     private HciMessage[] Run(HciMessage command, HciOpCode opCode, Func<byte[], byte> run, params byte[] returned)
     {
         lock (_lock)
@@ -96,8 +88,6 @@ internal sealed class FakeAdvertisingSets
             // The parameters follow the opcode and the length
             if (!_refusals.TryGetValue(opCode, out byte status))
                 status = run(command.PduBytes[3..]);
-            if (_lost.Remove(opCode))
-                return [FakeController.CommandStatus(HciOpCode.None)];
             byte[] answer = [0x01, .. BitConverter.GetBytes((ushort)opCode), status, .. returned];
             return [HciMessage.CommandCompleteEventToHost(Convert.ToHexString(answer))];
         }

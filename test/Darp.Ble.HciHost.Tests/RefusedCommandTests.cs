@@ -79,8 +79,9 @@ public sealed class RefusedCommandTests
     [Fact]
     public async Task StoppingAScanTheControllerAlreadyEnded_Succeeds()
     {
+        using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
         IAsyncEnumerator<IGapAdvertisement> scan = await StartScanAsync(adapter, controller);
         // Command Disallowed
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "0142200C");
@@ -88,6 +89,7 @@ public sealed class RefusedCommandTests
         await scan.DisposeAsync();
 
         controller.Commands.Count(command => command == HciOpCode.HCI_LE_Set_Extended_Scan_Enable).ShouldBe(2);
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "ScanStopFailed");
     }
 
     [Fact]
@@ -169,22 +171,19 @@ public sealed class RefusedCommandTests
     [Theory]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, "01412001")]
     [InlineData(HciOpCode.HCI_LE_Set_Extended_Scan_Enable, "01422001")]
-    internal async Task AScanTheControllerRefused_NeedsNoStop_SoConnectingAndClosingStillWork(
-        HciOpCode opCode,
-        string refusal
-    )
+    internal async Task AfterAScanTheControllerRefused_ConnectingAndClosingWork(HciOpCode opCode, string refusal)
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        // Unknown HCI Command, e.g. a controller without the scanning role
+        // Unknown HCI Command, e.g. a controller without the scanning role. It refuses the stop before connecting too
         controller.AnswerCommandComplete(opCode, refusal);
         await Should.ThrowAsync<BleException>(async () =>
         {
             await foreach (IGapAdvertisement _ in adapter.Observer.ScanAsync(Token)) { }
         });
 
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
-        await adapter.DisposeAsync();
+        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller).WaitAsync(Watchdog, Token);
+        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
 
         (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
     }

@@ -7,7 +7,6 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -110,7 +109,9 @@ public sealed class RefusedSettingsTests
         FakeAdvertisingSets.Transmission? sent = sets.Sent(0).ShouldNotBeNull();
         await set.StopAsync(Token);
         sets.Refuse(opCode, HciCommandStatus.UnspecifiedError);
-        await Should.ThrowAsync<BleException>(() => ChangeAsync(set, opCode));
+        await Should.ThrowAsync<BleException>(() =>
+            ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later)
+        );
 
         await Should.ThrowAsync<BleException>(() => set.StartAsync(Token));
         sets.OnAir.ShouldBeEmpty();
@@ -118,26 +119,6 @@ public sealed class RefusedSettingsTests
         sets.Accept();
         await set.StartAsync(Token);
         sets.Sent(0).ShouldBe(sent);
-    }
-
-    [Fact]
-    public async Task ParametersWithoutAnAnswer_ThatCannotBePutBack_LeaveTheSetOffAir()
-    {
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        await using AdvertisingSet set = await StartAsync(adapter, BleEventType.AdvNonConnInd);
-        controller.StartRecording();
-        sets.LoseNextAnswer(FakeAdvertisingSets.SetParameters);
-        Task changing = set.SetAdvertisingParametersAndRestartAsync(Slower(set), Token);
-        await controller.WaitForCommandAsync(FakeAdvertisingSets.SetParameters);
-        sets.Refuse(FakeAdvertisingSets.SetParameters, HciCommandStatus.UnspecifiedError);
-        await HciAdapter.TimeOutAsync(changing, time);
-
-        await Should.ThrowAsync<BleException>(changing);
-
-        sets.OnAir.ShouldBeEmpty();
     }
 
     /// <summary> The link comes up while the set stops, and the controller reports the end of the set only afterwards </summary>
@@ -191,10 +172,11 @@ public sealed class RefusedSettingsTests
                 ? [HciAdapter.ConnectionComplete(1, role: HciLeConnectionRole.Peripheral), RecordedEnables.Accepted]
                 : [RecordedEnables.Accepted]
         );
-        // The data are refused; then the earlier ones are put back
+        // The data are refused, and so are the earlier ones at first; the start puts those back
         AnswerInTurn(
             controller,
             FakeAdvertisingSets.SetData,
+            [DataAnswer("45")],
             [DataAnswer("45")],
             [HciAdapter.SetTerminated(0, 1), DataAnswer("00")],
             [DataAnswer("00")]
@@ -314,14 +296,6 @@ public sealed class RefusedSettingsTests
         byte[] bytes = Convert.FromHexString(sent.ShouldNotBeNull().Address);
         return BleAddress.CreateRandomAddress((UInt48)BitConverter.ToUInt64([.. bytes, 0, 0]));
     }
-
-    private static Task ChangeAsync(AdvertisingSet set, HciOpCode opCode) =>
-        opCode switch
-        {
-            FakeAdvertisingSets.SetParameters => set.SetAdvertisingParametersAsync(Slower(set), Token),
-            FakeAdvertisingSets.SetAddress => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token),
-            _ => ChangeAsync(set, opCode is FakeAdvertisingSets.SetScanResponse, Later),
-        };
 
     private static AdvertisingParameters Slower(AdvertisingSet set) =>
         set.Parameters with

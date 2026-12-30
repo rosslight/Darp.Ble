@@ -18,10 +18,6 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
     private readonly IDisposable _subscription;
     private readonly Lock _lock = new();
     private IScanSink? _sink;
-    private bool _transportFailed;
-
-    // Whether the controller was told to scan and did not refuse. The core starts and stops one at a time
-    private bool _mayScan;
 
     // The type each address was last heard with, so an address known only by its value can be connected.
     // Bounded: a long scan among devices with changing private addresses hears ever new ones
@@ -53,41 +49,26 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         // The first reports may arrive before the enable command completes
         lock (_lock)
             _sink = sink;
-        try
-        {
-            await _device
-                .RunAsync<HciLeSetExtendedScanParametersCommand, HciSetExtendedScanParametersResult>(
-                    scanParameters,
-                    "set the scan parameters",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            _mayScan = true;
-            await _device
-                .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
-                    Enable(enabled: true),
-                    "start scanning",
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            lock (_lock)
-                _sink = null;
-            // A refusal. After a cancelled start a stop does no harm, and a lost controller gets none
-            if (e is BleException { NativeCode: not null })
-                _mayScan = false;
-            throw;
-        }
+        await _device
+            .RunAsync<HciLeSetExtendedScanParametersCommand, HciSetExtendedScanParametersResult>(
+                scanParameters,
+                "set the scan parameters",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        await _device
+            .RunAsync<HciLeSetExtendedScanEnableCommand, HciSetExtendedScanEnableResult>(
+                Enable(enabled: true),
+                "start scanning",
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public async Task StopScanAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
             _sink = null;
-        if (HasTransportFailed || !_mayScan)
-            return;
         try
         {
             await _device
@@ -98,24 +79,15 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                 )
                 .ConfigureAwait(false);
         }
-        catch (BleException e) when (e.NativeCode is (int)HciCommandStatus.CommandDisallowed)
+        catch (BleException e)
+            when (e.NativeCode
+                    is null
+                        or (int)HciCommandStatus.CommandDisallowed
+                        or (int)HciCommandStatus.UnknownHciCommand
+            )
         {
-            // The controller did not scan anymore, which is fine
-        }
-        catch (BleException) when (HasTransportFailed)
-        {
-            // The transport failed meanwhile, and the scan ended with it
-        }
-        _mayScan = false;
-    }
-
-    /// <summary> Whether the transport failed; without it the controller does not scan either </summary>
-    private bool HasTransportFailed
-    {
-        get
-        {
-            lock (_lock)
-                return _transportFailed;
+            // The controller does not scan any more, or cannot scan at all: the core also asks for a stop after a start that
+            // was refused, and does not connect before it succeeds. Without a status it is lost, and the scan with it
         }
     }
 
@@ -187,7 +159,6 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         IScanSink? sink;
         lock (_lock)
         {
-            _transportFailed = true;
             sink = _sink;
             _sink = null;
         }
