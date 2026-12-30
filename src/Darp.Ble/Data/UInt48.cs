@@ -95,25 +95,7 @@ public readonly struct UInt48
     }
 
     /// <inheritdoc />
-    public int CompareTo(UInt48 other)
-    {
-        int b0Comparison = _b0.CompareTo(other._b0);
-        if (b0Comparison != 0)
-            return b0Comparison;
-        int b1Comparison = _b1.CompareTo(other._b1);
-        if (b1Comparison != 0)
-            return b1Comparison;
-        int b2Comparison = _b2.CompareTo(other._b2);
-        if (b2Comparison != 0)
-            return b2Comparison;
-        int b3Comparison = _b3.CompareTo(other._b3);
-        if (b3Comparison != 0)
-            return b3Comparison;
-        int b4Comparison = _b4.CompareTo(other._b4);
-        if (b4Comparison != 0)
-            return b4Comparison;
-        return _b5.CompareTo(other._b5);
-    }
+    public int CompareTo(UInt48 other) => ToUInt64().CompareTo(other.ToUInt64());
 
     /// <inheritdoc cref="INumberBase{TSelf}.Zero"/>/>
     public static UInt48 Zero { get; } = new(0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
