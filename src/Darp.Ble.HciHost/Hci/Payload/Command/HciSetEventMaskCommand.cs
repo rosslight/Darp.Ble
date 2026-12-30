@@ -12,7 +12,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// <param name="Mask"> The Event_Mask </param>
 /// <remarks> https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-f65458cb-06cf-778a-868e-845078cc8817 </remarks>
 [BinaryObject]
-public readonly partial record struct HciSetEventMaskCommand(EventMask Mask) : IHciCommand
+internal readonly partial record struct HciSetEventMaskCommand(EventMask Mask) : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_Set_Event_Mask;

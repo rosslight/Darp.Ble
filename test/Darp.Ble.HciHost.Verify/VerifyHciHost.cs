@@ -2,7 +2,7 @@ using Argon;
 
 namespace Darp.Ble.HciHost.Verify;
 
-public static class VerifyHciHost
+internal static class VerifyHciHost
 {
     public static bool Initialized { get; private set; }
 

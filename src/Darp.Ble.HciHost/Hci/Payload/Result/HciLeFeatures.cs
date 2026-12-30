@@ -2,7 +2,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> The Hci LE Features </summary>
 [Flags]
-public enum HciLeFeatures : ulong
+internal enum HciLeFeatures : ulong
 {
     /// <summary> None </summary>
     None = 0,

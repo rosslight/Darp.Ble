@@ -4,7 +4,7 @@ namespace Darp.Ble.Hci;
 
 /// <summary> A response to an ATT request </summary>
 /// <typeparam name="T"> The type of response att data </typeparam>
-public readonly struct AttResponse<T> : IAttPdu
+internal readonly struct AttResponse<T> : IAttPdu
     where T : IAttPdu
 {
     private AttResponse(bool isSuccess, T attValue, AttErrorRsp errorResponse)

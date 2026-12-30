@@ -1,7 +1,7 @@
 namespace Darp.Ble.Hci.Payload.Att;
 
 /// <summary> A att pdu </summary>
-public interface IAttPdu
+internal interface IAttPdu
 {
     /// <summary> The static OpCode of the att pdu </summary>
     static abstract AttOpCode ExpectedOpCode { get; }

@@ -20,7 +20,7 @@ using HciHost = Darp.Ble.Hci.Host.HciHost;
 /// </summary>
 /// <param name="channelId">The L2CAP channel identifier.</param>
 /// <param name="pdu">The L2CAP payload.</param>
-public readonly ref struct L2CapPdu(ushort channelId, ReadOnlySpan<byte> pdu)
+internal readonly ref struct L2CapPdu(ushort channelId, ReadOnlySpan<byte> pdu)
 {
     /// <summary>Gets the L2CAP channel identifier.</summary>
     public ushort ChannelId { get; } = channelId;
@@ -33,7 +33,7 @@ public readonly ref struct L2CapPdu(ushort channelId, ReadOnlySpan<byte> pdu)
 /// Represents the payload of a generic HCI event packet.
 /// </summary>
 [BinaryObject]
-public readonly partial struct HciPacketEvent
+internal readonly partial struct HciPacketEvent
 {
     /// <summary>Gets the event code reported by the controller.</summary>
     public required HciEventCode EventCode { get; init; }
@@ -49,7 +49,7 @@ public readonly partial struct HciPacketEvent
 /// <summary>
 /// Represents a BLE HCI device together with its host, transport, and active connections.
 /// </summary>
-public sealed class HciDevice : IAsyncDisposable
+internal sealed class HciDevice : IAsyncDisposable
 {
     private readonly ITransportLayer _transportLayer;
     private readonly ILoggerFactory? _loggerFactory;

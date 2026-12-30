@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 /// <summary> The HCI_LE_Connection_Update_Complete event is used to indicate that the Connection Update procedure has completed. </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-0422d5f6-dcf2-88f9-be9c-d6de51256cba"/>
 [BinaryObject]
-public readonly partial record struct HciLeConnectionUpdateCompleteEvent
+internal readonly partial record struct HciLeConnectionUpdateCompleteEvent
     : IHciLeMetaEvent<HciLeConnectionUpdateCompleteEvent>
 {
     /// <inheritdoc />

@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Host;
 /// <summary>
 /// Provides convenience methods for commonly used HCI host commands.
 /// </summary>
-public static class HciHostExtensions
+internal static class HciHostExtensions
 {
     /// <summary>
     /// Sends a parameterless HCI command and waits for its command-complete response.

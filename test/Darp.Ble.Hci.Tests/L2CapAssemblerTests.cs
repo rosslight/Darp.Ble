@@ -222,7 +222,7 @@ public sealed class L2CapAssemblerTests
     [InlineData("", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 0 bytes")]
     [InlineData("0100", PacketBoundaryFlag.FirstAutoFlushable, "01004000", "its rest never arrived: 2 bytes")]
     [InlineData("0100", PacketBoundaryFlag.ContinuingFragment, "40000102", "longer than its header announces: 2 bytes")]
-    public void ADroppedFrame_IsLoggedWithWhatHadArrivedOfIt(
+    internal void ADroppedFrame_IsLoggedWithWhatHadArrivedOfIt(
         string first,
         PacketBoundaryFlag nextFlag,
         string next,

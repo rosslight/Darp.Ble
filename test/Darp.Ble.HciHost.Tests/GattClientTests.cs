@@ -223,7 +223,10 @@ public sealed class GattClientTests
     [InlineData(22, AttErrorCode.RequestNotSupportedError)]
     [InlineData(44, AttErrorCode.AttributeNotLongError)]
     [InlineData(44, AttErrorCode.InvalidOffsetError)]
-    public async Task AValueThatEndsWithAFullAnswer_IsRead_WhenThePeerRefusesToContinue(int length, AttErrorCode error)
+    internal async Task AValueThatEndsWithAFullAnswer_IsRead_WhenThePeerRefusesToContinue(
+        int length,
+        AttErrorCode error
+    )
     {
         await using var controller = new FakeController();
         FakePeripheral peripheral = LongValues(controller, Counting(length));
@@ -242,7 +245,7 @@ public sealed class GattClientTests
     [InlineData(44, AttErrorCode.UnlikelyErrorError)]
     // The peer answered a Read Blob before, so it supports the request
     [InlineData(44, AttErrorCode.RequestNotSupportedError)]
-    public async Task AFailureWhileAValueContinues_FailsTheRead(int offset, AttErrorCode error)
+    internal async Task AFailureWhileAValueContinues_FailsTheRead(int offset, AttErrorCode error)
     {
         await using var controller = new FakeController();
         FakePeripheral peripheral = LongValues(controller, Counting(60));
@@ -267,7 +270,7 @@ public sealed class GattClientTests
     [InlineData(30, 65, 65, 65, AttOpCode.ATT_READ_REQ, 1)]
     // Too short to be a part at any MTU
     [InlineData(21, 65, 65, 65, AttOpCode.ATT_READ_REQ, 0)]
-    public async Task AValue_IsReadWholeAndOnce_WhenThePeerExchangesTheMtuBeforeItAnswers(
+    internal async Task AValue_IsReadWholeAndOnce_WhenThePeerExchangesTheMtuBeforeItAnswers(
         int length,
         ushort agreedMtu,
         ushort answerMtu,

@@ -9,7 +9,7 @@ using Darp.Ble.Hci.Payload.Result;
 
 namespace Darp.Ble.HciHost.Verify;
 
-public static class HciMessages
+internal static class HciMessages
 {
     public static HciMessage HciLeReadNumberOfSupportedAdvertisingSetsEvent(
         HciCommandStatus status = HciCommandStatus.Success,

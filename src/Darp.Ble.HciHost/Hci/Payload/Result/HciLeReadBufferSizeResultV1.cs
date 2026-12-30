@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciLeReadBufferSizeCommandV1"/> </summary>
 [BinaryObject]
-public readonly partial record struct HciLeReadBufferSizeResultV1 : ICommandStatusResult
+internal readonly partial record struct HciLeReadBufferSizeResultV1 : ICommandStatusResult
 {
     /// <inheritdoc />
     public required HciCommandStatus Status { get; init; }

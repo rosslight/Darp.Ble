@@ -30,7 +30,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ADisconnectWaitingBehindACommand_IsNotSent_OnceItsLinkWentDown(HciLeConnectionRole role)
+    internal async Task ADisconnectWaitingBehindACommand_IsNotSent_OnceItsLinkWentDown(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -57,7 +57,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AFailedDisconnectionComplete_LeavesTheConnectionUsable(HciLeConnectionRole role)
+    internal async Task AFailedDisconnectionComplete_LeavesTheConnectionUsable(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -77,7 +77,7 @@ public sealed class DisconnectTests
     [InlineData(HciLeConnectionRole.Central, true)]
     [InlineData(HciLeConnectionRole.Peripheral, false)]
     [InlineData(HciLeConnectionRole.Peripheral, true)]
-    public async Task ADisconnectTheControllerCannotDo_FailsWithItsStatus(HciLeConnectionRole role, bool isAccepted)
+    internal async Task ADisconnectTheControllerCannotDo_FailsWithItsStatus(HciLeConnectionRole role, bool isAccepted)
     {
         await using var controller = new FakeController();
         // Refused right away, or accepted and failed later
@@ -115,7 +115,7 @@ public sealed class DisconnectTests
     [InlineData(HciCommandStatus.ConnectionFailedToBeEstablishedOrSynchronizationTimeout, DisconnectReason.LinkLost)]
     // A reason the library does not know does not say that anyone asked
     [InlineData((HciCommandStatus)0xF0, DisconnectReason.LinkLost)]
-    public async Task ALinkThatGoesDown_EndsTheConnectionsOfBothRolesWithItsReason(
+    internal async Task ALinkThatGoesDown_EndsTheConnectionsOfBothRolesWithItsReason(
         HciCommandStatus reason,
         DisconnectReason expected
     )
@@ -138,7 +138,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task DisconnectingALinkTheControllerDoesNotKnow_EndsAtOnce(HciLeConnectionRole role)
+    internal async Task DisconnectingALinkTheControllerDoesNotKnow_EndsAtOnce(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [UnknownLink()]);
@@ -163,7 +163,7 @@ public sealed class DisconnectTests
     [InlineData(HciLeConnectionRole.Peripheral, null)]
     [InlineData(HciLeConnectionRole.Peripheral, true)]
     [InlineData(HciLeConnectionRole.Peripheral, false)]
-    public async Task TheHandleOfALinkTheControllerDoesNotKnow_ServesTheNextLink(
+    internal async Task TheHandleOfALinkTheControllerDoesNotKnow_ServesTheNextLink(
         HciLeConnectionRole role,
         bool? isReportedFirst
     )
@@ -223,7 +223,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ARefusalThatComesAfterTheDisconnectTimedOut_StillFreesTheHandle(HciLeConnectionRole role)
+    internal async Task ARefusalThatComesAfterTheDisconnectTimedOut_StillFreesTheHandle(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         controller.Hold(HciOpCode.HCI_Disconnect);
@@ -276,7 +276,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ARefusalThatMayBelongToAnEarlierDisconnect_LeavesTheLinkUp(HciLeConnectionRole role)
+    internal async Task ARefusalThatMayBelongToAnEarlierDisconnect_LeavesTheLinkUp(HciLeConnectionRole role)
     {
         const ushort secondHandle = 0x0002;
         const ushort thirdHandle = 0x0003;
@@ -315,7 +315,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ARefusalThatComesAfterTheAnswerToALaterDisconnect_LeavesTheLaterLinkUp(HciLeConnectionRole role)
+    internal async Task ARefusalThatComesAfterTheAnswerToALaterDisconnect_LeavesTheLaterLinkUp(HciLeConnectionRole role)
     {
         const ushort laterHandle = 0x0002;
         await using var controller = new FakeController();
@@ -471,7 +471,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ATransportLostWhileDisconnecting_IsTheEndOfTheConnection(HciLeConnectionRole role)
+    internal async Task ATransportLostWhileDisconnecting_IsTheEndOfTheConnection(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         controller.Hold(HciOpCode.HCI_Disconnect);
@@ -513,7 +513,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ATransportThatRefusesAnAclPacket_EndsTheConnection(HciLeConnectionRole role)
+    internal async Task ATransportThatRefusesAnAclPacket_EndsTheConnection(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -560,7 +560,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ADisconnectThatFailed_CanBeTriedAgain(HciLeConnectionRole role)
+    internal async Task ADisconnectThatFailed_CanBeTriedAgain(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -580,7 +580,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AnotherTryAfterTheLinkWentDownByItself_SucceedsAndLeavesTheNextLinkOnItsHandleUp(
+    internal async Task AnotherTryAfterTheLinkWentDownByItself_SucceedsAndLeavesTheNextLinkOnItsHandleUp(
         HciLeConnectionRole role
     )
     {
@@ -602,7 +602,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task DisconnectsAtTheSameTime_ShareOneCommand_AlsoWhenTheyTryAgain(HciLeConnectionRole role)
+    internal async Task DisconnectsAtTheSameTime_ShareOneCommand_AlsoWhenTheyTryAgain(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -629,7 +629,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AnotherTryAfterARefusalThatNamedNoLink_EndsTheLinkTheControllerDoesNotKnow(
+    internal async Task AnotherTryAfterARefusalThatNamedNoLink_EndsTheLinkTheControllerDoesNotKnow(
         HciLeConnectionRole role
     )
     {
@@ -663,7 +663,7 @@ public sealed class DisconnectTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AnotherTryAfterTheControllerWasSilent_EndsTheLink(HciLeConnectionRole role)
+    internal async Task AnotherTryAfterTheControllerWasSilent_EndsTheLink(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         controller.Hold(HciOpCode.HCI_Disconnect);

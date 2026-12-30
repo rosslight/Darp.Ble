@@ -30,6 +30,7 @@ string ReadAdTypes(string inputDir) =>
         $@"{inputDir}\assigned_numbers\core\ad_types.yaml",
         "Darp.Ble.Data.AssignedNumbers",
         "ad_types",
+        "public",
         (value, i) =>
         {
             string name = FixNaming(value.Name, i);
@@ -46,6 +47,7 @@ string ReadCompanyIdentifiers(string inputDir) =>
         $@"{inputDir}\assigned_numbers\company_identifiers\company_identifiers.yaml",
         "Darp.Ble.Data.AssignedNumbers",
         "company_identifiers",
+        "public",
         (value, i) =>
         {
             string name = FixNaming(value.Name, i);
@@ -61,6 +63,7 @@ string ReadCoreVersion(string inputDir) =>
         $@"{inputDir}\assigned_numbers\core\core_version.yaml",
         "Darp.Ble.Hci.AssignedNumbers",
         "core_version",
+        "internal",
         (value, i) =>
         {
             string name = value.Name;
@@ -77,7 +80,7 @@ string ReadCoreVersion(string inputDir) =>
         }
     );
 
-string ReadFile<T, TEnum>(string path, string nameSpace, string key, Func<T, int, string> func)
+string ReadFile<T, TEnum>(string path, string nameSpace, string key, string visibility, Func<T, int, string> func)
     where T : INameable
     where TEnum : INumber<TEnum>
 {
@@ -111,7 +114,7 @@ string ReadFile<T, TEnum>(string path, string nameSpace, string key, Func<T, int
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1008:Enums should have zero value", Justification = "The values are the assigned numbers of the Bluetooth SIG")]
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1027:Mark enums with FlagsAttribute", Justification = "The values are the assigned numbers of the Bluetooth SIG")]
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1069:Enums values should not be duplicated", Justification = "The values are the assigned numbers of the Bluetooth SIG")]
-        public enum {{enumName}} : {{enumType}}
+        {{visibility}} enum {{enumName}} : {{enumType}}
         {
         """
     );

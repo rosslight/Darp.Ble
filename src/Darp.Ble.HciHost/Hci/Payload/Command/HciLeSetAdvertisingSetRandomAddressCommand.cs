@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-933c7de3-2f57-68f0-17d5-7ec752449563"/> </remarks>
 [BinaryObject]
-public readonly partial record struct HciLeSetAdvertisingSetRandomAddressCommand : IHciCommand
+internal readonly partial record struct HciLeSetAdvertisingSetRandomAddressCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS;

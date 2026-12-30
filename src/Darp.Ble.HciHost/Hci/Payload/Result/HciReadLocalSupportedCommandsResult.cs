@@ -34,7 +34,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 /// <param name="Bits6"> Supported Command Bits </param>
 /// <param name="Bits7"> Supported Command Bits </param>
 [BinaryObject]
-public readonly partial record struct HciReadLocalSupportedCommandsResult(
+internal readonly partial record struct HciReadLocalSupportedCommandsResult(
     HciCommandStatus Status,
     ulong Bits0,
     ulong Bits1,

@@ -38,7 +38,7 @@ public sealed class KnownHandleTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ALinkReportedTwice_StaysOneConnection(HciLeConnectionRole role)
+    internal async Task ALinkReportedTwice_StaysOneConnection(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         using var logger = new RecordingLoggerFactory();
@@ -86,7 +86,7 @@ public sealed class KnownHandleTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ANewPeerOnTheHandle_EndsTheOldLinkAsLost_AndStartsFresh(HciLeConnectionRole role)
+    internal async Task ANewPeerOnTheHandle_EndsTheOldLinkAsLost_AndStartsFresh(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         using var logger = new RecordingLoggerFactory();
@@ -390,7 +390,7 @@ public sealed class KnownHandleTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task ADisconnectWaitingBehindACommand_IsNotSentToANewPeerOnTheHandle(HciLeConnectionRole role)
+    internal async Task ADisconnectWaitingBehindACommand_IsNotSentToANewPeerOnTheHandle(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -418,7 +418,7 @@ public sealed class KnownHandleTests
     [InlineData(HciLeConnectionRole.Central, (HciCommandStatus)0x22)] // LL Response Timeout
     [InlineData(HciLeConnectionRole.Peripheral, null)]
     [InlineData(HciLeConnectionRole.Peripheral, (HciCommandStatus)0x22)]
-    public async Task ADisconnectAboutToBeSent_IsNotSentToANewPeerOnTheHandle(
+    internal async Task ADisconnectAboutToBeSent_IsNotSentToANewPeerOnTheHandle(
         HciLeConnectionRole role,
         HciCommandStatus? end
     )
@@ -457,7 +457,7 @@ public sealed class KnownHandleTests
     [InlineData(HciLeConnectionRole.Peripheral, "HCI_LE_ENHANCED_CONNECTION_COMPLETE_V1_EVENT")]
     [InlineData(HciLeConnectionRole.Peripheral, "has not reported the end of the one before")]
     [InlineData(HciLeConnectionRole.Peripheral, "Received disconnection event")]
-    public async Task ADisconnect_IsNotSent_WhileTheEndOfItsLinkIsHandled(HciLeConnectionRole role, string logged)
+    internal async Task ADisconnect_IsNotSent_WhileTheEndOfItsLinkIsHandled(HciLeConnectionRole role, string logged)
     {
         await using var controller = new FakeController();
         using var isEnding = new ManualResetEventSlim();
@@ -503,7 +503,7 @@ public sealed class KnownHandleTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task DisconnectingAgainAfterAFailure_LeavesANewPeerOnTheHandleAlone(HciLeConnectionRole role)
+    internal async Task DisconnectingAgainAfterAFailure_LeavesANewPeerOnTheHandleAlone(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [RefusedDisconnect()]);
@@ -527,7 +527,7 @@ public sealed class KnownHandleTests
     [InlineData(HciLeConnectionRole.Central, false)]
     [InlineData(HciLeConnectionRole.Peripheral, false)]
     [InlineData(HciLeConnectionRole.Peripheral, true)]
-    public async Task DisconnectingAgainAfterALostEnd_LeavesTheNextLinkOnTheHandleAlone(
+    internal async Task DisconnectingAgainAfterALostEnd_LeavesTheNextLinkOnTheHandleAlone(
         HciLeConnectionRole role,
         bool isSamePeer
     )

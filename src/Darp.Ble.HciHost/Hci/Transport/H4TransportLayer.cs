@@ -9,7 +9,7 @@ namespace Darp.Ble.Hci.Transport;
 /// <summary> The received HCI packet </summary>
 /// <param name="packetType"> The type of the HCI packet </param>
 /// <param name="pdu"> The pdu </param>
-public readonly ref struct HciPacket(HciPacketType packetType, ReadOnlySpan<byte> pdu)
+internal readonly ref struct HciPacket(HciPacketType packetType, ReadOnlySpan<byte> pdu)
 {
     /// <summary>Gets the HCI packet type.</summary>
     public HciPacketType PacketType { get; } = packetType;
@@ -19,7 +19,7 @@ public readonly ref struct HciPacket(HciPacketType packetType, ReadOnlySpan<byte
 }
 
 /// <summary> Exchanges HCI packets in the UART (H4) format over a stream of bytes </summary>
-public sealed class H4TransportLayer : ITransportLayer
+internal sealed class H4TransportLayer : ITransportLayer
 {
     private readonly ILogger<H4TransportLayer>? _logger;
     private readonly Stream _stream;

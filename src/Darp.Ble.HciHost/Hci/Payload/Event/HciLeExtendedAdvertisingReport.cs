@@ -6,7 +6,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 /// <summary> All parameters of the <see cref="HciLeExtendedAdvertisingReportEvent"/> </summary>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-e88970dc-edc8-ca27-58d8-153b97751686"/>
 [BinaryObject]
-public readonly partial record struct HciLeExtendedAdvertisingReport
+internal readonly partial record struct HciLeExtendedAdvertisingReport
 {
     /// <summary> The Event_Type </summary>
     public required ushort EventType { get; init; }

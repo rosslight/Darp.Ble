@@ -16,7 +16,7 @@ public sealed class HciCommandCompleteEventTests
 
     [Theory]
     [InlineData("01010C00", 1, HciOpCode.HCI_Set_Event_Mask, HciCommandStatus.Success)]
-    public void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
+    internal void TryReadLittleEndian_HciSetEventMaskResult_ShouldBeValid(
         string hexBytes,
         byte expectedNumHciCommandPackets,
         HciOpCode expectedCommandOpCode,

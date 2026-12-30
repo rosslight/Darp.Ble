@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging;
 namespace Darp.Ble.Hci.Host;
 
 /// <summary> Provides why nothing can be exchanged with the controller any more. </summary>
-public sealed class HciTransportFailedEventArgs(Exception exception) : EventArgs
+internal sealed class HciTransportFailedEventArgs(Exception exception) : EventArgs
 {
     /// <summary> The fatal exception of the transport, or one for a controller that reported a hardware error. </summary>
     public Exception Exception { get; } = exception;
@@ -27,7 +27,7 @@ public sealed class HciTransportFailedEventArgs(Exception exception) : EventArgs
 /// <param name="hciDevice">The owning HCI device.</param>
 /// <param name="transportLayer">The transport used to exchange packets with the controller.</param>
 /// <param name="logger">An optional logger.</param>
-public sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transportLayer, ILogger<HciHost>? logger)
+internal sealed partial class HciHost(HciDevice hciDevice, ITransportLayer transportLayer, ILogger<HciHost>? logger)
     : IMessageSource,
         IDisposable
 {

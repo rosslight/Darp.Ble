@@ -12,7 +12,7 @@ namespace Darp.Ble.Hci;
 /// <summary>
 /// Provides ATT and GATT helper methods for <see cref="AclConnection"/>.
 /// </summary>
-public static class AclConnectionExtensions
+internal static class AclConnectionExtensions
 {
     /// <summary>
     /// Encodes an ATT PDU and queues it on the connection's ATT channel.

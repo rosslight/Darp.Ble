@@ -11,7 +11,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-85d7010e-3e72-9faa-9791-65ee85e55931"/> </remarks>
 [BinaryObject]
-public readonly partial record struct HciLeSetExtendedScanResponseDataCommand : IHciCommand
+internal readonly partial record struct HciLeSetExtendedScanResponseDataCommand : IHciCommand
 {
     /// <inheritdoc />
     public static HciOpCode OpCode => HciOpCode.HCI_LE_Set_Extended_Scan_Response_Data;

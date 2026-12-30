@@ -28,8 +28,8 @@ public sealed class CancelledConnectTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary> What the controller answers to the cancellation when nothing is left of the attempt afterwards </summary>
-    public static TheoryData<HciMessage[]> Successes =>
-        new(
+    public static IEnumerable<ITheoryDataRow> Successes =>
+        new TheoryData<HciMessage[]>(
             [Cancelled, AttemptEnded],
             // Command Disallowed: the attempt failed meanwhile, and its event follows
             [
@@ -43,7 +43,7 @@ public sealed class CancelledConnectTests
 
     [Theory]
     [MemberData(nameof(Successes))]
-    public async Task AnAttemptThatIsGone_IsCancelledWithoutACause(HciMessage[] answers)
+    internal async Task AnAttemptThatIsGone_IsCancelledWithoutACause(HciMessage[] answers)
     {
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ => answers);
@@ -56,8 +56,8 @@ public sealed class CancelledConnectTests
     }
 
     /// <summary> What the controller answers to the cancellation when the attempt or its link may still be there </summary>
-    public static TheoryData<HciMessage[], int?> Failures =>
-        new()
+    public static IEnumerable<ITheoryDataRow> Failures =>
+        new TheoryData<HciMessage[], int?>()
         {
             { [NotCancelled], 0x03 },
             // No answer to the cancellation at all
@@ -72,7 +72,7 @@ public sealed class CancelledConnectTests
 
     [Theory]
     [MemberData(nameof(Failures))]
-    public async Task AnAttemptThatMayGoOn_IsCancelledWithTheCause(HciMessage[] answers, int? status)
+    internal async Task AnAttemptThatMayGoOn_IsCancelledWithTheCause(HciMessage[] answers, int? status)
     {
         var time = new FakeTimeProvider();
         await using var controller = new FakeController();

@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciLeReadSuggestedDefaultDataLengthCommand"/> </summary>
 [BinaryObject]
-public readonly partial record struct HciLeReadSuggestedDefaultDataLengthResult : ICommandStatusResult
+internal readonly partial record struct HciLeReadSuggestedDefaultDataLengthResult : ICommandStatusResult
 {
     /// <inheritdoc />
     public required HciCommandStatus Status { get; init; }

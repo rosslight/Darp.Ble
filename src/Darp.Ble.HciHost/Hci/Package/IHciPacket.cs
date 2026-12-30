@@ -3,7 +3,7 @@ using Darp.BinaryObjects;
 namespace Darp.Ble.Hci.Package;
 
 /// <summary> An abstract hci packet </summary>
-public interface IHciPacket : IBinaryWritable
+internal interface IHciPacket : IBinaryWritable
 {
     /// <summary> The type of the packet </summary>
     HciPacketType PacketType { get; }
@@ -11,7 +11,7 @@ public interface IHciPacket : IBinaryWritable
 
 /// <summary> An abstract hci packet with a defined self </summary>
 /// <typeparam name="TSelf"> The type of the implementation </typeparam>
-public interface IHciPacket<TSelf> : IHciPacket
+internal interface IHciPacket<TSelf> : IHciPacket
     where TSelf : IHciPacket<TSelf>
 {
     /// <summary> The static length of the packet header </summary>
@@ -27,7 +27,7 @@ public interface IHciPacket<TSelf> : IHciPacket
 /// <summary> An abstract hci packet with a data </summary>
 /// <typeparam name="TSelf"> The type of the implementation </typeparam>
 /// <typeparam name="TData"> The type of the data of the packet </typeparam>
-public interface IHciPacket<TSelf, out TData> : IHciPacket<TSelf>
+internal interface IHciPacket<TSelf, out TData> : IHciPacket<TSelf>
     where TSelf : IHciPacket<TSelf>
 {
     /// <summary> The packet data </summary>

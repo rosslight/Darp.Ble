@@ -2,7 +2,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 
 /// <summary> An LE Meta Event </summary>
 /// <typeparam name="TEvent"> The type of the event </typeparam>
-public interface IHciLeMetaEvent<TEvent> : IHciEvent<TEvent>
+internal interface IHciLeMetaEvent<TEvent> : IHciEvent<TEvent>
     where TEvent : IHciEvent<TEvent>
 {
 #pragma warning disable CA1033

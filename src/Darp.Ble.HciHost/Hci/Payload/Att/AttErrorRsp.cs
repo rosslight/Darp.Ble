@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Att;
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/attribute-protocol--att-.html#UUID-9f07d82d-da59-ca27-4ee2-b404bbba3f54"/>
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 [BinaryObject]
-public readonly partial record struct AttErrorRsp() : IAttPdu
+internal readonly partial record struct AttErrorRsp() : IAttPdu
 {
     /// <inheritdoc />
     public static AttOpCode ExpectedOpCode => AttOpCode.ATT_ERROR_RSP;

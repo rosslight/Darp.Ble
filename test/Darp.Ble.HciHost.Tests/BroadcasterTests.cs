@@ -343,7 +343,7 @@ public sealed class BroadcasterTests
     [InlineData(null)]
     [InlineData(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)]
     [InlineData(HciOpCode.HCI_LE_Remove_Advertising_Set)]
-    public async Task ClosingAnAdapterThatLostItsController_WhileItAdvertised_DoesNotThrow(HciOpCode? waitingFor)
+    internal async Task ClosingAnAdapterThatLostItsController_WhileItAdvertised_DoesNotThrow(HciOpCode? waitingFor)
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);

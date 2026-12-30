@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciLeSetExtendedAdvertisingParametersV1Command"/> </summary>
 [BinaryObject]
-public readonly partial record struct HciLeSetExtendedAdvertisingParametersResult : ICommandStatusResult
+internal readonly partial record struct HciLeSetExtendedAdvertisingParametersResult : ICommandStatusResult
 {
     /// <inheritdoc />
     public required HciCommandStatus Status { get; init; }

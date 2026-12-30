@@ -8,7 +8,7 @@ namespace Darp.Ble.Hci.Payload.Att;
 /// <param name="EndGroup"> The End Group Handle </param>
 /// <param name="Value"> The Attribute Value </param>
 /// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/attribute-protocol--att-.html#UUID-3ca57165-f2ce-1531-4583-95d33d899fff_table-idm13358909789874"/>
-public readonly record struct AttGroupTypeData(ushort Handle, ushort EndGroup, ReadOnlyMemory<byte> Value)
+internal readonly record struct AttGroupTypeData(ushort Handle, ushort EndGroup, ReadOnlyMemory<byte> Value)
     : IBinaryObject<AttGroupTypeData>
 {
     /// <inheritdoc />

@@ -4,7 +4,7 @@ namespace Darp.Ble.Hci.Exceptions;
 
 /// <summary> The controller reported a hardware error; it works again only after a reset </summary>
 [SuppressMessage("Design", "CA1032:Implement standard exception constructors")]
-public sealed class HciHardwareErrorException : HciException
+internal sealed class HciHardwareErrorException : HciException
 {
     internal HciHardwareErrorException(byte hardwareCode)
         : base($"The controller reported the hardware error 0x{hardwareCode:X2}")

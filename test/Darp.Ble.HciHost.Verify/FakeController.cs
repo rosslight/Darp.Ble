@@ -12,7 +12,7 @@ namespace Darp.Ble.HciHost.Verify;
 /// A controller for tests: answers commands by their opcode, records the traffic in order, and delivers
 /// everything to the host on its own loop, like a transport's read thread
 /// </summary>
-public sealed class FakeController : ITransportLayer
+internal sealed class FakeController : ITransportLayer
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<HciOpCode, Func<HciMessage, IEnumerable<HciMessage>>> _answers = [];

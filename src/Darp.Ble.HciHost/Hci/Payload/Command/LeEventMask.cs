@@ -4,7 +4,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary> Defines the LE_Event_Mask. Can be set via <see cref="HciLeSetEventMaskCommand"/> </summary>
 [Flags]
-public enum LeEventMask : ulong
+internal enum LeEventMask : ulong
 {
     /// <summary> No event is specified </summary>
     None = 0,

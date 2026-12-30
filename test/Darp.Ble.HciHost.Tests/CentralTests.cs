@@ -196,7 +196,7 @@ public sealed class CentralTests
     [Theory]
     [InlineData(HciLeConnectionRole.Central)]
     [InlineData(HciLeConnectionRole.Peripheral)]
-    public async Task AnAttemptTheControllerGivesUp_IsUnreachable(HciLeConnectionRole role)
+    internal async Task AnAttemptTheControllerGivesUp_IsUnreachable(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -531,7 +531,7 @@ public sealed class CentralTests
     [InlineData(new byte[] { 0x0C, 0x03, 0x00, 0x00, 0x00 }, AttErrorCode.InvalidHandle)]
     [InlineData(new byte[] { 0x16, 0x03, 0x00, 0x00, 0x00, 0x01 }, AttErrorCode.RequestNotSupportedError)]
     [InlineData(new byte[] { 0x18, 0x01 }, AttErrorCode.RequestNotSupportedError)]
-    public async Task APeripheralsRequest_ThatOurCentralCannotServe_GetsAnError(byte[] request, AttErrorCode expected)
+    internal async Task APeripheralsRequest_ThatOurCentralCannotServe_GetsAnError(byte[] request, AttErrorCode expected)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);

@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Payload.Event;
 /// <summary> LE Meta Sub Event types </summary>
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 [SuppressMessage("Naming", "CA1707:Identifiers should not contain underscores")]
-public enum HciLeMetaSubEventType : byte
+internal enum HciLeMetaSubEventType : byte
 {
     /// <summary> Invalid sub event type </summary>
     None,

@@ -10,7 +10,7 @@ namespace Darp.Ble.Hci.Host;
 /// </summary>
 /// <param name="device">The device that owns the server.</param>
 /// <param name="logger">An optional logger.</param>
-public sealed class GattServer(HciDevice device, ILogger<GattServer>? logger)
+internal sealed class GattServer(HciDevice device, ILogger<GattServer>? logger)
 {
     private readonly HciDevice _device = device;
     private readonly ILogger<GattServer>? _logger = logger;

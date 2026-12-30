@@ -5,7 +5,7 @@ namespace Darp.Ble.Hci.Transport;
 /// <summary>
 /// Defines the transport used to exchange HCI packets with the controller.
 /// </summary>
-public interface ITransportLayer : IAsyncDisposable
+internal interface ITransportLayer : IAsyncDisposable
 {
     /// <summary>
     /// Queues an HCI packet for transmission to the controller. The packet's bytes are copied before this returns,

@@ -54,7 +54,7 @@ public sealed class OldLinkDataTests
     [InlineData(AttOpCode.ATT_WRITE_RSP, true)]
     [InlineData(AttOpCode.ATT_ERROR_RSP, false)]
     [InlineData(AttOpCode.ATT_ERROR_RSP, true)]
-    public async Task AnAnswerForACentralThatIsGone_IsNotSentToTheNextOneOnItsHandle(AttOpCode answer, bool isEndLost)
+    internal async Task AnAnswerForACentralThatIsGone_IsNotSentToTheNextOneOnItsHandle(AttOpCode answer, bool isEndLost)
     {
         await using var controller = new FakeController();
         var takeover = new Takeover(controller, answer, isEndLost);
@@ -336,7 +336,7 @@ public sealed class OldLinkDataTests
     [InlineData(AttOpCode.ATT_WRITE_CMD, true)]
     [InlineData(AttOpCode.ATT_READ_BY_GROUP_TYPE_REQ, false)]
     [InlineData(AttOpCode.ATT_READ_BY_GROUP_TYPE_REQ, true)]
-    public async Task WhatIsSentToAPeripheralThatIsGone_IsNotSentToTheNextPeerOnItsHandle(
+    internal async Task WhatIsSentToAPeripheralThatIsGone_IsNotSentToTheNextPeerOnItsHandle(
         AttOpCode request,
         bool isEndLost
     )
