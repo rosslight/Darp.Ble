@@ -196,6 +196,7 @@ public sealed class KnownHandleTests
         const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -440,6 +441,7 @@ public sealed class KnownHandleTests
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [RefusedDisconnect()]);
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -460,6 +462,7 @@ public sealed class KnownHandleTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -490,6 +493,7 @@ public sealed class KnownHandleTests
             hasTried.Wait(Watchdog, Token);
         });
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, logger);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -536,6 +540,7 @@ public sealed class KnownHandleTests
     {
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -558,6 +563,7 @@ public sealed class KnownHandleTests
         const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
         await using var controller = new FakeController();
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         controller.Hold(connect);

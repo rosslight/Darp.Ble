@@ -353,7 +353,8 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
 
     /// <summary>
     /// A link came up, or an attempt to connect failed. A link that comes up is always a new one: when the host still has
-    /// one on the handle, the report of its end is missing, and it ends here
+    /// one on the handle, the report of its end is missing, and it ends here. A role that wants the link takes it while it
+    /// hears of it; one that nobody took is taken down, or its peer could not be connected again
     /// </summary>
     private void OnConnectionComplete(
         HciLeEnhancedConnectionCompleteV1Event evt,
@@ -366,9 +367,29 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             EndLink(known, new LinkEnd(HciCommandStatus.UnknownConnectionIdentifier));
         Device.OnHciLeEnhancedConnectionCompleteV1EventPacket(evt);
         PublishMessage(evt);
+        AclConnection? unowned = null;
+        if (isUp && Device.TryGetConnection(evt.ConnectionHandle, out AclConnection? link) && !link.HasOwner)
+            unowned = link;
+        _ = unowned?.DisconnectAsync();
         LogEventPacketControllerToHost(evt, packetPayloadBytes);
         if (known is not null)
             _logger?.LogLinkEndMissed(evt.ConnectionHandle);
+        if (unowned is not null)
+            _logger?.LogUnownedLink(evt.ConnectionHandle);
+    }
+
+    /// <summary> Waits until the links without an owner are down, as they would stay up once the transport is closed. One that stayed up gets one more try </summary>
+    internal async Task EndUnownedLinksAsync()
+    {
+        HashSet<AclConnection> tried = [];
+        while (true)
+        {
+            // Another one may come up meanwhile
+            AclConnection[] links = [.. Device.Connections.Where(link => !link.HasOwner && tried.Add(link))];
+            if (links.Length == 0)
+                return;
+            await Task.WhenAll(links.Select(link => link.DisconnectAsync())).ConfigureAwait(false);
+        }
     }
 
     private void OnDisconnectionComplete(HciDisconnectionCompleteEvent evt, ReadOnlyMemory<byte> packetPayloadBytes)

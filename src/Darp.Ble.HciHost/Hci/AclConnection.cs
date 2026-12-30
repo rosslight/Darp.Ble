@@ -112,6 +112,9 @@ internal sealed class AclConnection : IDisposable
     /// <summary> Told once on the read loop, or with the end of the session, why the link ended; set by its owner when the link came up </summary>
     internal Action<LinkEnd>? OnEnded { private get; set; }
 
+    /// <summary> Whether someone wants the link; the host takes the others down </summary>
+    internal bool HasOwner => OnEnded is not null;
+
     /// <summary> Completes once the link is down </summary>
     internal Task<LinkEnd> Ended => _ended.Task;
 
@@ -172,11 +175,35 @@ internal sealed class AclConnection : IDisposable
     {
         lock (_endLock)
         {
-            // Off the lock: sending runs the app's logger
             if (_disconnect is null or { IsCompleted: true })
+            {
+                // Before the try: the owner learns from the outcome that the link stays up, and may let go of it then
+                bool hasOwner = HasOwner;
+                // Off the lock: sending runs the app's logger
                 _disconnect = Task.Run(() => DisconnectCoreAsync(isStalled));
+                // Only once the try is over, as closing the adapter in answer to the log has to start another one
+                if (!hasOwner)
+                {
+                    _ = _disconnect.ContinueWith(
+                        LogIfStaysUp,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion,
+                        TaskScheduler.Default
+                    );
+                }
+            }
             return _disconnect;
         }
+    }
+
+    private void LogIfStaysUp(Task<DisconnectOutcome> disconnecting)
+    {
+        DisconnectOutcome outcome = disconnecting.Result;
+        if (outcome.Result is DisconnectResult.Down)
+            return;
+        string reason =
+            outcome.Result is DisconnectResult.Refused ? $"{outcome.Status}" : "the controller did not report its end";
+        Logger?.LogUnownedLinkStaysUp(ConnectionHandle, reason);
     }
 
     private async Task<DisconnectOutcome> DisconnectCoreAsync(bool isStalled)

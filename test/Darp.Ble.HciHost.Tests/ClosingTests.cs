@@ -140,7 +140,8 @@ public sealed class ClosingTests
     public async Task ClosingAnAdapter_GivesUpALinkItCannotEndAfterOneMoreTry()
     {
         await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        using var logs = new RecordingLoggerFactory();
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
         await ConnectBothRolesAsync(adapter, controller);
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
         await FailToDisconnectAllAsync(adapter);
@@ -149,6 +150,8 @@ public sealed class ClosingTests
         await adapter.DisposeAsync().AsTask().WithWatchdog();
 
         controller.Commands.Count(opCode => opCode is HciOpCode.HCI_Disconnect).ShouldBe(4);
+        // The app got the exceptions; that log is for a link the app does not know
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "UnownedLinkStaysUp");
     }
 
     private static HciMessage Refused =>

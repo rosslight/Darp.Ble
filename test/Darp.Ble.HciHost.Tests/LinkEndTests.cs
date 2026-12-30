@@ -31,6 +31,72 @@ public sealed class LinkEndTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary> Otherwise it would stay up, and its peer could not be connected again </summary>
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    internal async Task ALinkNobodyTakes_IsTakenDown(HciLeConnectionRole role)
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
+        await device.InitializeAsync(Token);
+
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1, role: role));
+
+        HciMessage disconnect = await controller.WaitForCommandAsync(Disconnect).WithWatchdog();
+        // Behind the opcode (2) and the length (1)
+        BitConverter.ToUInt16(disconnect.PduBytes, 3).ShouldBe((ushort)1);
+    }
+
+    /// <summary> Closing the adapter in answer to the log asks for another try, and would otherwise join the one that failed </summary>
+    [Fact]
+    public async Task ALinkIsLoggedToStayUp_OnlyOnceItsTryIsOver()
+    {
+        await using var controller = new FakeController();
+        controller.Answer(Disconnect, _ =>
+            [FakeController.CommandStatus(Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        AclConnection? link = null;
+        var secondTry = new TaskCompletionSource<Task<DisconnectOutcome>>();
+        using var logs = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "UnownedLinkStaysUp" && link is not null && !secondTry.Task.IsCompleted)
+                secondTry.SetResult(link.DisconnectAsync());
+        });
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, logs);
+        device.Host.Subscribe(new UpListener(evt => device.TryGetConnection(evt.ConnectionHandle, out link)));
+        await device.InitializeAsync(Token);
+        controller.StartRecording();
+
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+
+        await (await secondTry.Task.WithWatchdog()).WithWatchdog();
+        controller.Commands.ShouldBe([Disconnect, Disconnect]);
+        logs.Entries.First(entry => entry.EventId.Name is "UnownedLinkStaysUp")
+            .Message.ShouldEndWith(nameof(HciCommandStatus.CommandDisallowed));
+    }
+
+    /// <summary> As when the adapter closes and gives up a link of the app, which learned from the outcome that it stays up </summary>
+    [Fact]
+    public async Task ALinkWhoseOwnerLetsGoOfItDuringTheTry_IsNotLoggedToStayUp()
+    {
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using HciDevice device = await HciDevices.OpenAsync(controller, _time, logs);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(1));
+        device.TryGetConnection(1, out AclConnection? link).ShouldBeTrue();
+        controller.Answer(Disconnect, _ =>
+        {
+            link.OnEnded = null;
+            return [FakeController.CommandStatus(Disconnect, HciCommandStatus.CommandDisallowed)];
+        });
+
+        (await link.DisconnectAsync().WithWatchdog()).Result.ShouldBe(DisconnectResult.Refused);
+
+        await RestartRig.SettleAsync();
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "UnownedLinkStaysUp");
+    }
+
     [Fact]
     public async Task ARefusalThatOvertakesTheEndOfTheLink_EndsItOnce()
     {

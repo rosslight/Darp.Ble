@@ -20,8 +20,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
 {
     private readonly AclConnection _connection;
 
-    // Null for a link nobody waits for, which is only there to be taken down
-    private readonly IConnectionSink? _sink;
+    private readonly IConnectionSink _sink;
     private readonly IDisposable _assemblerSubscription;
     private const int MinimumMtu = 23;
 
@@ -32,7 +31,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private int _peerMtuExchanges;
 
     /// <summary> Takes over the link; called on the read loop right when it came up, so nothing it receives is missed </summary>
-    public HciHostConnectionDriver(AclConnection connection, IConnectionSink? sink, ILogger logger)
+    public HciHostConnectionDriver(AclConnection connection, IConnectionSink sink, ILogger logger)
     {
         _connection = connection;
         _sink = sink;
@@ -41,12 +40,6 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         connection.OnEnded = OnEnded;
         connection.EndWhenStalled(logger);
     }
-
-    /// <summary> Whether the link is down </summary>
-    public bool IsDown => _connection.Ended.IsCompleted;
-
-    /// <summary> The controller's handle of the link </summary>
-    public ushort ConnectionHandle => _connection.ConnectionHandle;
 
     /// <summary> The ATT client of the link </summary>
     public AttClient Client { get; }
@@ -199,7 +192,7 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     {
         // Notifications of characteristics nobody discovered have no reader
         if (Attributes.TryFind(notification.Handle, out HciHostRemoteCharacteristic? characteristic))
-            _sink?.OnNotification(characteristic, notification.Value.Span);
+            _sink.OnNotification(characteristic, notification.Value.Span);
     }
 
     /// <summary> The peer exchanged the MTU, which counts for both directions. The connection subscribed first, so it has answered already </summary>
@@ -207,13 +200,13 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void OnExchangeMtuRequest(AttExchangeMtuReq request)
     {
         _peerMtuExchanges++;
-        _sink?.OnMtuChanged(_connection.AttMtu);
+        _sink.OnMtuChanged(_connection.AttMtu);
     }
 
     /// <summary> The core learns that the link is down before anything waiting on it fails </summary>
     private void OnEnded(LinkEnd end)
     {
-        _sink?.OnDisconnected(HciDisconnects.ToInfo(end));
+        _sink.OnDisconnected(HciDisconnects.ToInfo(end));
         Client.End(end.Failure ?? new BleException($"The link went down: {end.Reason}", false, (int?)end.Reason, null));
     }
 
@@ -302,12 +295,20 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
         outcome.ThrowIfUp();
     }
 
-    /// <summary> The link is down or given up: nothing it receives is handled any more </summary>
-    public void Release() => _assemblerSubscription.Dispose();
+    /// <summary> Takes down a link the core never got. It has no owner any more, so when it stays up, closing the adapter tries again </summary>
+    public Task<DisconnectOutcome> GiveBackAsync()
+    {
+        _assemblerSubscription.Dispose();
+        _connection.OnEnded = null;
+        Task<DisconnectOutcome> disconnecting = _connection.DisconnectAsync();
+        _connection.Logger?.LogUnownedLink(_connection.ConnectionHandle);
+        return disconnecting;
+    }
 
+    /// <summary> The link is down or given up: nothing it receives is handled any more </summary>
     public ValueTask DisposeAsync()
     {
-        Release();
+        _assemblerSubscription.Dispose();
         return ValueTask.CompletedTask;
     }
 }

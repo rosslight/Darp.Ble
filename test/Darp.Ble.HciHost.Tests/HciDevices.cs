@@ -20,11 +20,22 @@ internal static class HciDevices
     )
     {
         var device = new HciDevice(transport, 0, HciSettings.Default, time, logger);
+        device.TakeLinks();
         await device.InitializeAsync(TestContext.Current.CancellationToken);
         if (transport is FakeController controller)
             controller.StartRecording();
         return device;
     }
+
+    /// <summary> Owns every link that comes up, as a role of an adapter does: the host takes down a link without an owner </summary>
+    public static void TakeLinks(this HciDevice device) =>
+        device.Host.Subscribe(
+            new UpListener(evt =>
+            {
+                if (device.TryGetConnection(evt.ConnectionHandle, out AclConnection? link))
+                    link.OnEnded = _ => { };
+            })
+        );
 
     /// <summary> Sends a command and tells what became of it </summary>
     public static async Task<CommandOutcome> SetAddressAsync(

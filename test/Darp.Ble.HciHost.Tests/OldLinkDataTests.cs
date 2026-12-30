@@ -182,6 +182,7 @@ public sealed class OldLinkDataTests
             }
         });
         await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, logger);
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         device.TryGetConnection(Handle, out AclConnection? old).ShouldBeTrue();
@@ -235,6 +236,7 @@ public sealed class OldLinkDataTests
             TimeProvider.System,
             loggerFactory: null
         );
+        device.TakeLinks();
         await device.InitializeAsync(Token);
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         await controller.PushAsync(HciAdapter.ConnectionComplete(OtherHandle));

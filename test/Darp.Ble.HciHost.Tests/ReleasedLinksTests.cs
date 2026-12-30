@@ -5,11 +5,8 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Connections;
-using Darp.Ble.HciHost.Gap;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -59,11 +56,10 @@ public sealed class ReleasedLinksTests
         await ShouldBeCollectedAsync(second);
     }
 
-    /// <summary> The driver keeps a link nobody waited for while it stays up, for another try when the adapter closes </summary>
+    /// <summary> The host keeps a link nobody waited for while it stays up, for another try when the adapter closes </summary>
     [Fact]
     public async Task ALateLinkThatWentDownAfterItsDisconnectFailed_IsNotKept()
     {
-        const ushort nextHandle = 0x0002;
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
         using var stayedUp = new SemaphoreSlim(0);
@@ -77,22 +73,14 @@ public sealed class ReleasedLinksTests
             HciAdapter.Address.Value,
             HciSettings.Default,
             TimeProvider.System,
-            null
+            logger
         );
         await device.InitializeAsync(Token);
-        using var observer = new HciHostObserverDriver(device);
-        await using var central = new HciHostCentralDriver(
-            device,
-            observer,
-            logger.CreateLogger<HciHostCentralDriver>()
-        );
         await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
         WeakReference link = LinkOf(device);
         await stayedUp.WaitAsync(Token).WithWatchdog();
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
 
-        await controller.PushAsync(HciAdapter.ConnectionComplete(nextHandle));
-        await stayedUp.WaitAsync(Token).WithWatchdog();
+        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
 
         await ShouldBeCollectedAsync(link);
     }

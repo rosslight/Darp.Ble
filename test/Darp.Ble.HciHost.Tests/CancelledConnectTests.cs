@@ -2,6 +2,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -45,14 +46,18 @@ public sealed class CancelledConnectTests
     [MemberData(nameof(Successes))]
     internal async Task AnAttemptThatIsGone_IsCancelledWithoutACause(HciMessage[] answers)
     {
+        using var logs = new RecordingLoggerFactory();
         await using var controller = new FakeController();
         controller.Answer(HciOpCode.HCI_LE_Create_Connection_Cancel, _ => answers);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
 
         OperationCanceledException exception = await ConnectAndCancelAsync(adapter, controller, new FakeTimeProvider());
 
         exception.InnerException.ShouldBeNull();
         controller.Commands.Contains(HciOpCode.HCI_Disconnect).ShouldBe(answers.Contains(LinkUp));
+        logs.Entries.Count(entry => entry.EventId.Name == "UnownedLink").ShouldBe(answers.Contains(LinkUp) ? 1 : 0);
+        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
+        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "UnownedLinkStaysUp");
     }
 
     /// <summary> What the controller answers to the cancellation when the attempt or its link may still be there </summary>

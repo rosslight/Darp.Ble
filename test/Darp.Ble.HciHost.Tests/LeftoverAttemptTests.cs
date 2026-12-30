@@ -100,6 +100,25 @@ public sealed class LeftoverAttemptTests
         (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
     }
 
+    /// <summary> The attempt has taken the link when it fails, and its caller never gets it </summary>
+    [Fact]
+    public async Task ALinkThatComesUpRightBeforeItsAttemptFails_IsTakenDown()
+    {
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
+        controller.Answer(Connect, _ =>
+            [LateLink, FakeController.CommandStatus(Connect, HciCommandStatus.ConnectionAlreadyExists)]
+        );
+
+        await Should.ThrowAsync<BleConnectException>(
+            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token).WaitAsync(Watchdog, Token)
+        );
+
+        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+        logs.Entries.ShouldContain(entry => entry.EventId.Name == "UnownedLink");
+    }
+
     [Fact]
     public async Task AnAttemptWhoseEndIsNeverReported_DoesNotHarmTheNext()
     {
@@ -273,13 +292,39 @@ public sealed class LeftoverAttemptTests
         await controller.PushAsync(HciAdapter.ConnectionComplete(Next)).WaitAsync(Watchdog, Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 2).WaitAsync(Watchdog, Token);
 
-        foreach (ushort handle in new[] { Late, Next })
-        {
-            await controller.PushAsync(
-                HciMessages.HciDisconnectionCompleteEvent(handle, HciCommandStatus.ConnectionTerminatedByLocalHost)
-            );
-        }
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(Late, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
+        // Long enough for closing to go on without waiting for the other link
+        await Task.Delay(50, Token);
+        controller.IsClosed.ShouldBeFalse();
+        await controller.PushAsync(
+            HciMessages.HciDisconnectionCompleteEvent(Next, HciCommandStatus.ConnectionTerminatedByLocalHost)
+        );
         await closing.WaitAsync(Watchdog, Token);
+    }
+
+    [Fact]
+    public async Task ClosingTheAdapter_GivesUpALateLinkItCannotEndAfterOneMoreTry()
+    {
+        await using var controller = new FakeController();
+        using var staysUp = new ManualResetEventSlim();
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is "UnownedLinkStaysUp")
+                staysUp.Set();
+        });
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
+        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
+            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
+        );
+        await controller.PushAsync(LateLink);
+        staysUp.Wait(Watchdog, Token).ShouldBeTrue();
+        controller.StartRecording();
+
+        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
+
+        controller.Commands.ShouldBe([HciOpCode.HCI_Disconnect]);
     }
 
     [Fact]
