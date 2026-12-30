@@ -307,21 +307,24 @@ public sealed class AdvertisingSet : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
-        // Every step runs, so later calls never wait for the operations and the broadcaster forgets the set
-        var steps = new DisposalSteps();
         // Closed first: it ends an operation that puts the set back on air, and a central connecting now admits no
         // restart that disposal would wait for
-        steps.Run(CloseAdmission);
+        CloseAdmission();
         await _operations.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        lock (_lock)
-            _isDisposed = true;
-        await steps.RunAsync(() => RunCleanupAsync(() => StopCoreAsync(CancellationToken.None))).ConfigureAwait(false);
-        _operations.Release();
-        await steps.RunAsync(_restarts.CloseAndWaitAsync).ConfigureAwait(false);
-        await steps.RunAsync(() => RunCleanupAsync(() => _driver.DisposeAsync().AsTask())).ConfigureAwait(false);
+        try
+        {
+            lock (_lock)
+                _isDisposed = true;
+            await RunCleanupAsync(() => StopCoreAsync(CancellationToken.None)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _operations.Release();
+        }
+        await _restarts.CloseAndWaitAsync().ConfigureAwait(false);
+        await RunCleanupAsync(() => _driver.DisposeAsync().AsTask()).ConfigureAwait(false);
         // Only now, so adapter disposal waits for this set's driver
         _broadcaster.Remove(this);
-        steps.ThrowIfAnyFailed();
     }
 
     /// <summary> Runs a step of the backend; the set is over either way, so its failure is only logged </summary>

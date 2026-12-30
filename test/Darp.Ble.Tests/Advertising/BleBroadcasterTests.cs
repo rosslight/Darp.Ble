@@ -1,5 +1,6 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
+using Darp.Ble.Mock;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
@@ -466,6 +467,34 @@ public sealed class BleBroadcasterTests
         observer.HoldStop.SetResult();
         await disposing;
         (await scanning).ShouldBeFalse();
+    }
+
+    /// <summary> An app may create and dispose sets for as long as the adapter is open </summary>
+    [Fact]
+    public async Task ADisposedSet_IsForgotten()
+    {
+        await using BleAdapter adapter = await MockBle.OpenAdapterAsync(cancellationToken: Token);
+        WeakReference set = await CreateAndDisposeAsync(adapter);
+
+        for (var i = 0; i < 10 && set.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(TimeSpan.FromMilliseconds(10), Token);
+        }
+
+        set.IsAlive.ShouldBeFalse();
+    }
+
+    private static async Task<WeakReference> CreateAndDisposeAsync(BleAdapter adapter)
+    {
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: Token
+        );
+        await set.DisposeAsync();
+        return new WeakReference(set);
     }
 
     /// <summary> A set that advertised until a stop failed; the next stop works </summary>

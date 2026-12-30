@@ -192,6 +192,7 @@ ushort value = await remote.ReadAsync();
 ```
 
 `Subscribe()` starts a stream without any I/O, so it can exist before notifications are on; `EnableNotificationsAsync()` turns them on once per connection.
+Read a stream only after `EnableNotificationsAsync()` completed. Until then its values are queued, and reading it throws an `InvalidOperationException`. When enabling fails, every open stream of the characteristic ends with an `InvalidOperationException` too, also one of another part of the app that enables at the same time.
 A stream ends with its connection: normally when you disconnected, with a `BleDisconnectedException` when the link was lost.
 
 ```csharp
@@ -237,7 +238,7 @@ A central waits at most 30 seconds for the answer to a read or write with respon
 Writes without response wait for a slow handler, up to 1,000 per central. The library drops further ones, logs that once per connection and counts them in `darp.ble.queue.dropped`; a central whose writes must all arrive writes with response.
 GATT handlers never run on a backend's read loop, so a handler may block without stalling the backend.
 Logging providers, metric and trace listeners and your `TimeProvider` may run on it. They must not throw and must return promptly: never wait for adapter work there, and keep the logger factory alive until the adapter is disposed.
-What they throw surfaces at the call that reported to them, which may have taken effect all the same, ends the adapter with all its links when that was the read loop, or goes unnoticed when the library reported from the background. Blocking can stall every link, delay the report of a failure and keep the adapter from closing.
+What they throw surfaces at the call that reported to them, which may have taken effect all the same, ends the adapter with all its links when that was the read loop, or goes unnoticed when the library reported from the background. While the adapter closes, the steps left are skipped: the driver is still released, and `DisposeAsync` throws. Blocking can stall every link, delay the report of a failure and keep the adapter from closing.
 Awaited calls and `await foreach` loops over scans and notification streams resume like any `await`: on the caller's context, e.g. a UI thread, unless the caller used `ConfigureAwait(false)`.
 
 ### Test with the mock

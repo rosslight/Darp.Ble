@@ -54,7 +54,7 @@ public sealed class LinkEndTests
     }
 
     [Fact]
-    public async Task ALinkLostWhileNotificationsAreTurnedOn_EndsTheStreamWithTheDisconnect()
+    public async Task ALinkLostWhileNotificationsAreTurnedOnAgain_EndsTheStreamWithTheDisconnect()
     {
         var central = new TestCentralDriver();
         await using BleAdapter adapter = await OpenAsync(central);
@@ -66,15 +66,19 @@ public sealed class LinkEndTests
             await (await discovery).Single().DiscoverCharacteristicsAsync(Token)
         ).Single();
         using NotificationStream<byte[]> stream = characteristic.Subscribe();
+        Task enabled = characteristic.EnableNotificationsAsync(Token);
+        (await driver.NextRequestAsync(Token)).Complete();
+        await enabled;
+        Task<byte[]> reading = stream.FirstAsync(Token).AsTask();
+        driver.Characteristic.NotificationsMayBeOff = true;
         Task enabling = characteristic.EnableNotificationsAsync(Token);
         PendingRequest enable = await driver.NextRequestAsync(Token);
         enable.Request.HandOffToken.Register(() =>
         {
-            enable.Fail(new OperationCanceledException());
+            enable.Fail(new BleException("The link is gone"));
             // Long enough for the failure to reach the stream
             Thread.Sleep(100);
         });
-        Task<byte[]> reading = stream.FirstAsync(Token).AsTask();
 
         driver.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
 

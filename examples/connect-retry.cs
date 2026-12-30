@@ -98,7 +98,8 @@ catch (OperationCanceledException) when (stop.IsCancellationRequested)
 }
 return 0;
 
-// Retries while the failure may pass, e.g. while the peripheral is out of range; throws any other failure, and the last one
+// Retries while the failure may pass, e.g. while the peripheral is out of range; throws any other failure, and the last one.
+// An adapter that is over, e.g. unplugged, connects nothing any more
 static async Task<ConnectedPeripheral> ConnectWithRetryAsync(
     BleCentral central,
     BleAddress address,
@@ -115,7 +116,7 @@ static async Task<ConnectedPeripheral> ConnectWithRetryAsync(
         {
             return await central.ConnectAsync(address, cancellationToken: attemptTimeout.Token);
         }
-        catch (BleException e) when (e.IsTransient && attempt < maxAttempts)
+        catch (BleException e) when (e.IsTransient && attempt < maxAttempts && !central.Adapter.Closed.IsCompleted)
         {
             Console.WriteLine($"Attempt {attempt} failed: {e.Message}");
         }

@@ -156,6 +156,8 @@ public sealed class BleAdapter : IAsyncDisposable
     /// <summary> Closes the adapter: ends its scans, advertising and connections, disconnects its centrals, then releases its driver. Calling it again waits for the same disposal </summary>
     /// <remarks>
     /// Always closes the adapter: what the backend could not end or release is only logged, e.g. when the controller does not answer.
+    /// Only a logger, a metric or trace listener or a <see cref="TimeProvider"/> that throws, which they must not, makes it
+    /// throw: the steps left are skipped then, but the driver is released
     /// It also waits until the handlers of hosted services returned and the states of the centrals were disposed, unless one
     /// of them calls it: such a call waits for everything but them, so a handler can close its own adapter.
     /// A handler must not wait for the closing of another adapter that waits for this handler in turn, as neither ends then: two
@@ -174,11 +176,9 @@ public sealed class BleAdapter : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
-        var steps = new DisposalSteps();
-        await steps.RunAsync(() => _closing.Value).ConfigureAwait(false);
+        await _closing.Value.ConfigureAwait(false);
         if (_peripheral is not null)
-            await steps.RunAsync(_peripheral.WhenHandlersReturnedAsync).ConfigureAwait(false);
-        steps.ThrowIfAnyFailed();
+            await _peripheral.WhenHandlersReturnedAsync().ConfigureAwait(false);
     }
 
     private async Task EndOnceLostAsync(Task<BleException> failed)
@@ -198,45 +198,40 @@ public sealed class BleAdapter : IAsyncDisposable
         _operations.Close();
         // Those of a lost adapter fail by themselves, with the reason; now nobody wants them any more
         _central?.CancelAttempts();
-        var steps = new DisposalSteps();
-        await steps.RunAsync(() => _ending.Value).ConfigureAwait(false);
-        _closed.TrySetResult(await _over.Task.ConfigureAwait(false));
-        await steps.RunAsync(() => ReleaseAsync(_driver, Backend, Name, _logger)).ConfigureAwait(false);
-        steps.Run(() => _logger.LogAdapterDisposed(Backend, Name));
-        steps.ThrowIfAnyFailed();
+        try
+        {
+            await _ending.Value.ConfigureAwait(false);
+        }
+        finally
+        {
+            // Also when a logger, a listener or the TimeProvider threw, which they must not: the radio must not stay in use
+            _closed.TrySetResult(await _over.Task.ConfigureAwait(false));
+            await ReleaseAsync(_driver, Backend, Name, _logger).ConfigureAwait(false);
+        }
+        _logger.LogAdapterDisposed(Backend, Name);
     }
 
     /// <summary> Admits nothing new and ends every scan, set, connection and loop. Handlers may still be returning afterwards </summary>
     private async Task EndRolesAsync()
     {
-        var steps = new DisposalSteps();
         // Nothing new may start while the adapter shuts down
-        steps.Run(_operations.Close);
-        if (_observer is not null)
-            steps.Run(_observer.CloseAdmission);
-        if (_broadcaster is not null)
-            steps.Run(_broadcaster.CloseAdmission);
-        if (_central is not null)
-            steps.Run(_central.CloseAdmission);
-        if (_peripheral is not null)
-            steps.Run(_peripheral.CloseAdmission);
-        // Every step runs: a role left open would leave its connections and the calls that wait for them hanging.
+        _operations.Close();
+        _observer?.CloseAdmission();
+        _broadcaster?.CloseAdmission();
+        _central?.CloseAdmission();
+        _peripheral?.CloseAdmission();
         // The roles end at once, so closing takes as long as the slowest scan, set or link and not as long as all together
-        List<Func<Task>> roles = [];
-        if (_observer is not null)
-            roles.Add(_observer.DisposeAsync);
-        if (_broadcaster is not null)
-            roles.Add(_broadcaster.DisposeAsync);
-        if (_central is not null)
-            roles.Add(_central.DisposeAsync);
-        if (_peripheral is not null)
-            roles.Add(_peripheral.DisconnectAllAsync);
-        await steps.RunAllAsync(roles).ConfigureAwait(false);
+        await Task.WhenAll(
+                _observer?.DisposeAsync() ?? Task.CompletedTask,
+                _broadcaster?.DisposeAsync() ?? Task.CompletedTask,
+                _central?.DisposeAsync() ?? Task.CompletedTask,
+                _peripheral?.DisconnectAllAsync() ?? Task.CompletedTask
+            )
+            .ConfigureAwait(false);
         // Again, for a central that connected before the last set stopped advertising
         if (_peripheral is not null)
-            await steps.RunAsync(_peripheral.DisposeAsync).ConfigureAwait(false);
-        await steps.RunAsync(_operations.CloseAndWaitAsync).ConfigureAwait(false);
-        steps.ThrowIfAnyFailed();
+            await _peripheral.DisposeAsync().ConfigureAwait(false);
+        await _operations.CloseAndWaitAsync().ConfigureAwait(false);
     }
 
     /// <summary> Disposes the driver of an adapter that closes or could not be created; a failure of the driver is only logged </summary>
