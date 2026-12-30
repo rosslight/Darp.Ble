@@ -4,12 +4,15 @@
     <LangVersion>13</LangVersion>
     <!-- Required for DLL import source generation -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CA1000;CA1711</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Darp.Ble.Hci\Darp.Ble.Hci.csproj" />
     <ProjectReference Include="..\Darp.Ble\Darp.Ble.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Darp.BinaryObjects" />
+    <PackageReference Include="Darp.Utils.Messaging" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="System.IO.Ports" />
   </ItemGroup>
   <ItemGroup>

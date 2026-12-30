@@ -13,6 +13,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Hci;
 
+using HciHost = Darp.Ble.Hci.Host.HciHost;
+
 /// <summary>
 /// Represents an L2CAP payload together with its channel identifier.
 /// </summary>

@@ -1,5 +1,4 @@
 using System.Reflection;
-using Darp.Ble.Hci;
 using Microsoft.Extensions.Logging;
 using Shouldly;
 
@@ -13,8 +12,8 @@ public sealed class LogTests
     {
         LoggerMessageAttribute[] events =
         [
-            .. new[] { typeof(HciDevice).Assembly, typeof(HciHostOptions).Assembly }
-                .SelectMany(assembly => assembly.GetTypes())
+            .. typeof(HciHostOptions)
+                .Assembly.GetTypes()
                 .SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
                 .Select(method => method.GetCustomAttribute<LoggerMessageAttribute>())
                 .OfType<LoggerMessageAttribute>(),

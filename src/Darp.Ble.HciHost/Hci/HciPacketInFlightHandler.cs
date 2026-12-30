@@ -9,6 +9,8 @@ using Darp.Utils.Messaging;
 
 namespace Darp.Ble.Hci;
 
+using HciHost = Darp.Ble.Hci.Host.HciHost;
+
 internal sealed partial class HciPacketInFlightHandler<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
