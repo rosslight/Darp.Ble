@@ -34,7 +34,7 @@ internal sealed class RequestQueue
     private readonly object _peer;
     private readonly DiagnosticsSettings _diagnostics;
     private readonly TimeProvider _timeProvider;
-    private readonly Action<DisconnectInfo> _end;
+    private readonly Func<DisconnectInfo, Func<bool>, bool> _tryEnd;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _closed = new();
     private readonly ITimer _timer;
@@ -67,7 +67,7 @@ internal sealed class RequestQueue
     /// <param name="backend"> The backend, for spans and metrics </param>
     /// <param name="diagnostics"> What spans may contain </param>
     /// <param name="timeProvider"> The clock of the ATT timeout </param>
-    /// <param name="end"> Ends the connection, when the peer stops answering </param>
+    /// <param name="tryEnd"> Ends the connection, when the peer stops answering: see <see cref="LinkLifetime.TryEnd"/> </param>
     /// <param name="linkLock"> The lock under which the link ends, so nobody sees that end while the queue still admits operations </param>
     /// <param name="logger"> The logger </param>
     public RequestQueue(
@@ -75,7 +75,7 @@ internal sealed class RequestQueue
         string backend,
         DiagnosticsSettings diagnostics,
         TimeProvider timeProvider,
-        Action<DisconnectInfo> end,
+        Func<DisconnectInfo, Func<bool>, bool> tryEnd,
         Lock linkLock,
         ILogger logger
     )
@@ -84,7 +84,7 @@ internal sealed class RequestQueue
         _peer = diagnostics.Peer(address);
         _diagnostics = diagnostics;
         _timeProvider = timeProvider;
-        _end = end;
+        _tryEnd = tryEnd;
         _lock = linkLock;
         _logger = logger;
         _timer = timeProvider.CreateTimer(
@@ -534,25 +534,26 @@ internal sealed class RequestQueue
 
     private void OnTimer()
     {
-        var timeout = new DisconnectInfo(DisconnectReason.AttTimeout);
-        lock (_lock)
-        {
-            if (_closedInfo is not null || _transaction is null)
-                return;
-            // A timer armed for an earlier transaction may fire before the one waiting now is due
-            TimeSpan remaining = AttTimeout - _timeProvider.GetElapsedTime(_sentAt);
-            if (remaining > TimeSpan.Zero)
-            {
-                _timer.Change(remaining, Timeout.InfiniteTimeSpan);
-                return;
-            }
-            _transaction = null;
-            // Together with the decision: an answer that is late by a moment does not count, and nothing follows it
-            _closedInfo = timeout;
-        }
-        // First: this timer does not fire again, so nothing else would end the link
-        _end(timeout);
-        _logger.LogAttTimeout(_peer);
+        // The link decides, so the operations and Disconnected name the same reason. First: this timer does not fire again,
+        // so nothing else would end the link
+        if (_tryEnd(new DisconnectInfo(DisconnectReason.AttTimeout), IsOverdue))
+            _logger.LogAttTimeout(_peer);
+    }
+
+    /// <summary>
+    /// Whether the peer took too long to answer. The link ends in the same step then: an answer that is late by a moment does
+    /// not count, and nothing follows it. Called under the link's lock
+    /// </summary>
+    private bool IsOverdue()
+    {
+        if (_closedInfo is not null || _transaction is null)
+            return false;
+        TimeSpan remaining = AttTimeout - _timeProvider.GetElapsedTime(_sentAt);
+        if (remaining <= TimeSpan.Zero)
+            return true;
+        // A timer armed for an earlier transaction may fire before the one waiting now is due
+        _timer.Change(remaining, Timeout.InfiniteTimeSpan);
+        return false;
     }
 
     private BleDisconnectedException Disconnected(Exception? innerException)

@@ -233,7 +233,33 @@ public sealed class RequestQueueTurnTests
         await Should.ThrowAsync<BleDisconnectedException>(running.WithWatchdog());
     }
 
-    /// <summary> The timeout decided, and the link has not started to end yet </summary>
+    /// <summary> The app disconnects in the moment the time is up: whoever's request fails learns the reason the link ends for </summary>
+    [Fact]
+    public async Task ATimeoutThatComesAsTheLinkEndsForAnotherReason_IsNotToldToAnyone()
+    {
+        var time = new FakeTimeProvider();
+        Task<int>? meanwhile = null;
+        RequestQueue queue = CreateQueue(time, beforeTimeout: closing =>
+        {
+            meanwhile = closing.RunAsync(Read, _ => Task.FromResult(3), Token);
+            Close(closing, DisconnectReason.LocalRequest);
+        });
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int> running = queue.RunAsync(Read, request => SendAsync(request, answer.Task), Token);
+        Task<int> waiting = queue.RunAsync(Read, _ => Task.FromResult(2), Token);
+
+        time.Advance(TimeSpan.FromSeconds(30));
+        answer.SetResult(1);
+
+        meanwhile.ShouldNotBeNull();
+        foreach (Task<int> request in new[] { running, waiting, meanwhile })
+        {
+            (await Should.ThrowAsync<BleDisconnectedException>(request.WithWatchdog())).Info.Reason.ShouldBe(
+                DisconnectReason.LocalRequest
+            );
+        }
+    }
+
     [Fact]
     public async Task AnAnswerThatComesWithTheAttTimeout_IsTooLate_AndNothingFollowsIt()
     {
@@ -335,20 +361,42 @@ public sealed class RequestQueueTurnTests
     private static Task WriteAsync(RequestQueue queue, Func<ValueTask> write, CancellationToken cancellationToken) =>
         queue.RunCommandAsync(Write, new WritingDriver(write), ReadOnlyMemory<byte>.Empty, cancellationToken).AsTask();
 
-    private static RequestQueue CreateQueue(TimeProvider? time = null) =>
-        new(
+    /// <summary> Creates a queue whose link ends as the real one: it decides under the lock it shares with the queue </summary>
+    /// <param name="time"> The clock </param>
+    /// <param name="beforeTimeout"> Runs when the time of a request is up, before the link decides </param>
+    private static RequestQueue CreateQueue(TimeProvider? time = null, Action<RequestQueue>? beforeTimeout = null)
+    {
+        var linkLock = new Lock();
+        RequestQueue? queue = null;
+        queue = new RequestQueue(
             BleAddress.NotAvailable,
             "test",
             new DiagnosticsSettings(false),
             time ?? TimeProvider.System,
-            _ => { },
-            new Lock(),
+            TryEnd,
+            linkLock,
             NullLogger.Instance
         );
+        return queue;
 
-    private static void Close(RequestQueue queue)
+        bool TryEnd(DisconnectInfo info, Func<bool> isDue)
+        {
+            queue.ShouldNotBeNull();
+            beforeTimeout?.Invoke(queue);
+            lock (linkLock)
+            {
+                if (!isDue())
+                    return false;
+                queue.CloseAdmission(info);
+            }
+            queue.Close();
+            return true;
+        }
+    }
+
+    private static void Close(RequestQueue queue, DisconnectReason reason = DisconnectReason.LinkLost)
     {
-        queue.CloseAdmission(new DisconnectInfo(DisconnectReason.LinkLost));
+        queue.CloseAdmission(new DisconnectInfo(reason));
         queue.Close();
     }
 
