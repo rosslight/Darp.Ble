@@ -32,6 +32,8 @@ To run one on a real adapter, swap the backend in three places:
 | `using Darp.Ble.Mock;` | `using Darp.Ble.HciHost;` | `using Darp.Ble.WinRT;` |
 | `builder.AddMock(...)` | `builder.AddSerialHciHost()` | `builder.AddWinRT()` |
 
+Two examples also need another change on Windows, which advertises connectable only what a hosted service needs: `advertise.cs` hosts no service, and `host-service.cs` puts data of its own into the advertisement. Both throw a `NotSupportedException` there as they are.
+
 Outside this repository, reference the package instead of the project, e.g. `#:package Darp.Ble.HciHost@<version>`.
 `AddSerialHciHost()` finds the dongles listed in `SerialHciHostOptions.DeviceNameMapping` (an nRF52840 dongle with HCI
 firmware by default); `AddSerialHciHost("COM3")` takes the adapter on that port.

@@ -431,6 +431,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
     }
 
+    /// <summary> Starts the set again, unless a central is connected or the set is not to advertise any more </summary>
     /// <returns> Whether nothing is left to do; false when the start failed </returns>
     private async Task<bool> TryRestartAsync(int restart)
     {

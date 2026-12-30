@@ -8,7 +8,10 @@ namespace Darp.Ble.Backends;
 public interface IConnectionSink
 {
     /// <summary> The link is down. Not needed for an end that <see cref="ILinkDriver.DisconnectAsync"/> completed for </summary>
-    /// <remarks> Only when the link is really down, not when a disconnect was refused. A second report is ignored </remarks>
+    /// <remarks>
+    /// Only when the link is really down. A driver that cannot take a link down reports the loss of its adapter instead. A
+    /// second report is ignored
+    /// </remarks>
     /// <param name="info"> Why it ended </param>
     void OnDisconnected(DisconnectInfo info);
 

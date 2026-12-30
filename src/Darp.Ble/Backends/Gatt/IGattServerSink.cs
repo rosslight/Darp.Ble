@@ -17,7 +17,10 @@ public interface IGattServerSink
     void OnCentralConnected(ICentralConnectionDriver central);
 
     /// <summary> The link of a central is down. Not needed for an end that <see cref="ILinkDriver.DisconnectAsync"/> completed for </summary>
-    /// <remarks> Only when the link is really down, not when a disconnect was refused. A second report is ignored </remarks>
+    /// <remarks>
+    /// Only when the link is really down. A driver that cannot take a link down reports the loss of its adapter instead. A
+    /// second report is ignored
+    /// </remarks>
     /// <param name="central"> The connection reported by <see cref="OnCentralConnected"/> </param>
     /// <param name="info"> Why it ended </param>
     void OnCentralDisconnected(ICentralConnectionDriver central, DisconnectInfo info);

@@ -18,8 +18,8 @@ namespace Darp.Ble.Backends;
 /// <item> The platform or radio refused the operation, e.g. the app may not use the device: <see cref="BleException"/>; the
 /// connection stays and the caller gets the exception as is. The same goes for an answer of the peer that is malformed </item>
 /// </list>
-/// The core disposes a connection it got exactly once: when the link is down, or when the adapter closes and the link stayed
-/// up. Disposing releases what the driver holds. Nothing is called or reported afterwards
+/// The core disposes a connection it got exactly once, when the link is down; one whose <see cref="ILinkDriver.DisconnectAsync"/>
+/// threw counts as down. Disposing releases what the driver holds. Nothing is called or reported afterwards
 /// </remarks>
 [Experimental(Experiments.Backends)]
 public interface IConnectionDriver : ILinkDriver, IAsyncDisposable
