@@ -112,7 +112,7 @@ public sealed class SilentControllerTests
         await controller.WaitForCommandAsync(Address).WithWatchdog();
         Task queued = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
 
-        _time.Run(Timeout);
+        await HciAdapter.TimeOutAsync(sent, _time);
 
         await Should.ThrowAsync<BleException>(sent.WithWatchdog());
         await Should.ThrowAsync<BleException>(queued.WithWatchdog());
@@ -135,7 +135,7 @@ public sealed class SilentControllerTests
         await cancel.CancelAsync();
         await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Create_Connection_Cancel).WithWatchdog();
 
-        _time.Run(Timeout);
+        await HciAdapter.TimeOutAsync(connecting, _time);
 
         // Should.ThrowAsync makes a new exception for a cancelled task
         Exception? failure = await Record.ExceptionAsync(() => connecting.WithWatchdog());
@@ -143,7 +143,7 @@ public sealed class SilentControllerTests
             .ShouldBeAssignableTo<OperationCanceledException>()
             .ShouldNotBeNull();
         cancelled.CancellationToken.ShouldBe(cancel.Token);
-        cancelled.InnerException.ShouldBeAssignableTo<BleException>();
+        cancelled.InnerException.ShouldBeAssignableTo<BleException>().ShouldNotBeNull();
     }
 
     [Fact]

@@ -90,7 +90,8 @@ public sealed class BleCentral
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken"/> was cancelled. When the backend could not take the attempt back, its inner
     /// exception is the <see cref="BleException"/> that says why; the adapter may then still connect to the peripheral.
-    /// HciHost takes such a link down once it comes up, unless the controller stopped taking commands
+    /// HciHost takes such a link down once it comes up, unless the controller stopped taking commands.
+    /// When the setup of a new link failed first, the inner exception is that failure, and the link is down
     /// </exception>
     /// <exception cref="ObjectDisposedException"> The adapter is disposed, or was disposed while connecting. One that was lost before throws a <see cref="BleConnectException"/> with <see cref="BleConnectErrorKind.Unreachable"/> </exception>
     public async Task<ConnectedPeripheral> ConnectAsync(
@@ -240,6 +241,10 @@ public sealed class BleCentral
         catch (Exception e)
         {
             await connection.Lifetime.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            // The app may cancel or close the adapter while the link of a failed setup goes down: it hears of that then,
+            // with the failure
+            if (e is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException("Connecting was cancelled", e, cancellationToken);
             // A link that ends this early failed to come up, e.g. a peer that never answered on it, or answered wrongly
             if (e is BleException failure)
             {

@@ -300,7 +300,7 @@ public sealed class AdapterTests
         if (isAnswered)
             await controller.PushAsync(HciMessage.CommandCompleteEventToHost("013B200004"));
         else
-            time.Run(HciSettings.Default.CommandTimeout);
+            await HciAdapter.TimeOutAsync(opening, time);
 
         (await Should.ThrowAsync<OperationCanceledException>(opening)).CancellationToken.ShouldBe(source.Token);
         controller.IsClosed.ShouldBeTrue();
