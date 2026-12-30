@@ -161,17 +161,21 @@ internal sealed class HciDevice : IAsyncDisposable
     /// <param name="randomAddress"> The new address </param>
     /// <param name="cancellationToken"> Withdraws the command until it is sent </param>
     /// <returns> What became of the command; the controller refuses it, e.g. while it scans or connects </returns>
-    public async Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
+    public Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        (CommandOutcome outcome, _) = await Host.RunCommandAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
-                new HciLeSetRandomAddressCommand(randomAddress),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (outcome.IsAccepted)
-            Address = randomAddress;
-        return outcome;
+        return Host.SendCommandAsync(
+            new HciLeSetRandomAddressCommand(randomAddress),
+            link: null,
+            static parameters => HciStatusResult.TryReadLittleEndian(parameters, out _),
+            // Before the next command goes, so of two changes at once the one the controller took last stays
+            onAnswered: answer =>
+            {
+                if (answer.IsAccepted)
+                    Address = randomAddress;
+            },
+            cancellationToken
+        );
     }
 
     /// <inheritdoc />
