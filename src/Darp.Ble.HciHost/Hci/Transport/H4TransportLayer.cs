@@ -21,6 +21,7 @@ internal readonly ref struct HciPacket(HciPacketType packetType, ReadOnlySpan<by
 /// <summary> Exchanges HCI packets in the UART (H4) format over a stream of bytes </summary>
 internal sealed class H4TransportLayer : ITransportLayer
 {
+    private readonly HciSettings _settings;
     private readonly ILogger<H4TransportLayer>? _logger;
     private readonly Stream _stream;
 
@@ -49,10 +50,12 @@ internal sealed class H4TransportLayer : ITransportLayer
 
     /// <summary> Initializes a new transport. If its start fails, dispose it without sending anything </summary>
     /// <param name="stream"> The open stream. The transport owns it and closes it, which has to end pending reads and writes </param>
+    /// <param name="settings"> What logs may contain </param>
     /// <param name="logger"> An optional logger </param>
-    public H4TransportLayer(Stream stream, ILogger<H4TransportLayer>? logger)
+    public H4TransportLayer(Stream stream, HciSettings settings, ILogger<H4TransportLayer>? logger)
     {
         _stream = stream;
+        _settings = settings;
         _logger = logger;
     }
 
@@ -86,8 +89,8 @@ internal sealed class H4TransportLayer : ITransportLayer
             // Before the log, which takes time: the owners of the links wait for the report
             onError(exception);
             if (exception is InvalidH4PacketTypeException invalid)
-                _logger?.LogPacketReceivingUnknownPacket((byte)invalid.Type, invalid.Remaining);
-            _logger?.LogH4TransportWithError(exception, direction, exception.Message);
+                _logger?.LogPacketReceivingUnknownPacket((byte)invalid.Type, _settings.Shown(invalid.Remaining));
+            _logger?.LogH4TransportWithError(_settings.Exception(exception), direction, _settings.Describe(exception));
         }
         finally
         {
@@ -122,7 +125,7 @@ internal sealed class H4TransportLayer : ITransportLayer
 #pragma warning restore CA1031
         // Last: a stream that failed to close may need the token to end its reads and writes
         foreach (Exception failure in failures)
-            _logger?.LogH4StreamCloseFailed(failure);
+            _logger?.LogH4StreamCloseFailed(_settings.Exception(failure));
     }
 
     private async Task RunTx(Task start, Action<Exception> onError)
@@ -204,7 +207,7 @@ internal sealed class H4TransportLayer : ITransportLayer
             bytes[0] = (byte)packet.PacketType;
             if (!packet.TryWriteLittleEndian(bytes.AsSpan(1, length - 1)))
             {
-                _logger?.LogPacketSendingErrorEncoding(packet);
+                _logger?.LogPacketSendingErrorEncoding(_settings.Shown(packet));
                 throw new HciException($"The packet of type {packet.PacketType} could not be encoded");
             }
             isQueued = _txQueue.Writer.TryWrite((bytes, length));

@@ -9,6 +9,9 @@ internal sealed class TestAdapterSource(IBleAdapterDriver driver) : IBleAdapterS
 
     public string? Name => "Test adapter";
 
+    /// <summary> Why the adapter does not open; it opens when null </summary>
+    public BleOpenException? OpenFailure { get; init; }
+
     public Task<IBleAdapterDriver> OpenAsync(BleBackendContext context, CancellationToken cancellationToken) =>
-        Task.FromResult(_driver);
+        OpenFailure is null ? Task.FromResult(_driver) : Task.FromException<IBleAdapterDriver>(OpenFailure);
 }

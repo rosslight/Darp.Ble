@@ -37,31 +37,37 @@ internal static class HciLoggingStrings
             yield return ($"{name}.RawBytes", writable.ToArrayLittleEndian());
     }
 
-    /// <summary> Deconstruct an object and add it to the activity as tags </summary>
+    /// <summary> Deconstruct a packet and add it to the activity as tags, if the settings allow it </summary>
     /// <param name="activity"> The activity to add the tags to </param>
     /// <param name="name"> The name of the object to deconstruct </param>
     /// <param name="obj"> The object </param>
+    /// <param name="settings"> What spans may contain </param>
     /// <typeparam name="T"> The type of the object to add </typeparam>
     public static void SetDeconstructedTags<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T
-    >(this Activity activity, string name, T obj)
+    >(this Activity activity, string name, T obj, HciSettings settings)
     {
         ArgumentNullException.ThrowIfNull(activity);
+        if (!settings.IncludeAddresses)
+            return;
 
         foreach ((string key, object? value) in Deconstruct(name, obj))
             activity.SetTag(key, value);
     }
 
-    /// <summary> Begin a scope with the packet fields </summary>
+    /// <summary> Begin a scope with the packet fields, if the settings allow it </summary>
     /// <param name="logger"> The logger to add the scope to </param>
     /// <param name="obj"> The object </param>
+    /// <param name="settings"> What logs may contain </param>
     /// <typeparam name="T"> The type of the object to add </typeparam>
     /// <returns> The disposable of the scope </returns>
     public static IDisposable? BeginDeconstructedScope<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T
-    >(this ILogger logger, T obj)
+    >(this ILogger logger, T obj, HciSettings settings)
     {
         ArgumentNullException.ThrowIfNull(logger);
+        if (!settings.IncludeAddresses)
+            return null;
         Dictionary<string, object?> dictionary = Deconstruct("Packet", obj).ToDictionary(StringComparer.Ordinal);
 
         return logger.BeginScope(dictionary);

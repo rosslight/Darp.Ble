@@ -11,8 +11,13 @@ namespace Darp.Ble.Hci;
 /// Reassembles L2CAP PDUs for a specific ACL connection.
 /// </summary>
 /// <param name="connectionHandle">The connection handle to filter for.</param>
+/// <param name="settings">What logs may contain.</param>
 /// <param name="logger">An optional logger.</param>
-internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2CapAssembler>? logger) : IMessageSource
+internal sealed partial class L2CapAssembler(
+    ushort connectionHandle,
+    HciSettings settings,
+    ILogger<L2CapAssembler>? logger
+) : IMessageSource
 {
     // The length and the channel of the L2CAP basic header
     private const int HeaderLength = 4;
@@ -26,6 +31,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
         where T : allows ref struct => _sinks.Publish(message);
 
     private readonly ushort _connectionHandle = connectionHandle;
+    private readonly HciSettings _settings = settings;
     private readonly ILogger<L2CapAssembler>? _logger = logger;
 
     // The frame being assembled. One that has started may still be empty, as a start fragment may be;
@@ -60,7 +66,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
                 LogDropped("it continues no frame", 0, packet);
                 return;
             default:
-                _logger?.LogUnsupportedPacketBoundaryFlag(_connectionHandle, packet);
+                _logger?.LogUnsupportedPacketBoundaryFlag(_connectionHandle, _settings.Shown(packet));
                 return;
         }
 
@@ -104,7 +110,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
         index < _frame.Count ? _frame[index] : fragment[index - _frame.Count];
 
     private void LogDropped(string reason, int assembledLength, HciAclPacket packet) =>
-        _logger?.LogL2CapFrameDropped(_connectionHandle, reason, assembledLength, packet);
+        _logger?.LogL2CapFrameDropped(_connectionHandle, reason, assembledLength, _settings.Shown(packet));
 
     private void PublishL2CapPdu(L2CapPdu l2Cap)
     {
@@ -180,7 +186,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
                 PublishEventPacketAndLog(rsp, l2Cap.Pdu);
                 break;
             default:
-                using (_logger?.BeginPayloadScope(LogLevel.Warning, l2Cap.Pdu))
+                using (_logger?.BeginPayloadScope(LogLevel.Warning, l2Cap.Pdu, _settings))
                 {
                     _logger?.LogReceivedUnknownAttPacket("Controller", "Host", _connectionHandle, opCode);
                 }
@@ -206,7 +212,7 @@ internal sealed partial class L2CapAssembler(ushort connectionHandle, ILogger<L2
     {
         if (_logger?.IsEnabled(LogLevel.Trace) is not true)
             return;
-        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray()))
+        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray(), _settings))
         {
             string packetName = T.ExpectedOpCode.ToString().ToUpperInvariant();
             _logger.LogAttPacketTransmission("Controller", "Host", _connectionHandle, packetName);

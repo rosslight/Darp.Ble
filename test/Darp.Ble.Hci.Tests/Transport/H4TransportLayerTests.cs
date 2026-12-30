@@ -26,6 +26,7 @@ public sealed class H4TransportLayerTests
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var transport = new H4TransportLayer(
             new ClosingStream(new MemoryStream(received), () => closed.TrySetResult()),
+            HciSettings.Default,
             null
         );
 
@@ -43,12 +44,40 @@ public sealed class H4TransportLayerTests
         using var loggerFactory = new RecordingLoggerFactory(onLog: _ => logged.TrySetResult(isReported));
         await using var transport = new H4TransportLayer(
             new MemoryStream([0xFF, 0x01]),
+            HciSettings.Default,
             loggerFactory.CreateLogger<H4TransportLayer>()
         );
 
         await transport.InitializeAsync(_ => { }, _ => isReported = true, Token);
 
         (await logged.Task.WaitAsync(Watchdog, Token)).ShouldBeTrue();
+    }
+
+    /// <summary> The bytes behind an unknown packet type may be a packet with a peer's address </summary>
+    [Theory]
+    [InlineData(true, "Remaining buffer: 0102.")]
+    [InlineData(false, "Remaining buffer: <hidden>.")]
+    public async Task TheBytesOfAnUnknownPacket_AreOnlyLoggedWithAddresses(bool includeAddresses, string expected)
+    {
+        var logged = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loggerFactory = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Id is 2001)
+                logged.TrySetResult(entry.Exception);
+        });
+        await using var transport = new H4TransportLayer(
+            new MemoryStream([0xFF, 0x01, 0x02]),
+            new HciSettings { IncludeAddresses = includeAddresses },
+            loggerFactory.CreateLogger<H4TransportLayer>()
+        );
+
+        await transport.InitializeAsync(_ => { }, _ => { }, Token);
+
+        Exception? attached = await logged.Task.WaitAsync(Watchdog, Token);
+        loggerFactory.Entries.Single(entry => entry.EventId.Id is 2003).Message.ShouldContain(expected);
+        // It holds the bytes too
+        (attached is InvalidH4PacketTypeException).ShouldBe(includeAddresses);
+        (attached is null).ShouldBe(!includeAddresses);
     }
 
     [Fact]
@@ -61,7 +90,11 @@ public sealed class H4TransportLayerTests
             if (entry.EventId.Name is "H4StreamCloseFailed")
                 logged.TrySetResult(stream.IsReadCancelled);
         });
-        var transport = new H4TransportLayer(stream, loggerFactory.CreateLogger<H4TransportLayer>());
+        var transport = new H4TransportLayer(
+            stream,
+            HciSettings.Default,
+            loggerFactory.CreateLogger<H4TransportLayer>()
+        );
         await transport.InitializeAsync(_ => { }, _ => { }, Token);
         await stream.Reading.WaitAsync(Watchdog, Token);
 
@@ -76,6 +109,7 @@ public sealed class H4TransportLayerTests
         using var closes = new ManualResetEventSlim();
         await using var transport = new H4TransportLayer(
             new ClosingStream(new MemoryStream([]), () => closes.Wait(3 * Watchdog, Token)),
+            HciSettings.Default,
             null
         );
 
@@ -91,7 +125,11 @@ public sealed class H4TransportLayerTests
     {
         var port = new SilentPort();
         using var closes = new ManualResetEventSlim();
-        var transport = new H4TransportLayer(new ClosingStream(port, () => closes.Wait(3 * Watchdog, Token)), null);
+        var transport = new H4TransportLayer(
+            new ClosingStream(port, () => closes.Wait(3 * Watchdog, Token)),
+            HciSettings.Default,
+            null
+        );
         // The clock stands still, so the command does not time out
         var device = new HciDevice(transport, 0xC0FFEEC0FFEE, HciSettings.Default, new FakeTimeProvider(), null);
         Task disposal = Task.CompletedTask;
@@ -113,7 +151,7 @@ public sealed class H4TransportLayerTests
     public async Task AFailureOfBothReadingAndSending_IsReportedOnce()
     {
         var port = new SilentPort();
-        var transport = new H4TransportLayer(new ClosingStream(port, () => { }), null);
+        var transport = new H4TransportLayer(new ClosingStream(port, () => { }), HciSettings.Default, null);
         var reports = 0;
         var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(
@@ -141,7 +179,7 @@ public sealed class H4TransportLayerTests
     public async Task APacketThatArrivesAfterSendingFailed_DoesNotReachTheHost()
     {
         var port = new LateAnswerPort();
-        var transport = new H4TransportLayer(port, null);
+        var transport = new H4TransportLayer(port, HciSettings.Default, null);
         var packets = 0;
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(
@@ -162,7 +200,7 @@ public sealed class H4TransportLayerTests
     public async Task ADisposal_IsNotReportedAsAFailure()
     {
         var port = new SilentPort();
-        var transport = new H4TransportLayer(new ClosingStream(port, port.Break), null);
+        var transport = new H4TransportLayer(new ClosingStream(port, port.Break), HciSettings.Default, null);
         var reports = 0;
         await transport.InitializeAsync(_ => { }, _ => Interlocked.Increment(ref reports), Token);
         await port.Reading.WaitAsync(Watchdog, Token);
@@ -177,7 +215,11 @@ public sealed class H4TransportLayerTests
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pseudo terminals that are serial ports");
         using var terminal = new PseudoTerminal();
-        await using var transport = new H4TransportLayer(SerialHciPort.Open(terminal.PortName), null);
+        await using var transport = new H4TransportLayer(
+            SerialHciPort.Open(terminal.PortName),
+            HciSettings.Default,
+            null
+        );
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(_ => received.TrySetResult(), _ => failed.TrySetResult(), Token);
@@ -193,7 +235,11 @@ public sealed class H4TransportLayerTests
     public async Task ATransportDisposedBeforeItStarted_ClosesItsStream_AndDoesNotStart()
     {
         var closes = 0;
-        var transport = new H4TransportLayer(new ClosingStream(new SilentPort(), () => closes++), null);
+        var transport = new H4TransportLayer(
+            new ClosingStream(new SilentPort(), () => closes++),
+            HciSettings.Default,
+            null
+        );
 
         await transport.DisposeAsync();
 
@@ -206,7 +252,11 @@ public sealed class H4TransportLayerTests
     [Fact]
     public async Task ACancelledStart_IsRefused()
     {
-        await using var transport = new H4TransportLayer(new ClosingStream(new MemoryStream(), () => { }), null);
+        await using var transport = new H4TransportLayer(
+            new ClosingStream(new MemoryStream(), () => { }),
+            HciSettings.Default,
+            null
+        );
 
         await Should.ThrowAsync<OperationCanceledException>(async () =>
             await transport.InitializeAsync(_ => { }, _ => { }, new CancellationToken(canceled: true))
@@ -219,6 +269,7 @@ public sealed class H4TransportLayerTests
         using var loggerFactory = new RecordingLoggerFactory();
         await using var transport = new H4TransportLayer(
             new ClosingStream(new MemoryStream(), () => { }),
+            HciSettings.Default,
             loggerFactory.CreateLogger<H4TransportLayer>()
         );
 
@@ -230,7 +281,11 @@ public sealed class H4TransportLayerTests
     [Fact]
     public async Task APacketWhoseEncoderThrows_IsRefused_AndReturnsItsArrayOnce()
     {
-        await using var transport = new H4TransportLayer(new ClosingStream(new MemoryStream(), () => { }), null);
+        await using var transport = new H4TransportLayer(
+            new ClosingStream(new MemoryStream(), () => { }),
+            HciSettings.Default,
+            null
+        );
         var packet = new Packet(() => throw new FormatException("The packet has a bug"));
 
         ShouldReturnItsArrayOnce(() => Should.Throw<FormatException>(() => transport.Enqueue(packet)));
@@ -242,6 +297,7 @@ public sealed class H4TransportLayerTests
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var transport = new H4TransportLayer(
             new ClosingStream(new MemoryStream(), () => closed.TrySetResult()),
+            HciSettings.Default,
             null
         );
         await StartAndFailAsync(transport);
@@ -254,7 +310,7 @@ public sealed class H4TransportLayerTests
     public async Task APacketThatIsEncodedWhileTheDisposalStarts_IsRefused_AndReturnsItsArrayOnce()
     {
         var port = new SilentPort();
-        var transport = new H4TransportLayer(new ClosingStream(port, () => { }), null);
+        var transport = new H4TransportLayer(new ClosingStream(port, () => { }), HciSettings.Default, null);
         await transport.InitializeAsync(_ => { }, _ => { }, Token);
         await port.Reading.WaitAsync(Watchdog, Token);
         Task disposal = Task.CompletedTask;

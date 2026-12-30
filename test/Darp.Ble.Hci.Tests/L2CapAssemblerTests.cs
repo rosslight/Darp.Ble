@@ -12,7 +12,7 @@ public sealed class L2CapAssemblerTests
 {
     private const ushort Handle = 0x0001;
 
-    private readonly L2CapAssembler _assembler = new(Handle, logger: null);
+    private readonly L2CapAssembler _assembler = new(Handle, HciSettings.Default, logger: null);
     private readonly PduSink _received = new();
 
     public L2CapAssemblerTests() => _assembler.Subscribe(_received);
@@ -259,7 +259,7 @@ public sealed class L2CapAssemblerTests
     )
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        var assembler = new L2CapAssembler(Handle, loggerFactory.CreateLogger<L2CapAssembler>());
+        var assembler = new L2CapAssembler(Handle, HciSettings.Default, loggerFactory.CreateLogger<L2CapAssembler>());
 
         assembler.OnAclPacket(Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(first)));
         assembler.OnAclPacket(Packet(nextFlag, Convert.FromHexString(next)));
@@ -275,7 +275,7 @@ public sealed class L2CapAssemblerTests
     internal void ADroppedPacket_IsLoggedWithItsBytes(PacketBoundaryFlag flag, string data, string expected)
     {
         using var loggerFactory = new RecordingLoggerFactory();
-        var assembler = new L2CapAssembler(Handle, loggerFactory.CreateLogger<L2CapAssembler>());
+        var assembler = new L2CapAssembler(Handle, HciSettings.Default, loggerFactory.CreateLogger<L2CapAssembler>());
 
         assembler.OnAclPacket(Packet(flag, Convert.FromHexString(data)));
 

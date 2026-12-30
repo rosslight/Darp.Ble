@@ -68,15 +68,20 @@ public sealed class AdapterTests
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
     }
 
-    [Fact]
-    public async Task AFailedSetupWhosePortDoesNotCloseEither_FailsOpeningWithTheSetupsFailure()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedSetupWhosePortDoesNotCloseEither_FailsOpeningWithTheSetupsFailure(bool includeAddresses)
     {
         var loggerFactory = new RecordingLoggerFactory();
         await using var controller = new FakeController();
         controller.AnswerCommandComplete(HciOpCode.HCI_Reset, "01030C0C");
         var closingFailure = new IOException("The port does not close");
         var manager = new BleManager(
-            builder => builder.AddHciHost(new UnclosableTransport(controller, closingFailure)),
+            builder =>
+                builder
+                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
+                    .AddHciHost(new UnclosableTransport(controller, closingFailure)),
             loggerFactory
         );
         BleAdapterInfo adapter = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
@@ -84,7 +89,9 @@ public sealed class AdapterTests
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
 
         exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
-        loggerFactory.Entries.Single(entry => entry.EventId.Id == 2111).Exception.ShouldBeSameAs(closingFailure);
+        loggerFactory
+            .Entries.Single(entry => entry.EventId.Id == 2111)
+            .Exception.ShouldBeSameAs(includeAddresses ? closingFailure : null);
     }
 
     [Fact]

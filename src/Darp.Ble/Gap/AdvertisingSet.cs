@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Darp.Ble.Backends;
 using Darp.Ble.Data;
+using Darp.Ble.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Gap;
@@ -22,6 +23,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
 {
     private readonly BleBroadcaster _broadcaster;
     private readonly IAdvertisingSetDriver _driver;
+    private readonly DiagnosticsSettings _diagnostics;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _operations = new(1, 1);
     private readonly Lazy<Task> _disposal;
@@ -69,6 +71,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         AdvertisingData? scanResponseData,
         bool autoRestart,
         TimeProvider timeProvider,
+        DiagnosticsSettings diagnostics,
         ILogger logger
     )
     {
@@ -76,6 +79,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         _autoRestart = autoRestart;
         _broadcaster = broadcaster;
         _driver = driver;
+        _diagnostics = diagnostics;
         _logger = logger;
         Parameters = parameters;
         Data = data;
@@ -336,7 +340,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
         catch (Exception e)
         {
-            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, _diagnostics.Exception(e));
         }
     }
 
@@ -358,7 +362,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
         catch (Exception e)
         {
-            _logger.LogAdvertisingCleanupFailed(RandomAddress, e);
+            _logger.LogAdvertisingCleanupFailed(RandomAddress, _diagnostics.Exception(e));
         }
     }
 
@@ -385,7 +389,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
             if (!TryEnd())
                 return;
         }
-        _logger.LogAdvertisingFailed(RandomAddress, error);
+        _logger.LogAdvertisingFailed(RandomAddress, _diagnostics.Exception(error));
     }
 
     /// <summary> No automatic restart starts the set until the app does, also none that waits already; only called under <see cref="_lock"/> </summary>
@@ -459,7 +463,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         }
         catch (Exception e)
         {
-            _logger.LogAdvertisingRestartFailed(RandomAddress, e);
+            _logger.LogAdvertisingRestartFailed(RandomAddress, _diagnostics.Exception(e));
             return false;
         }
     }

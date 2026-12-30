@@ -123,6 +123,39 @@ public sealed class LogTests
         addresses.ShouldBe(["<hidden>", shownSet.RandomAddress.ToString()], ignoreOrder: true);
     }
 
+    /// <summary> What a backend throws may name a peer or hold what one sent, so with addresses left out it is too, whatever failed </summary>
+    [Theory]
+    [InlineData("AdapterOpenFailed", true)]
+    [InlineData("AdapterCleanupFailed", false)]
+    [InlineData("ScanFailed", true)]
+    [InlineData("ScanStopFailed", true)]
+    [InlineData("AdvertisingRestartFailed", false)]
+    [InlineData("AdvertisingFailed", false)]
+    [InlineData("AdvertisingCleanupFailed", false)]
+    public async Task AFailureOfTheBackend_ReachesLogsAndSpansOnlyWithAddresses(string eventName, bool hasSpan)
+    {
+        foreach (bool includeAddresses in (bool[])[true, false])
+        {
+            using var spans = new RecordedSpans();
+            using var logs = new RecordingLoggerFactory();
+            var failure = new BleOpenException(BleOpenErrorKind.NotAvailable, "11:22:33:44:55:66 did it");
+
+            await FailAsync(eventName, failure, logs, includeAddresses);
+
+            logs.Entries.Single(entry => string.Equals(entry.EventId.Name, eventName, StringComparison.Ordinal))
+                .Exception.ShouldBeSameAs(includeAddresses ? failure : null);
+            logs.Entries.Count(entry => entry.Exception is not null).ShouldBe(includeAddresses ? 1 : 0);
+            string?[] descriptions =
+            [
+                .. spans
+                    .All.Where(span => span.Status == System.Diagnostics.ActivityStatusCode.Error)
+                    .Select(span => span.StatusDescription),
+            ];
+            string[] expected = hasSpan ? [includeAddresses ? failure.Message : nameof(BleOpenException)] : [];
+            descriptions.ShouldBe(expected);
+        }
+    }
+
     [Fact]
     public async Task ASlowDriverDisconnect_IsNoSlowHandlerWarning_WhenNoHandlerRuns()
     {
@@ -155,6 +188,94 @@ public sealed class LogTests
         await disconnecting;
 
         SlowHandlerWarnings(loggerFactory).ShouldBe(0);
+    }
+
+    /// <summary> Lets the backend fail with the exception where the core logs it as the event, and closes the adapter </summary>
+    private async Task FailAsync(
+        string eventName,
+        BleOpenException failure,
+        RecordingLoggerFactory logs,
+        bool includeAddresses
+    )
+    {
+        var observer = new Scanning.TestObserverDriver();
+        var broadcaster = new Advertising.TestBroadcasterDriver();
+        var peripheral = new Connections.TestPeripheralDriver();
+        var driver = new TestAdapterDriver
+        {
+            Observer = observer,
+            Broadcaster = broadcaster,
+            Peripheral = peripheral,
+            DisposalFailure = eventName is "AdapterCleanupFailed" ? failure : null,
+        };
+        var source = new TestAdapterSource(driver) { OpenFailure = eventName is "AdapterOpenFailed" ? failure : null };
+        var manager = new BleManager(
+            builder =>
+                builder
+                    .AddBackend(new TestBackend(() => [source]))
+                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses),
+            logs,
+            _time
+        );
+        BleAdapterInfo info = (await manager.EnumerateAdaptersAsync(Token)).Single();
+        if (source.OpenFailure is not null)
+        {
+            (await Should.ThrowAsync<BleOpenException>(() => info.OpenAsync(Token))).ShouldBeSameAs(failure);
+            return;
+        }
+
+        await using BleAdapter adapter = await info.OpenAsync(Token);
+        if (eventName is "ScanFailed" or "ScanStopFailed")
+        {
+            IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
+            Task<bool> next = scan.MoveNextAsync().AsTask();
+            if (eventName is "ScanFailed")
+            {
+                observer.Fail(failure);
+                (await Should.ThrowAsync<BleException>(next)).ShouldBeSameAs(failure);
+            }
+            else
+            {
+                observer.Report(Scanning.TestAdvertisements.Get(1));
+                await next;
+                observer.StopFailure = failure;
+            }
+            await scan.DisposeAsync();
+            // Closing the adapter stops the radio again
+            observer.StopFailure = null;
+        }
+        if (!eventName.StartsWith("Advertising", StringComparison.Ordinal))
+            return;
+
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            Interval,
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        Advertising.TestAdvertisingSetDriver setDriver = broadcaster.Sets.Single();
+        switch (eventName)
+        {
+            case "AdvertisingFailed":
+                setDriver.Sink.OnFailed(failure);
+                break;
+            case "AdvertisingCleanupFailed":
+                setDriver.OnStopping = () => throw failure;
+                await set.DisposeAsync();
+                break;
+            default:
+                var service = new LocalGattServiceBuilder(ServiceUuid);
+                service.AddCharacteristic(0x2A19, GattProperty.Notify);
+                await adapter.Peripheral.AddServiceAsync(service, Token);
+                Connections.TestCentralConnection central = peripheral.ConnectSubscribed(1);
+                setDriver.Sink.OnStoppedByConnection();
+                setDriver.OnStarting = () => throw failure;
+                peripheral.Sink.OnCentralDisconnected(central, new DisconnectInfo(DisconnectReason.RemoteRequest));
+                await Watchdog.UntilAsync(() =>
+                    logs.Entries.Any(entry => entry.EventId.Name is "AdvertisingRestartFailed")
+                );
+                break;
+        }
     }
 
     private static string Connecting(RecordingLoggerFactory loggerFactory) =>

@@ -24,7 +24,7 @@ internal static class FakeTransportExtensions
         configure?.Invoke(options);
         var source = new HciHostAdapterSource(
             options.Name,
-            (_, _) => ValueTask.FromResult(openTransport()),
+            (_, _, _) => ValueTask.FromResult(openTransport()),
             options.RandomAddress,
             new HciSettings { CommandTimeout = options.CommandTimeout },
             options.IncludeGattService

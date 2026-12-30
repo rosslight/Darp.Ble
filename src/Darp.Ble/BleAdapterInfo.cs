@@ -53,7 +53,7 @@ public sealed class BleAdapterInfo
         }
         catch (Exception e)
         {
-            Telemetry.Finish(activity, Telemetry.OutcomeOf(e), e);
+            Telemetry.Finish(activity, Telemetry.OutcomeOf(e), e, _options.Diagnostics);
             throw;
         }
     }
@@ -67,7 +67,7 @@ public sealed class BleAdapterInfo
         }
         catch (BleOpenException e)
         {
-            _logger.LogAdapterOpenFailed(Backend, Name, e.Kind, e);
+            _logger.LogAdapterOpenFailed(Backend, Name, e.Kind, _options.Diagnostics.Exception(e));
             throw;
         }
 
@@ -82,7 +82,7 @@ public sealed class BleAdapterInfo
         }
         catch
         {
-            await BleAdapter.ReleaseAsync(driver, Backend, Name, _logger).ConfigureAwait(false);
+            await BleAdapter.ReleaseAsync(driver, Backend, Name, _options.Diagnostics, _logger).ConfigureAwait(false);
             throw;
         }
     }

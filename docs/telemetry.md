@@ -9,7 +9,7 @@ tracing.AddSource(BleTelemetry.SourceName);   // "Darp.Ble"
 metrics.AddMeter(BleTelemetry.MeterName);     // "Darp.Ble"
 ```
 
-`BleManagerBuilder.ConfigureDiagnostics(options => options.IncludeAddresses = false)` replaces peer addresses with `<hidden>` in logs and spans. Addresses are never metric dimensions.
+`BleManagerBuilder.ConfigureDiagnostics(options => options.IncludeAddresses = false)` replaces peer addresses with `<hidden>` in logs and spans. Addresses are never metric dimensions. An exception may name a peer too, or hold what one sent, so the logs then attach none and spans only name its type; the app still gets it whole. Only 3002 and 4000 still attach theirs, which come from a call into Windows and from the simulation the app wrote. The HCI host also leaves the fields and bytes of packets out of its spans, log scopes and messages, as many of them contain a peer's address; names, opcodes, handles and status stay.
 
 The backends add their own sources and event ids when they are ported to v2 (HciHost, WinRT and the mock below; Android has none of its own); their spans nest inside the core's.
 
@@ -86,7 +86,7 @@ Advertising events show the adapter's own advertising address, which `IncludeAdd
 
 ## HCI backend (`Darp.Ble.HciHost`)
 
-The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on the sources `Darp.Ble.Hci` (`Initialize HciHost`, `Query command {Name}`, `Handle ATT request {Name}`) and `Darp.Ble.Hci.Tracing` (`Enqueue command {Name}`). Its spans nest inside the core's. Their tags come from the packets' properties and are not part of the contract yet; explicit tags per packet type and an option to leave out payloads follow.
+The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on the sources `Darp.Ble.Hci` (`Initialize HciHost`, `Query command {Name}`, `Handle ATT request {Name}`) and `Darp.Ble.Hci.Tracing` (`Enqueue command {Name}`). Its spans nest inside the core's. Their tags come from the packets' properties and are not part of the contract yet; explicit tags per packet type follow.
 
 | Id | Name | Level | Message |
 | --- | --- | --- | --- |

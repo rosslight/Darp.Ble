@@ -139,11 +139,15 @@ public static class HciHostBleManagerBuilderExtensions
     ) =>
         new(
             name,
-            async (context, cancellationToken) =>
+            async (context, deviceSettings, cancellationToken) =>
             {
                 // Before the stream opens, as nobody would close it if this throws
                 ILogger<H4TransportLayer> logger = context.LoggerFactory.CreateLogger<H4TransportLayer>();
-                return new H4TransportLayer(await openStream(cancellationToken).ConfigureAwait(false), logger);
+                return new H4TransportLayer(
+                    await openStream(cancellationToken).ConfigureAwait(false),
+                    deviceSettings,
+                    logger
+                );
             },
             randomAddress,
             settings,

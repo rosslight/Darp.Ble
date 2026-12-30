@@ -61,7 +61,11 @@ internal sealed class AclConnection : IDisposable
         SupervisionTimeout = supervisionTimeout;
         Logger = loggerFactory?.CreateLogger<AclConnection>();
         DisconnectToken = _disconnectSource.Token;
-        Assembler = new L2CapAssembler(connectionHandle, loggerFactory?.CreateLogger<L2CapAssembler>());
+        Assembler = new L2CapAssembler(
+            connectionHandle,
+            device.Settings,
+            loggerFactory?.CreateLogger<L2CapAssembler>()
+        );
         _subscription = Assembler.Subscribe(new AclConnectionSubscription(this));
         Link = AclPacketQueue.AddLink(connectionHandle, OnStalled);
     }

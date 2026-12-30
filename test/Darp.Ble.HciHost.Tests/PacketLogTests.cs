@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using Darp.Ble.Connections;
@@ -26,6 +27,18 @@ public sealed class PacketLogTests
         [0x00, 0x01, 0x00, 0x01]
     );
     private static readonly HciMessage UnreadLeEvent = HciMessage.LeEventToHost("0400010000000000000000");
+
+    private static readonly string[] TagsWithoutPackets =
+    [
+        "Name",
+        "DeviceAddress",
+        "Request.OpCode",
+        "Response.Status",
+        "Connection.Handle",
+        "Connection.ServerAddress",
+        "Connection.ClientAddress",
+        "Connection.Role",
+    ];
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -141,6 +154,68 @@ public sealed class PacketLogTests
         logs.ShouldHaveLogged("Unknown packet type 127", "02");
     }
 
+    /// <summary> With addresses left out, packets are too, wherever they would be shown: many of them contain a peer's address </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APeersAddress_AndThePacketsItMayBeIn_AreOnlyShownWithAddresses(bool includeAddresses)
+    {
+        using var logs = new ScopeRecorder(LogLevel.Trace);
+        var tags = new ConcurrentQueue<KeyValuePair<string, object?>>();
+        // Tells the spans of this test from those of others that run at the same time
+        using Activity root = new Activity("Test").Start();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name.StartsWith("Darp.Ble.Hci", StringComparison.Ordinal),
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = span =>
+            {
+                if (span.TraceId != root.TraceId)
+                    return;
+                foreach (KeyValuePair<string, object?> tag in span.TagObjects)
+                    tags.Enqueue(tag);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var controller = new FakeController();
+        var manager = new BleManager(
+            builder =>
+                builder
+                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
+                    .AddHciHost(controller, options => options.RandomAddress = HciAdapter.Address),
+            logs
+        );
+        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+        using var unplug = new Unplug(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(2, role: HciLeConnectionRole.Peripheral));
+
+        await controller.PushAsync(HciMessages.AttToHost(2, [(byte)AttOpCode.ATT_EXCHANGE_MTU_REQ, 0x64, 0x00]));
+        await controller.PushAsync(Notification(79));
+        await controller.PushAsync(HciMessage.LeEventToHost("070100FB004808FB004808"));
+        // What the host cannot use: an ATT opcode, a packet type, an ACL packet that continues nothing, one with an unknown
+        // flag, and a signalling frame without a header
+        await controller.PushAsync(HciMessages.AttToHost(Handle, [0x3F, 0x01]));
+        await controller.PushAsync(HciMessage.ToHost((HciPacketType)0x7F, [0x02]));
+        await controller.PushAsync(HciMessage.AclToHost(Convert.FromHexString("01100100AA")));
+        await controller.PushAsync(HciMessage.AclToHost(Convert.FromHexString("01300100AA")));
+        await controller.PushAsync(HciMessage.AclToHost(Convert.FromHexString("0120050001000500AA")));
+
+        int[] packetEvents = [2010, 2011, 2013, 2091];
+        Dictionary<int, string> shown = logs.MessagesOf(packetEvents);
+        shown.Keys.ShouldBe(packetEvents, ignoreOrder: true);
+        shown.Values.ShouldAllBe(message => message.EndsWith("<hidden>", StringComparison.Ordinal) != includeAddresses);
+        (logs.OpenedScopes > 0).ShouldBe(includeAddresses);
+        tags.Select(tag => tag.Key).Except(TagsWithoutPackets, StringComparer.Ordinal).Any().ShouldBe(includeAddresses);
+        object peer = includeAddresses ? HciAdapter.Peer.Value.ToUInt64() : "<hidden>";
+        tags.Where(tag => tag.Key is "Connection.ClientAddress")
+            .Select(tag => tag.Value?.ToString())
+            .ShouldBe([peer.ToString()]);
+        // The adapter's own address is no peer's
+        tags.ShouldContain(tag => tag.Key == "DeviceAddress" && Equals(tag.Value, $"{HciAdapter.Address.Value:X12}"));
+    }
+
     /// <summary>
     /// The two packets that come most often on a link. Parsing them and delivering the value takes 152 and 64 bytes,
     /// preparing their log another 328 and 488, copying the notification out of its packet once more another 56
@@ -198,7 +273,7 @@ public sealed class PacketLogTests
     {
         private readonly LogLevel _minimum = minimum;
         private readonly LoggerExternalScopeProvider _scopes = new();
-        private readonly List<(string Message, Dictionary<string, object?> Properties)> _entries = [];
+        private readonly List<(int Id, string Message, Dictionary<string, object?> Properties)> _entries = [];
         private int _openedScopes;
 
         public int OpenedScopes => Volatile.Read(ref _openedScopes);
@@ -217,6 +292,18 @@ public sealed class PacketLogTests
                     .Properties;
             Convert.ToHexString(properties["PacketPayload"].ShouldBeOfType<byte[]>()).ShouldBe(payload);
             return properties;
+        }
+
+        /// <summary> The last message of each of the events that was logged, by its id </summary>
+        public Dictionary<int, string> MessagesOf(IEnumerable<int> ids)
+        {
+            var messages = new Dictionary<int, string>();
+            lock (_entries)
+            {
+                foreach ((int id, string message, _) in _entries.Where(entry => ids.Contains(entry.Id)))
+                    messages[id] = message;
+            }
+            return messages;
         }
 
         public ILogger CreateLogger(string categoryName) => this;
@@ -252,7 +339,7 @@ public sealed class PacketLogTests
                 properties
             );
             lock (_entries)
-                _entries.Add((formatter(state, exception), properties));
+                _entries.Add((eventId.Id, formatter(state, exception), properties));
         }
 
         public void Dispose() { }

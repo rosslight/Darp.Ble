@@ -139,8 +139,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         }
         catch (Exception e)
         {
-            activity?.AddException(e);
-            activity?.SetStatus(ActivityStatusCode.Error, e.Message);
+            activity?.SetFailure(e, Device.Settings);
             throw;
         }
         finally
@@ -227,7 +226,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     )
         where TCommand : IHciCommand
     {
-        using Activity? activity = Logging.StartCommandResponseActivity(command, Device.Address);
+        using Activity? activity = Logging.StartCommandResponseActivity(command, Device.Address, Device.Settings);
         // Only log the time until its turn if it has to wait
         using Activity? waiting = Commands.IsFree
             ? null
@@ -252,11 +251,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             if (outcome.Result is CommandResult.Accepted or CommandResult.Refused)
                 activity.SetTag("Response.Status", outcome.Status);
             if (!outcome.IsAccepted)
-            {
-                Exception failure = outcome.ToException(cancellationToken);
-                activity.AddException(failure);
-                activity.SetStatus(ActivityStatusCode.Error, failure.Message);
-            }
+                activity.SetFailure(outcome.ToException(cancellationToken), Device.Settings);
         }
         return outcome;
     }
@@ -394,7 +389,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 connection.Assembler.OnAclPacket(x);
                 break;
             default:
-                using (_logger?.BeginPayloadScope(LogLevel.Warning, packet.Pdu))
+                using (_logger?.BeginPayloadScope(LogLevel.Warning, packet.Pdu, Device.Settings))
                 {
                     _logger?.LogUnknownPacketType(packet.PacketType);
                 }
@@ -440,9 +435,9 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         _over.TrySetResult(failure);
         // An opening that fails tells the reason itself, and closing the adapter is no loss
         if (_isSetUp && failure != _disposed)
-            _logger?.LogControllerLost(failure);
+            _logger?.LogControllerLost(Device.Settings.Exception(failure));
         foreach (Exception e in failures)
-            _logger?.LogTransportFailureNotHandled(e);
+            _logger?.LogTransportFailureNotHandled(Device.Settings.Exception(e));
 
         void Tell(Action end)
         {
@@ -470,7 +465,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         {
             if (_logger?.IsEnabled(LogLevel.Warning) is not true)
                 return;
-            using (_logger.BeginPayloadScope(LogLevel.Warning, packet.DataBytes.Span))
+            using (_logger.BeginPayloadScope(LogLevel.Warning, packet.DataBytes.Span, Device.Settings))
             {
                 _logger.LogPacketTransmissionWarning(
                     "Controller",
@@ -576,7 +571,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         // Encoding it for the log is only worth it when somebody reads it
         if (_logger?.IsEnabled(LogLevel.Trace) is not true)
             return;
-        using (_logger.BeginPacketScope(packet.Data, packet.ToArrayLittleEndian()))
+        using (_logger.BeginPacketScope(packet.Data, packet.ToArrayLittleEndian(), Device.Settings))
         {
             _logger.LogPacketTransmission("Host", "Controller", $"{T.OpCode.ToString().ToUpperInvariant()}_COMMAND");
         }
@@ -597,7 +592,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     {
         if (_logger?.IsEnabled(LogLevel.Trace) is not true)
             return;
-        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray()))
+        using (_logger.BeginPacketScope(packet, packetPayloadBytes.ToArray(), Device.Settings))
         {
             _logger.LogPacketTransmission("Controller", "Host", $"{getCode(packet).ToUpperInvariant()}_EVENT");
         }

@@ -79,7 +79,7 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
             catch (Exception e)
             {
                 // The caller needs to know why creating failed
-                _logger.LogAdvertisingSetCleanupFailed(set.Handle, e);
+                _logger.LogAdvertisingSetCleanupFailed(set.Handle, _device.Settings.Exception(e));
             }
             throw;
         }

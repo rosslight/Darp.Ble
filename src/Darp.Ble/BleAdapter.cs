@@ -1,6 +1,7 @@
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
+using Darp.Ble.Diagnostics;
 using Darp.Ble.Gap;
 using Microsoft.Extensions.Logging;
 
@@ -11,6 +12,7 @@ namespace Darp.Ble;
 public sealed class BleAdapter : IAsyncDisposable
 {
     private readonly IBleAdapterDriver _driver;
+    private readonly DiagnosticsSettings _diagnostics;
     private readonly ILogger _logger;
 
     // Why the adapter is over: null when it was disposed. The first reason wins
@@ -47,6 +49,7 @@ public sealed class BleAdapter : IAsyncDisposable
         Backend = backend;
         Name = name;
         _driver = driver;
+        _diagnostics = options.Diagnostics;
         _logger = logger;
         _ending = new Lazy<Task>(EndRolesAsync);
         _closing = new Lazy<Task>(CloseAsync);
@@ -65,13 +68,13 @@ public sealed class BleAdapter : IAsyncDisposable
             | (driver.Central is null ? Capabilities.None : Capabilities.Central)
             | (driver.Peripheral is null ? Capabilities.None : Capabilities.Peripheral);
         if (driver.Observer is not null)
-            _observer = new BleObserver(this, driver.Observer, options.AdvertisementQueue, logger);
+            _observer = new BleObserver(this, driver.Observer, options, logger);
         if (driver.Broadcaster is not null)
-            _broadcaster = new BleBroadcaster(this, driver.Broadcaster, timeProvider, logger);
+            _broadcaster = new BleBroadcaster(this, driver.Broadcaster, timeProvider, _diagnostics, logger);
         if (driver.Central is not null && _observer is not null)
             _central = new BleCentral(this, driver.Central, _observer, timeProvider, options, logger);
         if (driver.Peripheral is not null)
-            _peripheral = new BlePeripheral(this, driver.Peripheral, timeProvider, options.Diagnostics, logger);
+            _peripheral = new BlePeripheral(this, driver.Peripheral, timeProvider, _diagnostics, logger);
         if (driver.Failed is { } failed)
             _ = EndOnceLostAsync(failed);
     }
@@ -206,7 +209,7 @@ public sealed class BleAdapter : IAsyncDisposable
         {
             // Also when a logger, a listener or the TimeProvider threw, which they must not: the radio must not stay in use
             _closed.TrySetResult(await _over.Task.ConfigureAwait(false));
-            await ReleaseAsync(_driver, Backend, Name, _logger).ConfigureAwait(false);
+            await ReleaseAsync(_driver, Backend, Name, _diagnostics, _logger).ConfigureAwait(false);
         }
         _logger.LogAdapterDisposed(Backend, Name);
     }
@@ -237,7 +240,13 @@ public sealed class BleAdapter : IAsyncDisposable
     }
 
     /// <summary> Disposes the driver of an adapter that closes or could not be created; a failure of the driver is only logged </summary>
-    internal static async Task ReleaseAsync(IBleAdapterDriver driver, string backend, string? name, ILogger logger)
+    internal static async Task ReleaseAsync(
+        IBleAdapterDriver driver,
+        string backend,
+        string? name,
+        DiagnosticsSettings diagnostics,
+        ILogger logger
+    )
     {
         try
         {
@@ -246,7 +255,7 @@ public sealed class BleAdapter : IAsyncDisposable
         catch (Exception e)
         {
             // The adapter is closed for the app either way
-            logger.LogAdapterCleanupFailed(backend, name, e);
+            logger.LogAdapterCleanupFailed(backend, name, diagnostics.Exception(e));
         }
     }
 

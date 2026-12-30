@@ -21,6 +21,9 @@ public sealed class BleBackendContext
     /// <summary> The only clock: every timer and timestamp of a backend uses it </summary>
     public TimeProvider TimeProvider { get; }
 
-    /// <summary> Whether the backend's logs and spans may carry peer addresses; see <see cref="BleDiagnosticsOptions.IncludeAddresses"/> </summary>
+    /// <summary>
+    /// Whether the backend's logs and spans may carry peer addresses, also inside packets and exceptions; see
+    /// <see cref="BleDiagnosticsOptions.IncludeAddresses"/>
+    /// </summary>
     public bool IncludeAddresses { get; }
 }

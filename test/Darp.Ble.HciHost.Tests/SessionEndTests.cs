@@ -136,8 +136,10 @@ public sealed class SessionEndTests
         link.Ended.IsCompleted.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task ALoggerThatThrowsAtTheEndOfTheSession_StopsNothing()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALoggerThatThrowsAtTheEndOfTheSession_StopsNothing(bool includeAddresses)
     {
         await using var controller = new FakeController();
         var isThrowing = false;
@@ -146,7 +148,12 @@ public sealed class SessionEndTests
             if (isThrowing && entry.EventId.Name is "AdvertisingFailed" or "TransportFailureNotHandled")
                 throw new InvalidOperationException(entry.EventId.Name);
         });
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time, loggerFactory: logger);
+        BleAdapter adapter = await HciAdapter.OpenAsync(
+            controller,
+            _time,
+            loggerFactory: logger,
+            includeAddresses: includeAddresses
+        );
         await adapter.Broadcaster.StartAdvertisingAsync(
             AdvertisingData.Empty,
             TimeSpan.FromMilliseconds(100),
@@ -160,6 +167,12 @@ public sealed class SessionEndTests
         _time.Run(Timeout);
 
         await Should.ThrowAsync<BleException>(sent.WithWatchdog());
+        await Watchdog.UntilAsync(() =>
+            logger.Entries.Any(entry => entry.EventId.Name is "TransportFailureNotHandled")
+        );
+        logger
+            .Entries.Where(entry => entry.EventId.Name is "TransportFailureNotHandled")
+            .ShouldAllBe(entry => entry.Exception != null == includeAddresses);
         isThrowing = false;
         await adapter.DisposeAsync().AsTask().WithWatchdog();
     }

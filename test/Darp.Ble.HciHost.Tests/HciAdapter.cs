@@ -19,22 +19,38 @@ internal static class HciAdapter
         FakeController controller,
         TimeProvider? time = null,
         Action<HciHostOptions>? configure = null,
-        ILoggerFactory? loggerFactory = null
-    ) => new(builder => builder.AddHciHost(controller, options =>
-                {
-                    options.Name = "Fake controller";
-                    options.RandomAddress = Address;
-                    configure?.Invoke(options);
-                }), loggerFactory, time ?? new FakeTimeProvider());
+        ILoggerFactory? loggerFactory = null,
+        bool includeAddresses = true
+    ) =>
+        new(
+            builder =>
+                builder
+                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
+                    .AddHciHost(controller, options =>
+                    {
+                        options.Name = "Fake controller";
+                        options.RandomAddress = Address;
+                        configure?.Invoke(options);
+                    }),
+            loggerFactory,
+            time ?? new FakeTimeProvider()
+        );
 
     public static async Task<BleAdapter> OpenAsync(
         FakeController controller,
         TimeProvider? time = null,
         Action<HciHostOptions>? configure = null,
-        ILoggerFactory? loggerFactory = null
+        ILoggerFactory? loggerFactory = null,
+        bool includeAddresses = true
     )
     {
-        IReadOnlyList<BleAdapterInfo> adapters = await Manager(controller, time, configure, loggerFactory)
+        IReadOnlyList<BleAdapterInfo> adapters = await Manager(
+                controller,
+                time,
+                configure,
+                loggerFactory,
+                includeAddresses
+            )
             .EnumerateAdaptersAsync(TestContext.Current.CancellationToken);
         BleAdapter adapter = await adapters[0].OpenAsync(TestContext.Current.CancellationToken);
         controller.StartRecording();
