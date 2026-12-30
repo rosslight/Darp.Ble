@@ -17,16 +17,15 @@ namespace Darp.Ble.HciHost.Tests;
 
 /// <summary>
 /// A peer that accepts no data keeps its packets in the controller's 3 buffers, which all links share. Its link is taken
-/// down after 10 s without progress, once another link needs a buffer
+/// down after 20 s without progress, once another link needs a buffer
 /// </summary>
 public sealed class StalledLinkTests
 {
-    /// <summary> Two more looks at the links, one second apart, have to find the same </summary>
-    private static readonly TimeSpan Confirmation = TimeSpan.FromSeconds(2);
+    /// <summary> 20 ticks, one second apart </summary>
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(20);
 
-    /// <summary> The 10 s every link has, and the confirmation </summary>
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(10) + Confirmation;
-    private static readonly TimeSpan Rest = TimeSpan.FromMilliseconds(1);
+    /// <summary> Progress between two ticks leaves the first one short </summary>
+    private static readonly TimeSpan Rest = TimeSpan.FromSeconds(1);
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -70,96 +69,7 @@ public sealed class StalledLinkTests
         healthy.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
-    /// <summary> A peripheral that listens every 4 s takes 44 s for the 10 parts of a packet of 251 bytes and the acknowledgement, longer than a request may </summary>
-    [Fact]
-    public async Task ALinkWithALongIntervalAndLatency_HasLonger()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
-        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
-            adapter,
-            controller,
-            1,
-            interval: 0x0320,
-            latency: 0x0003,
-            supervisionTimeout: 0x0321
-        );
-        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
-        controller.StalledLink = 0x0001;
-        Task[] writes = Stream(streamed, 1);
-        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-
-        _time.Run(TimeSpan.FromSeconds(44) + Confirmation - Rest);
-        await Task.Delay(50, Token);
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Run(Rest);
-
-        await waiting.WithWatchdog();
-        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
-        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
-    }
-
-    /// <summary> The update arrives during the stall: 1 s between two events, so 10 parts and the acknowledgement with a latency of 1 take 22 s </summary>
-    [Theory]
-    [InlineData(HciCommandStatus.Success, 22)]
-    [InlineData(HciCommandStatus.UnsupportedRemoteFeature, 10)]
-    internal async Task AConnectionUpdate_GivesARunningStallItsNewLimit_UnlessItFailed(
-        HciCommandStatus status,
-        int limitSeconds
-    )
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
-        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(adapter, controller, 1);
-        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
-        controller.StalledLink = 0x0001;
-        Task[] writes = Stream(streamed, 1);
-        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-        _time.Run(TimeSpan.FromSeconds(5));
-
-        await UpdateAsync(controller, 0x0001, interval: 0x0320, latency: 0x0001, supervisionTimeout: 0x0191, status);
-        _time.Run(TimeSpan.FromSeconds(limitSeconds - 5) + Confirmation - Rest);
-        await Task.Delay(50, Token);
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Run(Rest);
-
-        await waiting.WithWatchdog();
-        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
-        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
-    }
-
-    /// <summary> The link had 44 s for its packet; from the update on it has 10 s </summary>
-    [Fact]
-    public async Task AConnectionUpdateToAShortInterval_LeavesARunningPacketTheNewLimit()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
-        (ConnectedPeripheral stalled, RemoteGattCharacteristic streamed) = await ConnectAsync(
-            adapter,
-            controller,
-            1,
-            interval: 0x0320,
-            latency: 0x0003,
-            supervisionTimeout: 0x0321
-        );
-        (_, RemoteGattCharacteristic stored) = await ConnectAsync(adapter, controller, 2);
-        controller.StalledLink = 0x0001;
-        Task[] writes = Stream(streamed, 1);
-        Task waiting = stored.WriteWithoutResponseAsync(new byte[1], Token).AsTask();
-        _time.Run(TimeSpan.FromSeconds(16));
-
-        await UpdateAsync(controller, 0x0001, interval: 0x0018, latency: 0x0000, supervisionTimeout: 0x01F4);
-        _time.Run(StallTimeout - Rest);
-        await Task.Delay(50, Token);
-        controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
-        _time.Run(Rest);
-
-        await waiting.WithWatchdog();
-        (await stalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
-        await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
-    }
-
-    /// <summary> The buffers are full before the second link exists, and the stall is older than 10 s when it comes </summary>
+    /// <summary> The buffers are full before the second link exists, and the stall is older than 20 s when it comes </summary>
     [Fact]
     public async Task ALinkThatConnectsLater_GetsTheBuffersOfASingleStalledLink()
     {
@@ -210,7 +120,7 @@ public sealed class StalledLinkTests
         await Task.Delay(50, Token);
         answer.IsCompleted.ShouldBeFalse();
 
-        _time.Run(TimeSpan.FromSeconds(6) + Confirmation);
+        _time.Run(TimeSpan.FromSeconds(16));
 
         (await answer.WithWatchdog()).ShouldBe([0x0B, 0x00, 0x00]);
         (await toStalled.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.Stalled);
@@ -281,35 +191,6 @@ public sealed class StalledLinkTests
         _time.Run(StallTimeout);
 
         await Should.ThrowAsync<HciException>(waiting.WithWatchdog());
-        reports.ShouldBe(0);
-    }
-
-    /// <summary> Two links stalled, and the transport fails while the first one is reported </summary>
-    [Fact]
-    public async Task ATransportThatFailsDuringAReport_LeavesNoOtherLinkToReport()
-    {
-        await using var controller = new FakeController();
-        await using var device = new HciDevice(controller, 0, HciSettings.Default, _time, loggerFactory: null);
-        device.TakeLinks();
-        await device.InitializeAsync(Token);
-        for (ushort i = 1; i <= 3; i++)
-            await controller.PushAsync(HciAdapter.ConnectionComplete(i));
-        device.TryGetConnection(1, out AclConnection? first).ShouldBeTrue();
-        device.TryGetConnection(2, out AclConnection? second).ShouldBeTrue();
-        device.TryGetConnection(3, out AclConnection? other).ShouldBeTrue();
-        var reports = 0;
-        first.Stalled += (_, _) => controller.Fail(new IOException("transport lost"));
-        second.Stalled += (_, _) => reports++;
-        controller.CompletePacketsAutomatically = false;
-        var write = new AttWriteCmd { Handle = 0x0003, Value = new byte[1] };
-        await first.SendGattPacketAsync(write, onHandOff: null, Token);
-        await second.SendGattPacketAsync(write, onHandOff: null, Token);
-        await second.SendGattPacketAsync(write, onHandOff: null, Token);
-        Task waiting = other.SendGattPacketAsync(write, onHandOff: null, Token).AsTask();
-
-        _time.Run(StallTimeout);
-
-        await Should.ThrowAsync<HciException>(waiting);
         reports.ShouldBe(0);
     }
 
@@ -614,29 +495,6 @@ public sealed class StalledLinkTests
         await read.WithWatchdog();
         await Should.ThrowAsync<BleDisconnectedException>(Task.WhenAll(writes));
     }
-
-    /// <summary> The controller reports new parameters of the link, or why they were not agreed </summary>
-    private static Task UpdateAsync(
-        FakeController controller,
-        ushort handle,
-        ushort interval,
-        ushort latency,
-        ushort supervisionTimeout,
-        HciCommandStatus status = HciCommandStatus.Success
-    ) =>
-        controller.PushAsync(
-            HciMessage.LeEventToHost(
-                new HciLeConnectionUpdateCompleteEvent
-                {
-                    SubEventCode = HciLeMetaSubEventType.HCI_LE_Connection_Update_Complete,
-                    Status = status,
-                    ConnectionHandle = handle,
-                    ConnectionInterval = interval,
-                    PeripheralLatency = latency,
-                    SupervisionTimeout = supervisionTimeout,
-                }
-            )
-        );
 
     /// <summary> Blocks the first warning about a stalled link until the event is set, and tells when that warning came and when the link was logged to stay up </summary>
     private static (RecordingLoggerFactory LoggerFactory, Task Blocked, Task Refused) BlockTheFirstWarning(

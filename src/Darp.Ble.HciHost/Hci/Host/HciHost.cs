@@ -687,7 +687,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
     public void Dispose()
     {
         OnTransportFailed(_disposed);
-        _leAclPacketQueue?.Dispose();
         Commands.Dispose();
     }
 }
