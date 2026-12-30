@@ -7,7 +7,6 @@ using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
-using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests.Fakes;
 
@@ -21,38 +20,22 @@ internal static class HciAdapter
         FakeController controller,
         TimeProvider? time = null,
         Action<HciHostOptions>? configure = null,
-        ILoggerFactory? loggerFactory = null,
-        bool includeAddresses = true
-    ) =>
-        new(
-            builder =>
-                builder
-                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
-                    .AddHciHost(controller, options =>
-                    {
-                        options.Name = "Fake controller";
-                        options.RandomAddress = Address;
-                        configure?.Invoke(options);
-                    }),
-            loggerFactory,
-            time ?? new FakeTimeProvider()
-        );
+        ILoggerFactory? loggerFactory = null
+    ) => new(builder => builder.AddHciHost(controller, options =>
+                {
+                    options.Name = "Fake controller";
+                    options.RandomAddress = Address;
+                    configure?.Invoke(options);
+                }), loggerFactory, time ?? new FakeTimeProvider());
 
     public static async Task<BleAdapter> OpenAsync(
         FakeController controller,
         TimeProvider? time = null,
         Action<HciHostOptions>? configure = null,
-        ILoggerFactory? loggerFactory = null,
-        bool includeAddresses = true
+        ILoggerFactory? loggerFactory = null
     )
     {
-        IReadOnlyList<BleAdapterInfo> adapters = await Manager(
-                controller,
-                time,
-                configure,
-                loggerFactory,
-                includeAddresses
-            )
+        IReadOnlyList<BleAdapterInfo> adapters = await Manager(controller, time, configure, loggerFactory)
             .EnumerateAdaptersAsync(TestContext.Current.CancellationToken);
         BleAdapter adapter = await adapters[0].OpenAsync(TestContext.Current.CancellationToken);
         controller.StartRecording();
@@ -140,23 +123,6 @@ internal static class HciAdapter
         Task<ConnectedPeripheral> connecting = await StartConnectingAsync(adapter, controller);
         await controller.PushAsync(ConnectionComplete(peripheral.Handle));
         return await connecting;
-    }
-
-    /// <summary> Waits until the adapter knows the central with the address, or the first one when none is given </summary>
-    public static async Task<ConnectedCentral> WaitForCentralAsync(BleAdapter adapter, BleAddress? address = null)
-    {
-        ConnectedCentral? connected = null;
-        await Watchdog.UntilAsync(
-            () =>
-            {
-                connected = adapter.Peripheral.ConnectedCentrals.FirstOrDefault(central =>
-                    address is null || central.Address == address
-                );
-                return connected is not null;
-            },
-            awaited: address is null ? "a central" : $"the central {address}"
-        );
-        return connected.ShouldNotBeNull();
     }
 
     /// <summary>

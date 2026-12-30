@@ -2,7 +2,7 @@ using Darp.Ble.Backends;
 
 namespace Darp.Ble.Tests.Lifecycle;
 
-/// <summary> A backend for what the mock cannot show: failing enumeration and the driver boundary </summary>
+/// <summary> A backend for tests at the driver boundary, whose drivers do what the mock never does </summary>
 internal sealed class TestBackend(Func<IReadOnlyList<IBleAdapterSource>> enumerate) : IBleBackend
 {
     private readonly Func<IReadOnlyList<IBleAdapterSource>> _enumerate = enumerate;

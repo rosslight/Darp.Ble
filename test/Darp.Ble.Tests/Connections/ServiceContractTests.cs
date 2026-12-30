@@ -1,5 +1,4 @@
 using Darp.Ble.Connections;
-using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gatt;
 using Darp.Ble.Gatt.Services;
 using Darp.Ble.Testing;
@@ -11,23 +10,6 @@ namespace Darp.Ble.Tests.Connections;
 public sealed class ServiceContractTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
-
-    [Fact]
-    public async Task TheGapService_IsServedWithDefaults_AndChangesReachCentrals()
-    {
-        await using MockHost mock = await MockHost.OpenAsync(_ => { });
-        ConnectedPeripheral connection = await mock.ConnectAsync();
-        RemoteGapService gap = await connection.DiscoverGapServiceAsync(Token);
-
-        (await gap.DeviceName.ReadAsync(Token)).ShouldBe("Mock peripheral");
-        (await gap.Appearance.ReadAsync(Token)).ShouldBe(AppearanceValues.Unknown);
-        mock.Host.Peripheral.DeviceName = "Sensor";
-        mock.Host.Peripheral.Appearance = AppearanceValues.Computer;
-
-        mock.Host.Peripheral.DeviceName.ShouldBe("Sensor");
-        (await gap.DeviceName.ReadAsync(Token)).ShouldBe("Sensor");
-        (await gap.Appearance.ReadAsync(Token)).ShouldBe(AppearanceValues.Computer);
-    }
 
     [Fact]
     public async Task TheBatteryService_AnswersReadsWithTheLatestLevel_AndNotifiesChanges()

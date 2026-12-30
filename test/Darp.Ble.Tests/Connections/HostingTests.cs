@@ -185,6 +185,8 @@ public sealed class HostingTests
         byte[][] atSecond = await ofSecond.Take(2).ToArrayAsync(Token).AsTask().WithWatchdog();
         atFirst.Select(value => value.Single()).ShouldBe(new byte[] { 1, 2, 4 });
         atSecond.Select(value => value.Single()).ShouldBe(new byte[] { 3, 4 });
+        // Longer than an attribute value may be, so for no central
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => level.NotifyAllAsync(new byte[513], Token).AsTask());
     }
 
     [Fact]

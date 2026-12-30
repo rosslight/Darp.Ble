@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Reflection;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
@@ -26,34 +24,8 @@ public sealed class LogTests
     [Theory]
     [InlineData(typeof(BleManager), 1)]
     [InlineData(typeof(MockBle), 4)]
-    public void TheLogEvents_HaveUniqueIdsAndNames_AndAreTheOnesTheCatalogLists(Type typeOfAssembly, int thousands)
-    {
-        LoggerMessageAttribute[] events =
-        [
-            .. typeOfAssembly
-                .Assembly.GetTypes()
-                .SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-                .Select(method => method.GetCustomAttribute<LoggerMessageAttribute>())
-                .OfType<LoggerMessageAttribute>(),
-        ];
-        // Any row in the range, however it is written, so an odd one does not go unnoticed
-        string[] listed =
-        [
-            .. File.ReadLines(FindCatalog())
-                .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
-                .Where(cells =>
-                    cells.Length > 2
-                    && int.TryParse(cells[1], CultureInfo.InvariantCulture, out int id)
-                    && id / 1000 == thousands
-                )
-                .Select(cells => $"{cells[1]} {cells[2]}"),
-        ];
-
-        events.Select(e => e.EventId).ShouldBeUnique();
-        events.Select(e => e.EventName).ShouldBeUnique(StringComparer.Ordinal);
-        // Apps filter by them, so an event may not disappear
-        listed.ShouldBe(events.Select(e => $"{e.EventId} {e.EventName}"), ignoreOrder: true);
-    }
+    public void TheLogEvents_AreTheOnesTheCatalogLists(Type typeOfAssembly, int thousands) =>
+        LogCatalog.ShouldListTheEventsOf(typeOfAssembly, thousands);
 
     [Theory]
     [InlineData(true)]
@@ -89,7 +61,49 @@ public sealed class LogTests
         connects[1].StatusDescription.ShouldBe(includeAddresses ? failure.Message : nameof(BleConnectException));
     }
 
-    /// <summary> What a backend throws may name a peer or hold what one sent, so with addresses left out it is too, whatever failed </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatAHandlerThrows_AndWhomItAnswered_ReachLogsAndSpansOnlyWithAddresses(bool includeAddresses)
+    {
+        using var spans = new RecordedSpans();
+        using var logs = new RecordingLoggerFactory();
+        BleAddress third = BleAddress.NewRandomStaticAddress();
+        await using MockHost host = await MockHost.OpenAsync(
+            service =>
+                service.AddCharacteristic(0x2A19, GattProperty.Read, onRead: (_, _) =>
+                    throw new InvalidOperationException($"Nothing from {third}")
+                ),
+            loggerFactory: logs,
+            configure: builder => builder.ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
+        );
+        ConnectedPeripheral connection = await host.ConnectAsync();
+        RemoteGattCharacteristic level = (await MockHost.DiscoverAsync(connection))[0];
+
+        await Should.ThrowAsync<GattException>(() => level.ReadAsync(Token));
+        await connection.DisconnectAsync(Token);
+        await host.DisposeAsync();
+
+        string[] addresses = [$"{third}", $"{host.Advertising.RandomAddress}", $"{host.Adapter.RandomAddress}"];
+        // An adapter may log its own address; what concerns a connection has the ids from 1300
+        string[] logged =
+        [
+            .. logs
+                .Entries.Where(entry => entry.EventId.Id is >= 1300 and < 1500)
+                .Select(entry => $"{entry.EventId.Name}: {entry.Message} {entry.Exception}"),
+        ];
+        string[] traced =
+        [
+            .. spans.All.Select(span =>
+                $"{span.DisplayName}: {span.StatusDescription} {string.Join(' ', span.TagObjects)}"
+            ),
+        ];
+        logged.ShouldContain(text => text.StartsWith("HandlerFailed", StringComparison.Ordinal));
+        foreach (string[] texts in new[] { logged, traced })
+            texts.Any(text => addresses.Any(text.Contains)).ShouldBe(includeAddresses, string.Join('\n', texts));
+    }
+
+    /// <summary> What a backend throws may name a peer or hold what one sent, so with addresses left out it is too </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -192,20 +206,5 @@ public sealed class LogTests
 
         broadcaster.Failing.Add("stop");
         await set.DisposeAsync();
-    }
-
-    private static string FindCatalog()
-    {
-        for (
-            DirectoryInfo? directory = new(AppContext.BaseDirectory);
-            directory is not null;
-            directory = directory.Parent
-        )
-        {
-            string candidate = Path.Combine(directory.FullName, "docs", "telemetry.md");
-            if (File.Exists(candidate))
-                return candidate;
-        }
-        throw new FileNotFoundException("docs/telemetry.md not found above the test binaries");
     }
 }

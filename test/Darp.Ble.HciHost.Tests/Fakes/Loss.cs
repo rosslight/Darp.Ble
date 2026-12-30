@@ -1,8 +1,7 @@
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
-using Darp.Ble.HciHost.Tests.Fakes;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> How a controller is lost while it has a command </summary>
 public enum Loss

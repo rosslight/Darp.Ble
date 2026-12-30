@@ -1,5 +1,6 @@
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Transport;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 using Shouldly;
 

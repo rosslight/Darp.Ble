@@ -5,7 +5,6 @@ using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -101,8 +100,11 @@ public sealed class ConnectionEndTests
         controller.Commands.ShouldNotContain(Disconnect);
     }
 
-    [Fact]
-    public async Task DisconnectingAPeerThatDoesNotAcknowledge_WaitsForItsSupervisionTimeout()
+    /// <summary> The controller may refuse because the peer ends the link at the same moment, so that end still comes </summary>
+    [Theory]
+    [InlineData(HciCommandStatus.Success)]
+    [InlineData(HciCommandStatus.CommandDisallowed)]
+    internal async Task ADisconnectThatWasAcceptedOrRefused_WaitsAsLongAsThePeerMayStaySilent(HciCommandStatus answer)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
@@ -123,10 +125,12 @@ public sealed class ConnectionEndTests
                 }
             )
         );
-        controller.Answer(Disconnect, _ => [FakeController.CommandStatus(Disconnect)]);
+        controller.Hold(Disconnect);
+        controller.StartRecording();
 
         Task disconnecting = connected.DisconnectAsync(Token);
         await controller.WaitForCommandAsync(Disconnect);
+        await controller.PushAsync(FakeController.CommandStatus(Disconnect, answer));
         DateTimeOffset end = _time.GetUtcNow() + TimeSpan.FromSeconds(20);
         await Watchdog.UntilAsync(() => _time.GetUtcNow() >= end, step: () => _time.Advance(TimeSpan.FromSeconds(0.2)));
         disconnecting.IsCompleted.ShouldBeFalse();
@@ -136,6 +140,7 @@ public sealed class ConnectionEndTests
         await disconnecting.WithWatchdog();
         adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
         adapter.Closed.IsCompleted.ShouldBeFalse();
+        controller.Commands.ShouldBe([Disconnect]);
     }
 
     /// <summary> What the host knows of its links is wrong from then on </summary>
@@ -193,35 +198,9 @@ public sealed class ConnectionEndTests
         controller.Commands.ShouldNotContain(Disconnect);
     }
 
-    /// <summary> The controller may still have a link and an answer of the session before, until its reset </summary>
-    [Fact]
-    public async Task WhatComesBeforeTheAnswerToTheReset_IsLoggedAndIgnored()
-    {
-        await using var controller = new FakeController();
-        using var logger = new RecordingLoggerFactory();
-        controller.Answer(HciOpCode.HCI_Reset, _ =>
-            [
-                HciAdapter.ConnectionComplete(Handle),
-                HciMessages.AttToHost(Handle, new AttExchangeMtuReq { ClientRxMtu = 100 }),
-                // LE Set Random Address, and no room for a command
-                HciMessage.CommandCompleteEventToHost("00052000"),
-                HciMessage.CommandCompleteEventToHost("01030C00"),
-            ]
-        );
-
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
-
-        adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
-        controller.AclPackets.ShouldBeEmpty();
-        logger
-            .Entries.Where(entry => entry.Level >= LogLevel.Warning)
-            .Select(entry => entry.EventId.Name)
-            .ShouldBe(["PacketTransmissionWarning", "AclPacketWithoutConnection", "UnexpectedCommandAnswer"]);
-    }
-
     private static async Task<ConnectedCentral> ConnectAsync(BleAdapter adapter, FakeCentral central)
     {
         await central.ConnectAsync();
-        return await HciAdapter.WaitForCentralAsync(adapter, central.Address);
+        return adapter.Peripheral.ConnectedCentrals.Single(connected => connected.Address == central.Address);
     }
 }

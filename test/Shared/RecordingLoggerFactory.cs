@@ -2,14 +2,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Testing;
 
-/// <summary>
-/// Records every log entry; optionally runs a callback for each entry, so a test can act at the moment the library logs
-/// something
-/// </summary>
-internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry>? onLog = null) : ILoggerFactory
+/// <summary> Records every log entry </summary>
+internal sealed class RecordingLoggerFactory : ILoggerFactory
 {
-    private readonly Action<Entry>? _onLog = onLog;
-
     public sealed record Entry(string Category, LogLevel Level, EventId EventId, Exception? Exception, string Message)
     {
         /// <summary> The properties of the scopes the entry was logged in, by their names </summary>
@@ -70,7 +65,6 @@ internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry
             };
             lock (_factory._entries)
                 _factory._entries.Add(entry);
-            _factory._onLog?.Invoke(entry);
         }
 
         public bool IsEnabled(LogLevel logLevel) => true;

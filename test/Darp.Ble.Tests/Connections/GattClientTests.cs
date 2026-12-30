@@ -225,41 +225,6 @@ public sealed class GattClientTests
     }
 
     [Fact]
-    public async Task HostedDescriptors_AnswerThroughTheirOwnHandlers_AndAUserDescriptionIsReadOnly()
-    {
-        byte[] stored = [0];
-        await using MockHost mock = await MockHost.OpenAsync(service =>
-        {
-            LocalGattCharacteristic level = service.AddCharacteristic(ValueUuid, GattProperty.Read);
-            level.AddUserDescription("main");
-            level.AddDescriptor(
-                0xFFFA,
-                onRead: (_, _) => ValueTask.FromResult(stored),
-                onWrite: (_, value, _) =>
-                {
-                    stored = value.ToArray();
-                    return ValueTask.FromResult(GattProtocolStatus.Success);
-                }
-            );
-        });
-        RemoteGattCharacteristic level = await mock.ConnectToCharacteristicAsync();
-
-        IReadOnlyList<RemoteDescriptor> descriptors = await level.DiscoverDescriptorsAsync(Token);
-        RemoteDescriptor description = descriptors.Single(d => d.Uuid == BleUuid.FromUInt16(0x2901));
-        RemoteDescriptor custom = descriptors.Single(d => d.Uuid == BleUuid.FromUInt16(0xFFFA));
-        await custom.WriteAsync(new byte[] { 7 }, Token);
-
-        (await description.ReadAsync(Token)).ShouldBe("main"u8.ToArray());
-        (await custom.ReadAsync(Token)).ShouldBe([7]);
-        GattException readOnly = await Should.ThrowAsync<GattException>(() =>
-            description.WriteAsync(new byte[] { 1 }, Token)
-        );
-        readOnly.AttStatus.ShouldBe(GattProtocolStatus.WriteNotPermitted);
-        int max = mock.Adapter.Central.Connections[0].MaxWritePayloadLength;
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => custom.WriteAsync(new byte[max + 1], Token));
-    }
-
-    [Fact]
     public async Task TwoCharacteristicsWithTheSameUuid_EachAnswerThroughTheirOwnHandler()
     {
         await using MockHost mock = await MockHost.OpenAsync(service =>

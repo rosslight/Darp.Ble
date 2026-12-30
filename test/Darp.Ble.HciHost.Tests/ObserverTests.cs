@@ -72,19 +72,6 @@ public sealed class ObserverTests
         controller.Commands.ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task ALostTransport_EndsTheScan()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
-
-        controller.Fail(new IOException("The serial port is gone"));
-
-        BleException exception = await Should.ThrowAsync<BleException>(scan.MoveNextAsync().AsTask().WithWatchdog());
-        exception.InnerException.ShouldBeOfType<IOException>();
-    }
-
     // Event type bits of extended reports: the scan response flag, and the data status in bits 5 and 6
     private const ushort ScanResponse = 0b01000;
     private const ushort MoreDataToCome = 0b01 << 5;

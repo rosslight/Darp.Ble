@@ -1,10 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Globalization;
-using System.Reflection;
 using Darp.Ble.Connections;
 using Darp.Ble.Hci;
-using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Command;
@@ -12,7 +9,6 @@ using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Logging;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -22,36 +18,8 @@ public sealed class HciTelemetryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary> Apps filter by the events, so none may change or disappear </summary>
     [Fact]
-    public void TheLogEvents_HaveUniqueIdsAndNames_AndAreTheOnesTheCatalogLists()
-    {
-        LoggerMessageAttribute[] events =
-        [
-            .. typeof(HciHostOptions)
-                .Assembly.GetTypes()
-                .SelectMany(type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-                .Select(method => method.GetCustomAttribute<LoggerMessageAttribute>())
-                .OfType<LoggerMessageAttribute>(),
-        ];
-        // Any row in the range, however it is written, so an odd one does not go unnoticed
-        string[] listed =
-        [
-            .. File.ReadLines(FindCatalog())
-                .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
-                .Where(cells =>
-                    cells.Length > 2
-                    && int.TryParse(cells[1], CultureInfo.InvariantCulture, out int id)
-                    && id / 1000 is 2
-                )
-                .Select(cells => $"{cells[1]} {cells[2]}"),
-        ];
-
-        events.ShouldNotBeEmpty();
-        events.Select(e => e.EventId).ShouldBeUnique();
-        events.Select(e => e.EventName).ShouldBeUnique();
-        listed.ShouldBe(events.Select(e => $"{e.EventId} {e.EventName}"), ignoreOrder: true);
-    }
+    public void TheLogEvents_AreTheOnesTheCatalogLists() => LogCatalog.ShouldListTheEventsOf(typeof(HciHostOptions), 2);
 
     [Fact]
     public async Task AtTrace_EveryPacketIsLoggedWithItsContentAndBytes()
@@ -170,21 +138,6 @@ public sealed class HciTelemetryTests
         spans.ShouldContain(span => Equals(span.GetTagItem("DeviceAddress"), "E0C5AA968B6E"));
         // The app gets the cause either way
         loss.ShouldNotBeNull().GetBaseException().ShouldBeOfType<InvalidH4PacketTypeException>();
-    }
-
-    private static string FindCatalog()
-    {
-        for (
-            DirectoryInfo? directory = new(AppContext.BaseDirectory);
-            directory is not null;
-            directory = directory.Parent
-        )
-        {
-            string candidate = Path.Combine(directory.FullName, "docs", "telemetry.md");
-            if (File.Exists(candidate))
-                return candidate;
-        }
-        throw new FileNotFoundException("docs/telemetry.md not found above the test binaries");
     }
 
     private static IEnumerable<string> Texts(IEnumerable<RecordingLoggerFactory.Entry> entries) =>

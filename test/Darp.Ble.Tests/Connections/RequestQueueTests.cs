@@ -1,5 +1,4 @@
 using Darp.Ble.Connections;
-using Darp.Ble.Gatt;
 using Darp.Ble.Testing;
 using Shouldly;
 

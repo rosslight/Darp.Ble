@@ -69,15 +69,18 @@ public sealed class AutoRestartTests : IAsyncLifetime
         TestCentralConnection second = _peripheral.Connect(2);
         int? connectedAtRestart = null;
         set.OnRestarting = () => connectedAtRestart ??= Adapter.Peripheral.ConnectedCentrals.Count;
-        // The witness is on another adapter, where no central stays
+        // The witness is on another adapter, where no central stays. Its restarts come one after the other, which leaves
+        // the set the time for one
         await using var other = new AutoRestartTests();
         await other.InitializeAsync();
         RestartingSet witness = await other.StartAsync();
-        TestCentralConnection only = other.Connect(witness);
 
         _peripheral.Leave(first);
-        other._peripheral.Leave(only);
-        await Watchdog.UntilAsync(() => witness.Restarts is 1);
+        for (var restarts = 1; restarts <= 20; restarts++)
+        {
+            other._peripheral.Leave(other.Connect(witness));
+            await Watchdog.UntilAsync(() => witness.Restarts == restarts);
+        }
         set.Restarts.ShouldBe(0);
         _peripheral.Leave(second);
 

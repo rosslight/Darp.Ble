@@ -1,12 +1,10 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.HciHost.Tests.Fakes;
-using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Shouldly;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> An adapter with all that its end has to end too: a link of each role, a scan and an advertising set </summary>
 /// <param name="Adapter"> The adapter; the test closes it </param>

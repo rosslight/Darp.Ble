@@ -1,4 +1,5 @@
 using Darp.Ble.Gap;
+using Darp.Ble.Testing;
 
 namespace Darp.Ble.Tests.Scanning;
 
@@ -17,7 +18,7 @@ internal sealed class ScanSession(IAsyncEnumerator<IGapAdvertisement> enumerator
         // The first MoveNextAsync registers the scan; the warm-up report completes it
         ValueTask<bool> first = session._enumerator.MoveNextAsync();
         driver.Report(warmUp);
-        if (!await first)
+        if (!await first.AsTask().WithWatchdog())
             throw new InvalidOperationException("The scan ended before the warm-up report");
         return session;
     }
@@ -27,14 +28,14 @@ internal sealed class ScanSession(IAsyncEnumerator<IGapAdvertisement> enumerator
         var advertisements = new IGapAdvertisement[count];
         for (var index = 0; index < count; index++)
         {
-            if (!await _enumerator.MoveNextAsync())
+            if (!await MoveNextAsync())
                 throw new InvalidOperationException($"The scan ended after {index} advertisements");
             advertisements[index] = _enumerator.Current;
         }
         return advertisements;
     }
 
-    public async Task<bool> MoveNextAsync() => await _enumerator.MoveNextAsync();
+    public async Task<bool> MoveNextAsync() => await _enumerator.MoveNextAsync().AsTask().WithWatchdog();
 
     public ValueTask DisposeAsync() => _enumerator.DisposeAsync();
 }

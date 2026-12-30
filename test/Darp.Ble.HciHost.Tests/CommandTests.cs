@@ -65,6 +65,7 @@ public sealed class CommandTests
         await using var controller = new FakeController();
         var time = new FakeTimeProvider();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
+        using var unplug = new Unplug(controller);
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost("000000"));
         using var caller = new CancellationTokenSource();
         Task cancelled = SetAddressAsync(adapter, caller.Token);
@@ -130,10 +131,10 @@ public sealed class CommandTests
     public async Task AChangeOfASetThatBegan_RunsToItsEnd_AlthoughTheCallerGaveUp(bool isRestart)
     {
         await using var controller = new FakeController();
-        var sets = new FakeAdvertisingSets(controller);
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         await using AdvertisingSet set = await BusyAdapter.AdvertiseAsync(adapter);
         controller.Hold(SetAddress);
+        controller.StartRecording();
         Task first = SetAddressAsync(adapter);
         using var caller = new CancellationTokenSource();
         Task changing = isRestart
@@ -144,8 +145,12 @@ public sealed class CommandTests
         await controller.PushAsync(HciMessage.CommandCompleteEventToHost(AddressAccepted));
 
         await changing.WithWatchdog();
-        sets.OnAir.ShouldBe([0]);
         await first.WithWatchdog();
+        const HciOpCode enable = HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE;
+        HciOpCode[] change = isRestart
+            ? [enable, HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_PARAMETERS_V1, enable]
+            : [HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_DATA];
+        controller.Commands.ShouldBe([SetAddress, .. change]);
     }
 
     /// <summary> The operations of an app that run a command, each with the command that fails </summary>
@@ -160,23 +165,32 @@ public sealed class CommandTests
             HciOpCode.HCI_LE_Set_Extended_Scan_Enable,
             Direct(adapter => BusyAdapter.ScanAsync(adapter))
         ),
-        ["Create an advertising set"] = new(FakeAdvertisingSets.SetParameters, Direct(CreateSetAsync)),
-        ["Create an advertising set with data"] = new(FakeAdvertisingSets.SetData, Direct(CreateSetAsync)),
-        ["Start advertising"] = new(FakeAdvertisingSets.Enable, WithSet(set => set.StartAsync(Token))),
+        ["Create an advertising set"] = new(
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_PARAMETERS_V1,
+            Direct(CreateSetAsync)
+        ),
+        ["Create an advertising set with data"] = new(
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_DATA,
+            Direct(CreateSetAsync)
+        ),
+        ["Start advertising"] = new(
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
+            WithSet(set => set.StartAsync(Token))
+        ),
         ["Change the advertising data"] = new(
-            FakeAdvertisingSets.SetData,
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_DATA,
             WithSet(set => set.SetAdvertisingDataAsync(Data, Token))
         ),
         ["Change the scan response"] = new(
-            FakeAdvertisingSets.SetScanResponse,
+            HciOpCode.HCI_LE_Set_Extended_Scan_Response_Data,
             WithSet(set => set.SetScanResponseDataAsync(Data, Token))
         ),
         ["Change the advertising parameters"] = new(
-            FakeAdvertisingSets.SetParameters,
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_PARAMETERS_V1,
             WithSet(set => set.SetAdvertisingParametersAsync(new AdvertisingParameters(), Token))
         ),
         ["Change the advertising address"] = new(
-            FakeAdvertisingSets.SetAddress,
+            HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS,
             WithSet(set => set.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token))
         ),
         ["Connect"] = new(
@@ -197,12 +211,18 @@ public sealed class CommandTests
     /// <summary> What an app ends, which never fails </summary>
     private static readonly Dictionary<string, Operation> Endings = new(StringComparer.Ordinal)
     {
-        ["Remove an advertising set"] = new(FakeAdvertisingSets.Remove, WithSet(set => set.DisposeAsync().AsTask())),
-        ["Dispose an advertising set that advertises"] = new(FakeAdvertisingSets.Enable, async (adapter, _) =>
-        {
-            AdvertisingSet set = await BusyAdapter.AdvertiseAsync(adapter);
-            return () => set.DisposeAsync().AsTask();
-        }),
+        ["Remove an advertising set"] = new(
+            HciOpCode.HCI_LE_Remove_Advertising_Set,
+            WithSet(set => set.DisposeAsync().AsTask())
+        ),
+        ["Dispose an advertising set that advertises"] = new(
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
+            async (adapter, _) =>
+            {
+                AdvertisingSet set = await BusyAdapter.AdvertiseAsync(adapter);
+                return () => set.DisposeAsync().AsTask();
+            }
+        ),
         ["Stop a scan"] = new(
             HciOpCode.HCI_LE_Set_Extended_Scan_Enable,
             WhileScanning((_, stopAsync) => Should.ThrowAsync<OperationCanceledException>(stopAsync))
@@ -243,12 +263,13 @@ public sealed class CommandTests
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         Func<Task> run = await operation.Prepare(adapter, controller);
+        controller.StartRecording();
         controller.LoseAt(operation.OpCode, Loss.PortError);
 
         Exception? exception = await Record.ExceptionAsync(() => run().WithWatchdog());
 
-        // It came to the command
         await adapter.Closed.WithWatchdog();
+        controller.Commands.ShouldContain(operation.OpCode);
         return exception;
     }
 
