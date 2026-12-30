@@ -194,7 +194,7 @@ Read and write handlers get the `ConnectedCentral` that asked and a token that i
 Declarations work on this side too: a typed declaration decodes what centrals write and encodes what handlers return. `NotifyAsync(central, value)` notifies one central, `NotifyAllAsync(value)` every central that turned notifications on.
 `central.MaxNotificationLength` tells how long a notification to a central can be: 20 bytes until it asks for a larger MTU, and never more than 512. `NotifyAsync` throws for a longer value; `NotifyAllAsync` logs and skips the centrals it does not fit, and throws for one over 512 bytes, which fits none.
 `central.GetOrAddState(() => new Session())` keeps state for one connection and disposes it once the connection ended and its handlers returned.
-A connection stops the advertising set it came through; `StartAdvertisingAsync(..., autoRestart: true)` starts it again once that central disconnected.
+A connection stops the advertising set it came through; `StartAdvertisingAsync(..., autoRestart: true)` starts it again once no central is connected any more. A restart that fails is logged and tried again every 5 seconds.
 
 ```csharp
 var service = new LocalGattServiceBuilder(0x180D);

@@ -19,24 +19,16 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
     private readonly AttributeDatabase _database;
     private readonly ILogger _logger;
 
-    // Called on the read loop with each link and its connection handle, once the core learned of it
-    private readonly Action<ushort, HciHostCentralLink> _onLinkAnnounced;
     private readonly Lock _lock = new();
     private readonly Dictionary<ushort, HciHostCentralLink> _links = [];
     private readonly IDisposable _subscription;
     private IGattServerSink? _sink;
     private bool _transportFailed;
 
-    public HciHostPeripheralDriver(
-        HciDevice device,
-        bool includeGattService,
-        Action<ushort, HciHostCentralLink> onLinkAnnounced,
-        ILogger logger
-    )
+    public HciHostPeripheralDriver(HciDevice device, bool includeGattService, ILogger logger)
     {
         _logger = logger;
         _device = device;
-        _onLinkAnnounced = onLinkAnnounced;
         _database = new AttributeDatabase(includeGattService);
         _subscription = device.Host.Subscribe(this);
         device.Host.TransportFailed += OnTransportFailed;
@@ -110,7 +102,6 @@ internal sealed partial class HciHostPeripheralDriver : IPeripheralDriver, IDisp
             _links[hciEvent.ConnectionHandle] = link;
         }
         sink.OnCentralConnected(link);
-        _onLinkAnnounced(hciEvent.ConnectionHandle, link);
         // The link may have gone down while the core learned of it; that end is reported now, after its start
         DisconnectInfo? ended;
         lock (_lock)

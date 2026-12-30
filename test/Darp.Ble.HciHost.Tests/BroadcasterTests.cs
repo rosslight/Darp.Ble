@@ -166,12 +166,12 @@ public sealed class BroadcasterTests
         await central.ConnectAsync(advertisingHandle: 0);
         await central.DisconnectAsync();
 
-        HciMessage restart = await controller.WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE);
-        restart.PduBytes[3].ShouldBe((byte)0x01);
+        await WaitUntilAsync(() => EnabledSets(controller).Contains(true));
+        EnabledSets(controller).ShouldBe([false, true]);
     }
 
     [Fact]
-    public async Task ASetACentralConnectedThrough_IsNotStoppedAgain()
+    public async Task ASetACentralConnectedThrough_IsStoppedAllTheSame_BeforeItIsRemoved()
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -188,7 +188,10 @@ public sealed class BroadcasterTests
 
         await set.DisposeAsync();
 
-        controller.Commands.ShouldBe([HciOpCode.HCI_LE_Remove_Advertising_Set]);
+        controller.Commands.ShouldBe([
+            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
+            HciOpCode.HCI_LE_Remove_Advertising_Set,
+        ]);
     }
 
     /// <summary> The controller reports the link and the end of its set in any order, also after the link is down again </summary>
@@ -211,7 +214,7 @@ public sealed class BroadcasterTests
 
         await set.StartAsync(Token);
 
-        EnabledSets(controller).ShouldBe([true]);
+        EnabledSets(controller).ShouldBe([false, true]);
     }
 
     [Fact]
@@ -230,8 +233,9 @@ public sealed class BroadcasterTests
         controller.Commands.ShouldBeEmpty();
         await central.DisconnectAsync();
 
+        // The restart stops the set first
         await controller
-            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE)
+            .WaitForCommandAsync(HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE, occurrence: 2)
             .WaitAsync(Watchdog, Token);
     }
 
@@ -335,7 +339,7 @@ public sealed class BroadcasterTests
 
         await set.StartAsync(Token);
 
-        EnabledSets(controller).ShouldBe([true]);
+        EnabledSets(controller).ShouldBe([false, true]);
     }
 
     /// <summary> The transport fails before the adapter closes, or while closing waits for the answer to a command </summary>

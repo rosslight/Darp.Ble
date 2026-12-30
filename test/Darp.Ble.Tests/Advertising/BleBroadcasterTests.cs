@@ -3,6 +3,7 @@ using Darp.Ble.Gap;
 using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Advertising;
@@ -152,9 +153,7 @@ public sealed class BleBroadcasterTests
         _driver.Failing.Add("start");
         driver.OnStarting = () =>
         {
-            driver.Sink.OnStoppedByConnection(
-                new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
-            );
+            driver.Sink.OnStoppedByConnection();
             // Starting it again would work, but the connection stopped the set
             driver.OnStarting = () => _driver.Failing.Clear();
         };
@@ -182,9 +181,7 @@ public sealed class BleBroadcasterTests
         driver.OnStarting = () =>
             driver.OnStopping = () =>
             {
-                driver.Sink.OnStoppedByConnection(
-                    new Connections.TestCentralConnection(BleAddress.NewRandomStaticAddress())
-                );
+                driver.Sink.OnStoppedByConnection();
                 driver.OnStarting = null;
                 _driver.Failing.Clear();
             };
@@ -308,18 +305,18 @@ public sealed class BleBroadcasterTests
     }
 
     [Fact]
-    public async Task SetAdvertisingParametersAndRestartAsync_AfterAFailedStop_StillStartsTheSetAgain()
+    public async Task SetAdvertisingParametersAndRestartAsync_AfterAFailedStop_LeavesTheSetStopped()
     {
         await using BleAdapter adapter = await OpenAsync();
         AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
 
         await set.SetAdvertisingParametersAndRestartAsync(Fast, Token);
 
-        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters", "start"]);
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "parameters"]);
     }
 
     [Fact]
-    public async Task StartAsync_WhenTheBackendReportedTheEndAfterAFailedStop_NeedsNoStop()
+    public async Task StartAsync_WhenTheBackendReportedTheEndAfterAFailedStop_StopsTheSetFirst()
     {
         await using BleAdapter adapter = await OpenAsync();
         AdvertisingSet set = await CreateWithFailedStopAsync(adapter);
@@ -327,7 +324,7 @@ public sealed class BleBroadcasterTests
         _driver.Sets[0].Sink.OnFailed(new BleException("The radio turned off"));
         await set.StartAsync(Token);
 
-        _driver.Sets[0].Calls.ShouldBe(["start", "start"]);
+        _driver.Sets[0].Calls.ShouldBe(["start", "stop", "start"]);
     }
 
     [Fact]
@@ -344,7 +341,7 @@ public sealed class BleBroadcasterTests
         driver.Sink.OnFailed(new BleException("The radio turned off"));
         await set.StartAsync(Token);
 
-        driver.Calls.ShouldBe(["start", "start"]);
+        driver.Calls.ShouldBe(["start", "stop", "start"]);
     }
 
     [Fact]
@@ -532,6 +529,39 @@ public sealed class BleBroadcasterTests
         (await scanning).ShouldBeFalse();
     }
 
+    /// <summary> Nothing else would start the set again. A cancellation that nobody asked for is a failure like any other </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASetThatCouldNotGoOnAfterAChange_IsStartedAgain_OnceTheBackendAllowsIt(bool isCancellation)
+    {
+        var time = new FakeTimeProvider();
+        await using BleAdapter adapter = await OpenAsync(timeProvider: time);
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        var starts = 0;
+        // The start of the change, the one that puts the set back, and two restarts
+        _driver.Sets[0].OnStarting = () =>
+        {
+            if (Interlocked.Increment(ref starts) <= 4)
+                throw isCancellation ? new OperationCanceledException() : new BleException("The controller is busy");
+        };
+
+        await Should.ThrowAsync<Exception>(() => set.SetAdvertisingParametersAndRestartAsync(Fast, Token));
+        await Watchdog.UntilAsync(
+            () => Volatile.Read(ref starts) is 5,
+            step: () => time.Advance(TimeSpan.FromSeconds(0.5))
+        );
+        // Runs after the restart
+        await set.SetAdvertisingDataAsync(AdvertisingData.Empty, Token);
+
+        _driver.Sets[0].Calls[^2..].ShouldBe(["start", "data"]);
+    }
+
     /// <summary> A set that advertised until a stop failed; the next stop works </summary>
     private async Task<AdvertisingSet> CreateWithFailedStopAsync(BleAdapter adapter)
     {
@@ -549,13 +579,15 @@ public sealed class BleBroadcasterTests
     private async Task<BleAdapter> OpenAsync(
         Capabilities features = Capabilities.None,
         Scanning.TestObserverDriver? observer = null,
-        ILoggerFactory? loggerFactory = null
-    ) => (await OpenWithDriverAsync(features, observer, loggerFactory)).Adapter;
+        ILoggerFactory? loggerFactory = null,
+        TimeProvider? timeProvider = null
+    ) => (await OpenWithDriverAsync(features, observer, loggerFactory, timeProvider)).Adapter;
 
     private async Task<(BleAdapter Adapter, TestAdapterDriver Driver)> OpenWithDriverAsync(
         Capabilities features = Capabilities.None,
         Scanning.TestObserverDriver? observer = null,
-        ILoggerFactory? loggerFactory = null
+        ILoggerFactory? loggerFactory = null,
+        TimeProvider? timeProvider = null
     )
     {
         var adapterDriver = new TestAdapterDriver
@@ -564,7 +596,11 @@ public sealed class BleBroadcasterTests
             Broadcaster = _driver,
             Observer = observer,
         };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(adapterDriver)), loggerFactory);
+        var manager = new BleManager(
+            builder => builder.AddBackend(new TestBackend(adapterDriver)),
+            loggerFactory,
+            timeProvider
+        );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return (await adapters[0].OpenAsync(Token), adapterDriver);
     }

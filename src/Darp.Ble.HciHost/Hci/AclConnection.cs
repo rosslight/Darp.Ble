@@ -101,14 +101,6 @@ internal sealed class AclConnection : IDisposable
     /// </summary>
     public event EventHandler? Stalled;
 
-    /// <summary>
-    /// Raised when the controller reported the link as up again, which changes nothing about it. A central that comes back on
-    /// the handle of a link whose end got lost looks the same. Raised while the event is handled; a handler must not block or throw.
-    /// </summary>
-    public event EventHandler? ReportedAgain;
-
-    internal void OnReportedAgain() => ReportedAgain?.Invoke(this, EventArgs.Empty);
-
     /// <summary>Gets whether the link is down, which the host knows before the owners of the connection do.</summary>
     internal bool IsDown => Link.IsDown;
 

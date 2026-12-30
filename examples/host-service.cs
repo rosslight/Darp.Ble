@@ -89,7 +89,7 @@ chat.AddCharacteristic(message, onWrite: async (central, text, cancellationToken
 });
 await adapter.Peripheral.AddServiceAsync(chat, stop.Token);
 
-// A connection stops the set; autoRestart advertises again once that central disconnected
+// A connection stops the set; autoRestart advertises again once no central is connected any more
 await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertisingAsync(
     AdvertisingData.Empty.WithCompleteLocalName("Darp.Ble example").WithCompleteListOfServiceUuids([serviceUuid]),
     interval: TimeSpan.FromMilliseconds(100),

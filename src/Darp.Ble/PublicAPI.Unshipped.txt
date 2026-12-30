@@ -4407,7 +4407,7 @@ Darp.Ble.QueueOptions.QueueOptions(int capacity, Darp.Ble.QueueFullMode fullMode
 [DARPBLE0001]Darp.Ble.Backends.IAdvertisingSetDriver.StopAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
 [DARPBLE0001]Darp.Ble.Backends.IAdvertisingSetSink
 [DARPBLE0001]Darp.Ble.Backends.IAdvertisingSetSink.OnFailed(Darp.Ble.BleException! error) -> void
-[DARPBLE0001]Darp.Ble.Backends.IAdvertisingSetSink.OnStoppedByConnection(Darp.Ble.Backends.ICentralConnectionDriver! central) -> void
+[DARPBLE0001]Darp.Ble.Backends.IAdvertisingSetSink.OnStoppedByConnection() -> void
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Broadcaster.get -> Darp.Ble.Backends.IBroadcasterDriver?
 [DARPBLE0001]Darp.Ble.Backends.IBleAdapterDriver.Central.get -> Darp.Ble.Backends.ICentralDriver?

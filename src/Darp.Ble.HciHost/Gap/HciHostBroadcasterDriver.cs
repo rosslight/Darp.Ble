@@ -5,7 +5,6 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Host;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Connections;
 using Darp.Utils.Messaging;
 using Microsoft.Extensions.Logging;
 
@@ -33,15 +32,6 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
     // Those of the sets above the app is done with, but the controller did not remove. They may still advertise, so
     // removing them is tried again before the next set is created and when the adapter closes
     private readonly List<HciHostAdvertisingSetDriver> _leftovers = [];
-
-    // The controller reports a link and the end of the set it came through as two events, in either order, and the
-    // second one may come after the link is down again. The first one waits here for the second, by connection handle.
-    // A set that was removed meanwhile waits as null, so its link is not taken for the link of another set
-    private readonly Dictionary<ushort, (ICentralConnectionDriver Link, int LastRun)> _linksWithoutSet = [];
-    private readonly Dictionary<ushort, (HciHostAdvertisingSetDriver? Set, int Run)> _setsWithoutLink = [];
-
-    // Numbers the runs of all sets in the order they started. A link came through a run that started before it
-    private int _lastRun;
 
     public HciHostBroadcasterDriver(
         HciDevice device,
@@ -107,24 +97,10 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
                 handle++;
             if (handle >= _numberOfSets)
                 throw new BleException($"All {_numberOfSets} advertising sets of the controller are in use");
-            var set = new HciHostAdvertisingSetDriver(
-                _device,
-                handle,
-                _maxDataLength,
-                sink,
-                NextRun,
-                RemoveAsync,
-                _logger
-            );
+            var set = new HciHostAdvertisingSetDriver(_device, handle, _maxDataLength, sink, RemoveAsync, _logger);
             _sets[handle] = set;
             return set;
         }
-    }
-
-    private int NextRun()
-    {
-        lock (_lock)
-            return ++_lastRun;
     }
 
     /// <summary> Removes a set the app is done with; while the controller may still hold it, it keeps its handle </summary>
@@ -174,50 +150,18 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IAs
         }
     }
 
-    /// <summary> A central connected; called on the read loop once the core learned of it </summary>
-    public void OnCentralConnected(ushort connectionHandle, HciHostCentralLink link)
-    {
-        // The central may also have come back through a set after the end of its link got lost, which looks the same
-        link.Connection.ReportedAgain += (_, _) => OnLinkReported(connectionHandle, link);
-        OnLinkReported(connectionHandle, link);
-    }
-
-    private void OnLinkReported(ushort connectionHandle, HciHostCentralLink link)
-    {
-        (HciHostAdvertisingSetDriver? Set, int Run) ended;
-        lock (_lock)
-        {
-            if (!_setsWithoutLink.Remove(connectionHandle, out ended))
-            {
-                _linksWithoutSet[connectionHandle] = (link, _lastRun);
-                return;
-            }
-        }
-        ended.Set?.OnStoppedByConnection(link, ended.Run);
-    }
-
     [MessageSink]
     private void OnAdvertisingSetTerminated(HciLeAdvertisingSetTerminatedEvent hciEvent)
     {
         HciHostAdvertisingSetDriver? set;
-        if (hciEvent.Status is not HciCommandStatus.Success)
-        {
-            lock (_lock)
-                set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
-            return;
-        }
-        (ICentralConnectionDriver Link, int LastRun) connected;
         lock (_lock)
-        {
             set = _sets.GetValueOrDefault(hciEvent.AdvertisingHandle);
-            if (!_linksWithoutSet.Remove(hciEvent.ConnectionHandle, out connected))
-            {
-                _setsWithoutLink[hciEvent.ConnectionHandle] = (set, set?.Run ?? 0);
-                return;
-            }
-        }
-        set?.OnStoppedByConnection(connected.Link, connected.LastRun);
+        // Assumes that the controller sends this for every connection through a set, before the link ends: without it the core
+        // takes the set for advertising, and does not start it again
+        if (hciEvent.Status is HciCommandStatus.Success)
+            set?.OnStoppedByConnection();
+        else
+            set?.OnFailed(HciCommands.Failed(hciEvent.Status, "keep advertising"));
     }
 
     private void OnTransportFailed(object? sender, HciTransportFailedEventArgs args)

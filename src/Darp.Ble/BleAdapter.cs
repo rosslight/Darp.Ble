@@ -58,7 +58,7 @@ public sealed class BleAdapter : IAsyncDisposable
         if (driver.Observer is not null)
             _observer = new BleObserver(this, driver.Observer, options.AdvertisementQueue, logger);
         if (driver.Broadcaster is not null)
-            _broadcaster = new BleBroadcaster(this, driver.Broadcaster, logger);
+            _broadcaster = new BleBroadcaster(this, driver.Broadcaster, timeProvider, logger);
         if (driver.Central is not null && _observer is not null)
             _central = new BleCentral(this, driver.Central, _observer, timeProvider, options, logger);
         if (driver.Peripheral is not null)
@@ -90,8 +90,11 @@ public sealed class BleAdapter : IAsyncDisposable
     /// <exception cref="NotSupportedException"> Centrals cannot connect to the adapter; see <see cref="Capabilities"/> </exception>
     public BlePeripheral Peripheral => _peripheral ?? throw MissingRole(nameof(Peripheral));
 
-    /// <summary> The central connected through this connection, while it is connected </summary>
-    internal ConnectedCentral? FindCentral(ICentralConnectionDriver central) => _peripheral?.Find(central);
+    /// <summary> Whether the link to a central is up </summary>
+    internal bool HasCentral => _peripheral?.HasLink ?? false;
+
+    /// <summary> A central left; called on the driver's thread </summary>
+    internal void OnCentralLeft() => _broadcaster?.OnCentralLeft();
 
     /// <summary> The adapter's own random address </summary>
     public BleAddress RandomAddress => _driver.RandomAddress;

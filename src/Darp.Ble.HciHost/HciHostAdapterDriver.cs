@@ -40,7 +40,6 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
         _peripheral = new HciHostPeripheralDriver(
             device,
             includeGattService,
-            _broadcaster.OnCentralConnected,
             loggerFactory.CreateLogger<HciHostPeripheralDriver>()
         );
     }

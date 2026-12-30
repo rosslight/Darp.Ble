@@ -16,7 +16,12 @@ public interface IGattServerSink
     /// <param name="central"> The connection; the same object identifies it in later calls </param>
     void OnCentralConnected(ICentralConnectionDriver central);
 
-    /// <summary> A connection of a central ended, for whatever reason, including a disconnect the core asked for </summary>
+    /// <summary> The link of a central is down, for whatever reason, including a disconnect the core asked for </summary>
+    /// <remarks>
+    /// Exactly once for each connection, when its link is really down; not when a disconnect was refused. Advertising sets
+    /// start again automatically once no link is left: without this call they stay off, and one that comes early starts them
+    /// too early
+    /// </remarks>
     /// <param name="central"> The connection reported by <see cref="OnCentralConnected"/> </param>
     /// <param name="info"> Why it ended </param>
     void OnCentralDisconnected(ICentralConnectionDriver central, DisconnectInfo info);
