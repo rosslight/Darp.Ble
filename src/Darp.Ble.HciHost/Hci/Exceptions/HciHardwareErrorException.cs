@@ -7,11 +7,5 @@ namespace Darp.Ble.Hci.Exceptions;
 internal sealed class HciHardwareErrorException : HciException
 {
     internal HciHardwareErrorException(byte hardwareCode)
-        : base($"The controller reported the hardware error 0x{hardwareCode:X2}")
-    {
-        HardwareCode = hardwareCode;
-    }
-
-    /// <summary> The code of the error, whose meaning is up to the manufacturer of the controller </summary>
-    public byte HardwareCode { get; }
+        : base($"The controller reported the hardware error 0x{hardwareCode:X2}") { }
 }

@@ -59,19 +59,10 @@ internal static partial class UsbPortMac
             if (
                 ReadUsbId(usbDevice, "idVendor") is not { } vendorId
                 || ReadUsbId(usbDevice, "idProduct") is not { } productId
-                || IORegistryEntryGetRegistryEntryID(usbDevice, out ulong id) != 0
             )
                 return null;
 
-            return new UsbPortInfo(
-                id,
-                ReadString(service, "IOSerialBSDClientType") ?? "N/A",
-                vendorId,
-                productId,
-                port,
-                ReadString(usbDevice, "USB Vendor Name"),
-                ReadString(usbDevice, "USB Product Name")
-            );
+            return new UsbPortInfo(vendorId, productId, port);
         }
         finally
         {
@@ -178,9 +169,6 @@ internal static partial class UsbPortMac
 
     [LibraryImport(IOKit, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int IORegistryEntryGetParentEntry(uint entry, string plane, out uint parent);
-
-    [LibraryImport(IOKit)]
-    private static partial int IORegistryEntryGetRegistryEntryID(uint entry, out ulong id);
 
     [LibraryImport(IOKit)]
     private static partial IntPtr IORegistryEntryCreateCFProperty(

@@ -3,8 +3,7 @@ using Darp.Ble.Hci.Payload.Command;
 
 namespace Darp.Ble.Hci.Package;
 
-/// <summary> The Supported_Commands configuration parameter lists which HCI commands the local Controller supports </summary>
-/// <seealso href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-d5f3af07-8495-3fe6-8afe-c6e6db371233"/>
+/// <summary> The commands the host sends </summary>
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 [SuppressMessage("Naming", "CA1707:Identifiers should not contain underscores")]
 internal enum HciOpCode : ushort
@@ -36,9 +35,6 @@ internal enum HciOpCode : ushort
     /// <summary> The <see cref="HciReadBufferSizeCommand"/> </summary>
     HCI_Read_Buffer_Size = 0x0005 | (HciOpCodeGroupField.Informational << 10),
 
-    /// <summary> The <see cref="HciReadBdAddrCommand"/> </summary>
-    HCI_Read_BD_ADDR = 0x0009 | (HciOpCodeGroupField.Informational << 10),
-
     // LeController
     /// <summary> The <see cref="HciLeSetEventMaskCommand"/> </summary>
     HCI_LE_Set_Event_Mask = 0x0001 | (HciOpCodeGroupField.LeController << 10),
@@ -52,17 +48,11 @@ internal enum HciOpCode : ushort
     /// <summary> The <see cref="HciLeSetRandomAddressCommand"/> </summary>
     HCI_LE_Set_Random_Address = 0x0005 | (HciOpCodeGroupField.LeController << 10),
 
-    /// <summary> The <see cref="HciLeSetDataLengthCommand"/> </summary>
-    HCI_LE_Set_Data_Length = 0x0022 | (HciOpCodeGroupField.LeController << 10),
-
     /// <summary> The <see cref="HciLeReadSuggestedDefaultDataLengthCommand"/> </summary>
     HCI_LE_Read_Suggested_Default_Data_Length = 0x0023 | (HciOpCodeGroupField.LeController << 10),
 
     /// <summary> The <see cref="HciLeWriteSuggestedDefaultDataLengthCommand"/> </summary>
     HCI_LE_Write_Suggested_Default_Data_Length = 0x0024 | (HciOpCodeGroupField.LeController << 10),
-
-    /// <summary> The <see cref="HciLeReadPhyCommand"/> </summary>
-    HCI_LE_READ_PHY = 0x0030 | (HciOpCodeGroupField.LeController << 10),
 
     /// <summary> The <see cref="HciLeSetAdvertisingSetRandomAddressCommand"/> </summary>
     HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS = 0x0035 | (HciOpCodeGroupField.LeController << 10),
@@ -99,10 +89,4 @@ internal enum HciOpCode : ushort
 
     /// <summary> The <see cref="HciLeExtendedCreateConnectionV1Command"/> </summary>
     HCI_LE_Extended_Create_Connection_V1 = 0x0043 | (HciOpCodeGroupField.LeController << 10),
-
-    /// <summary> The read buffer size v2 command </summary>
-    HCI_LE_Read_Buffer_Size_V2 = 0x0060 | (HciOpCodeGroupField.LeController << 10),
-
-    /// <summary> The extended create connection v2 command </summary>
-    HCI_LE_Extended_Create_ConnectionV2 = 0x0085 | (HciOpCodeGroupField.LeController << 10),
 }

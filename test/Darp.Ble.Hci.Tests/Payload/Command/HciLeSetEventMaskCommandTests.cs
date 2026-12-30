@@ -13,8 +13,8 @@ public sealed class HciLeSetEventMaskCommandTests
     }
 
     [Theory]
-    [InlineData((LeEventMask)0xFFFFF00000000000, "0000000000F0FFFF")]
-    internal void TryWriteLittleEndian_ShouldBeValid(LeEventMask mask, string expectedHexBytes)
+    [InlineData(0xFFFFF00000000000, "0000000000F0FFFF")]
+    internal void TryWriteLittleEndian_ShouldBeValid(ulong mask, string expectedHexBytes)
     {
         byte[] buffer = RandomNumberGenerator.GetBytes(8);
         var value = new HciLeSetEventMaskCommand { Mask = mask };

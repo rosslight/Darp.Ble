@@ -1,8 +1,6 @@
-using Darp.BinaryObjects;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Transport;
-using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
@@ -27,8 +25,7 @@ internal sealed class HeldBackTransport(ITransportLayer controller) : ITransport
             _controller.Enqueue(packet);
             return;
         }
-        HciCommandPacket.TryReadLittleEndian(packet.ToArrayLittleEndian(), out var copy).ShouldBeTrue();
-        _heldBack.SetResult(copy);
+        _heldBack.SetResult(packet);
     }
 
     public ValueTask InitializeAsync(

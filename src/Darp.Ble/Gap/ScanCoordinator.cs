@@ -56,8 +56,6 @@ internal sealed class ScanCoordinator(
 
     public BleScanParameters Parameters { get; private set; } = new();
 
-    public ScanDropCounter DropCounter { get; } = new();
-
     public async Task<ItemQueue<IGapAdvertisement>> AddListenerAsync(
         QueueOptions queue,
         CancellationToken cancellationToken
@@ -92,7 +90,6 @@ internal sealed class ScanCoordinator(
     /// <summary> Runs on the driver's thread; allocation-free with the fixed tags </summary>
     private void CountDrop()
     {
-        DropCounter.Increment();
         Telemetry.Dropped.Add(
             1,
             new TagList { { Telemetry.BackendTag, _backend }, { Telemetry.QueueTag, "advertisements" } }

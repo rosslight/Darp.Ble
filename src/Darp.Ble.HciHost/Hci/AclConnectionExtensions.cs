@@ -27,7 +27,7 @@ internal static class AclConnectionExtensions
         where TAttPdu : IAttPdu, IBinaryWritable
     {
         ArgumentNullException.ThrowIfNull(connection);
-        activity?.SetDeconstructedTags("Response", attPdu, orderEntries: true);
+        activity?.SetDeconstructedTags("Response", attPdu);
         // Dropped once the link is down: nobody waits for it
         if (connection.DisconnectToken.IsCancellationRequested)
             return;
@@ -92,7 +92,7 @@ internal static class AclConnectionExtensions
         }
         if (connection.Logger?.IsEnabled(LogLevel.Trace) is true)
         {
-            using (connection.Logger.BeginDeconstructedScope(LogLevel.Trace, "Packet", attPdu, orderEntries: true))
+            using (connection.Logger.BeginDeconstructedScope(attPdu))
             using (connection.Logger.ForContext("PacketPayload", frame.AsSpan(4, pduLength).ToArray()))
             {
                 connection.Logger.LogAttPacketTransmission(
@@ -117,9 +117,7 @@ internal static class AclConnectionExtensions
                 or AttOpCode.ATT_READ_RSP
                 or AttOpCode.ATT_READ_BLOB_RSP
                 or AttOpCode.ATT_READ_BY_GROUP_TYPE_RSP
-                or AttOpCode.ATT_WRITE_RSP
-                or AttOpCode.ATT_PREPARE_WRITE_RSP
-                or AttOpCode.ATT_EXECUTE_WRITE_RSP;
+                or AttOpCode.ATT_WRITE_RSP;
 
     /// <summary>
     /// Queues an ATT error response for the specified request.
@@ -128,41 +126,13 @@ internal static class AclConnectionExtensions
     /// <param name="requestOpCode">The opcode of the request being rejected.</param>
     /// <param name="handle">The attribute handle associated with the error.</param>
     /// <param name="errorCode">The ATT error code to return.</param>
-    /// <param name="activity">The activity to mark as failed.</param>
     public static void EnqueueGattErrorResponse(
         this AclConnection connection,
         AttOpCode requestOpCode,
         ushort handle,
-        AttErrorCode errorCode,
-        Activity? activity
+        AttErrorCode errorCode
     )
     {
-        connection.EnqueueGattErrorResponse(exception: null, requestOpCode, handle, errorCode, activity);
-    }
-
-    /// <summary>
-    /// Queues an ATT error response and records the associated exception details.
-    /// </summary>
-    /// <param name="connection">The connection used to send the response.</param>
-    /// <param name="exception">The exception that caused the error response, if any.</param>
-    /// <param name="requestOpCode">The opcode of the request being rejected.</param>
-    /// <param name="handle">The attribute handle associated with the error.</param>
-    /// <param name="errorCode">The ATT error code to return.</param>
-    /// <param name="activity">The activity to mark as failed.</param>
-    public static void EnqueueGattErrorResponse(
-        this AclConnection connection,
-        Exception? exception,
-        AttOpCode requestOpCode,
-        ushort handle,
-        AttErrorCode errorCode,
-        Activity? activity
-    )
-    {
-        activity?.SetStatus(ActivityStatusCode.Error);
-        exception = exception is null
-            ? new HciException($"Enqueued error response because of {errorCode}")
-            : new HciException($"Enqueued error response because of {exception.Message}", exception);
-        activity?.AddException(exception);
         connection.EnqueueGattPacket(
             new AttErrorRsp
             {
@@ -170,7 +140,7 @@ internal static class AclConnectionExtensions
                 Handle = handle,
                 ErrorCode = errorCode,
             },
-            activity
+            activity: null
         );
     }
 }

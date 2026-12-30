@@ -4,7 +4,6 @@ using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Host;
-using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
@@ -54,7 +53,6 @@ internal sealed class HciDevice : IAsyncDisposable
 {
     private readonly ITransportLayer _transportLayer;
     private readonly ILoggerFactory? _loggerFactory;
-    private bool _isInitializing;
     private readonly ConcurrentDictionary<ushort, AclConnection> _connections = [];
 
     /// <summary>Gets the HCI host used to send commands and receive events.</summary>
@@ -62,7 +60,6 @@ internal sealed class HciDevice : IAsyncDisposable
 
     /// <summary>Gets the GATT server exposed by this device.</summary>
     public GattServer GattServer { get; }
-    internal ILogger? Logger { get; }
 
     internal bool IsDisposed { get; private set; }
 
@@ -98,30 +95,15 @@ internal sealed class HciDevice : IAsyncDisposable
         _loggerFactory = loggerFactory;
         Address = randomAddress;
         Settings = settings;
-        Logger = loggerFactory?.CreateLogger<HciDevice>();
         Host = new HciHost(this, transportLayer, loggerFactory?.CreateLogger<HciHost>());
-        GattServer = new GattServer(this, loggerFactory?.CreateLogger<GattServer>());
+        GattServer = new GattServer(loggerFactory?.CreateLogger<GattServer>());
     }
 
     /// <summary>Initializes the host and prepares the controller for use.</summary>
     /// <param name="token">Cancels initialization while waiting for controller responses.</param>
     /// <returns>A task that completes when the device has been initialized.</returns>
     /// <exception cref="HciCommandFailedException">The controller rejected a command the host depends on.</exception>
-    public async Task InitializeAsync(CancellationToken token)
-    {
-        if (_isInitializing)
-            throw new InvalidOperationException("Already initialized");
-        try
-        {
-            _isInitializing = true;
-            await Host.ResetAsync(token).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            _isInitializing = false;
-            throw;
-        }
-    }
+    public Task InitializeAsync(CancellationToken token) => Host.ResetAsync(token);
 
     /// <summary>Attempts to retrieve an active ACL connection by its handle.</summary>
     /// <param name="connectionHandle">The connection handle to look up.</param>
@@ -186,15 +168,10 @@ internal sealed class HciDevice : IAsyncDisposable
     public async Task<CommandOutcome> SetRandomAddressAsync(ulong randomAddress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (!_isInitializing)
-        {
-            Address = randomAddress;
-            return new CommandOutcome(HciOpCode.HCI_LE_Set_Random_Address, CommandResult.Accepted);
-        }
-        (CommandOutcome outcome, _) = await Host.RunCommandAsync<
-            HciLeSetRandomAddressCommand,
-            HciLeSetRandomAddressResult
-        >(new HciLeSetRandomAddressCommand(randomAddress), onAnswered: null, cancellationToken)
+        (CommandOutcome outcome, _) = await Host.RunCommandAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
+                new HciLeSetRandomAddressCommand(randomAddress),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (outcome.IsAccepted)
             Address = randomAddress;

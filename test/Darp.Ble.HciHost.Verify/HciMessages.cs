@@ -38,7 +38,7 @@ internal static class HciMessages
     ) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS,
-            new HciLeSetAdvertisingSetRandomAddressResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeSetExtendedAdvertisingEnableEvent(
@@ -46,13 +46,13 @@ internal static class HciMessages
     ) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
-            new HciLeSetExtendedAdvertisingEnableResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeRemoveAdvertisingSetEvent(HciCommandStatus status = HciCommandStatus.Success) =>
         HciMessage.CommandCompleteEventToHost(
             HciOpCode.HCI_LE_Remove_Advertising_Set,
-            new HciLeRemoveAdvertisingSetResult { Status = status }
+            new HciStatusResult { Status = status }
         );
 
     public static HciMessage HciLeExtendedCreateConnectionCommandStatusEvent(
@@ -82,7 +82,7 @@ internal static class HciMessages
     {
         var evt = new HciLeEnhancedConnectionCompleteV1Event
         {
-            SubEventCode = HciLeEnhancedConnectionCompleteV1Event.SubEventType,
+            SubEventCode = HciLeMetaSubEventType.HCI_LE_Enhanced_Connection_Complete_V1,
             Status = status,
             ConnectionHandle = connectionHandle,
             Role = role,
@@ -97,23 +97,6 @@ internal static class HciMessages
         };
         return HciMessage.LeEventToHost(evt);
     }
-
-    public static HciMessage HciLeReadPhyEvent(
-        ushort connectionHandle,
-        byte txPhy,
-        byte rxPhy,
-        HciCommandStatus status = HciCommandStatus.Success
-    ) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_READ_PHY,
-            new HciLeReadPhyResult
-            {
-                Status = status,
-                ConnectionHandle = connectionHandle,
-                TxPhy = txPhy,
-                RxPhy = rxPhy,
-            }
-        );
 
     public static HciMessage HciDisconnectionCompleteEvent(
         ushort connectionHandle,

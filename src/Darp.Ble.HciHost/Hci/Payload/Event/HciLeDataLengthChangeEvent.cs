@@ -8,9 +8,6 @@ namespace Darp.Ble.Hci.Payload.Event;
 internal readonly partial record struct HciLeDataLengthChangeEvent : IHciLeMetaEvent<HciLeDataLengthChangeEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_Data_Length_Change;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> Connection_Handle </summary>

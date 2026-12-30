@@ -239,6 +239,21 @@ public sealed class L2CapAssemblerTests
     }
 
     [Theory]
+    // The peer sends a frame longer than its header announces: event 2010
+    [InlineData(PacketBoundaryFlag.FirstAutoFlushable, "00004000FF", "0120050000004000FF")]
+    // A flag no controller should use: event 2011
+    [InlineData((PacketBoundaryFlag)3, "0100400001", "013005000100400001")]
+    internal void ADroppedPacket_IsLoggedWithItsBytes(PacketBoundaryFlag flag, string data, string expected)
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        var assembler = new L2CapAssembler(Handle, loggerFactory.CreateLogger<L2CapAssembler>());
+
+        assembler.OnAclPacket(Packet(flag, Convert.FromHexString(data)));
+
+        loggerFactory.Entries.ShouldHaveSingleItem().Message.ShouldEndWith($"packet {expected}");
+    }
+
+    [Theory]
     // The start fragment is too long already, and the one that continues it is
     [InlineData("00004000FF", null, "01004000AA")]
     [InlineData("0200400001", "0203", "04")]

@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Advertising_Data command is used to set the data used in advertising PDUs that have a data field
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciLeSetExtendedAdvertisingDataResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciStatusResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-d4f36cb5-f26c-d053-1034-e7a547ed6a13"/> </remarks>
 [BinaryObject]

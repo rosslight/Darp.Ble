@@ -9,9 +9,6 @@ namespace Darp.Ble.Hci.Payload.Event;
 internal readonly partial record struct HciLePhyUpdateCompleteEvent : IHciLeMetaEvent<HciLePhyUpdateCompleteEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_PHY_Update_Complete;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> The Status </summary>

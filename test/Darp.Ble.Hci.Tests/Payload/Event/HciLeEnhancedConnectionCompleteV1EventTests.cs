@@ -6,12 +6,6 @@ namespace Darp.Ble.Hci.Tests.Payload.Event;
 
 public sealed class HciLeEnhancedConnectionCompleteV1EventTests
 {
-    [Fact]
-    public void SubEventType_ShouldBeValid()
-    {
-        HciLeEnhancedConnectionCompleteV1Event.SubEventType.ShouldHaveValue(0x0A);
-    }
-
     [Theory]
     [InlineData(
         "0A0001000001AABBCCDDEEFF0000000000000000000000000600F3010A0004",

@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Advertising_Parameters command is used by the Host to set the advertising parameters
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciLeSetExtendedAdvertisingParametersResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciLeSetExtendedAdvertisingParametersResult"/>
 /// </summary>
 /// <remarks> <see href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html#UUID-5f795096-84b2-6d58-5b1d-a105ac59d821"/> </remarks>
 [BinaryObject]

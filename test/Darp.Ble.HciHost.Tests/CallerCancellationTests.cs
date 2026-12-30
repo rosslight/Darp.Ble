@@ -119,11 +119,8 @@ public sealed class CallerCancellationTests : IDisposable
         await ShouldCarryTheCallersTokenAsync(opening);
     }
 
-    private static Task<HciLeSetRandomAddressResult> SetRandomAddressAsync(
-        HciDevice device,
-        CancellationToken cancellationToken
-    ) =>
-        device.Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciLeSetRandomAddressResult>(
+    private static Task<HciStatusResult> SetRandomAddressAsync(HciDevice device, CancellationToken cancellationToken) =>
+        device.Host.QueryCommandCompletionAsync<HciLeSetRandomAddressCommand, HciStatusResult>(
             new HciLeSetRandomAddressCommand(1),
             cancellationToken
         );

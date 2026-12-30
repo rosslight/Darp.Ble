@@ -26,6 +26,7 @@ internal static class UsbPort
     /// </summary>
     /// <param name="portName">Port name (e.g. COM5)</param>
     /// <returns>The state of the port (true == open)</returns>
+    /// <remarks>Kept on purpose, although the library does not call it</remarks>
     /// <exception cref="NotSupportedException">This code was executed on an operating system which is not supported</exception>
     public static bool IsOpen(string portName)
     {

@@ -16,7 +16,7 @@ internal enum HciPacketType : byte
     /// <summary> The Hci Synchronous data packet </summary>
     HciSynchronousData = 0x03,
 
-    /// <summary> The <see cref="HciEventPacket"/> </summary>
+    /// <summary> The <see cref="HciPacketEvent"/> </summary>
     HciEvent = 0x04,
 
     /// <summary> The Hci Iso Data Packet </summary>

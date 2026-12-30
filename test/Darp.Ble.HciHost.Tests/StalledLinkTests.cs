@@ -628,7 +628,7 @@ public sealed class StalledLinkTests
             HciMessage.LeEventToHost(
                 new HciLeConnectionUpdateCompleteEvent
                 {
-                    SubEventCode = HciLeConnectionUpdateCompleteEvent.SubEventType,
+                    SubEventCode = HciLeMetaSubEventType.HCI_LE_Connection_Update_Complete,
                     Status = status,
                     ConnectionHandle = handle,
                     ConnectionInterval = interval,

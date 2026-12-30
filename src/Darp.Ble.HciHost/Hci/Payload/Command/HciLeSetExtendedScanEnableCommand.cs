@@ -7,7 +7,7 @@ namespace Darp.Ble.Hci.Payload.Command;
 
 /// <summary>
 /// The HCI_LE_Set_Extended_Scan_Enable command is used to enable or disable scanning for both legacy and extended advertising PDUs.
-/// Produces a <see cref="HciCommandCompleteEvent{TParameters}"/> with <see cref="HciSetExtendedScanEnableResult"/>
+/// Produces a <see cref="HciCommandCompleteEvent"/> with <see cref="HciStatusResult"/>
 /// </summary>
 /// <param name="Enable"> The Enable parameter determines whether scanning is enabled or disabled </param>
 /// <param name="FilterDuplicates"> The Filter_Duplicates parameter controls whether the Link Layer should filter out duplicate advertising reports </param>

@@ -9,9 +9,6 @@ internal readonly partial record struct HciLeAdvertisingSetTerminatedEvent
     : IHciLeMetaEvent<HciLeAdvertisingSetTerminatedEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_Advertising_Set_Terminated;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> The status. If 0x00, the Advertising successfully ended with a connection being created </summary>

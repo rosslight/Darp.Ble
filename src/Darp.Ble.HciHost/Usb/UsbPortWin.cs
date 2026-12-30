@@ -14,11 +14,6 @@ internal static partial class UsbPortWin
     // Flags for SetupDiGetClassDevs
     private const uint DigcfPresent = 0x00000002;
 
-    // Property to retrieve the device description
-    private const uint SpdrpDeviceDesc = 0x00000000;
-    private const uint SpdrpMfg = 0x0000000B;
-    private const uint SpdrpDevType = 0x00000010;
-
     // Constants for SetupDiOpenDevRegKey
     private const uint DicsFlagGlobal = 0x00000001;
     private const uint DiregDev = 0x00000001;
@@ -77,20 +72,7 @@ internal static partial class UsbPortWin
                     continue;
                 var vendorId = Convert.ToUInt16(idMatch.Groups["VendorId"].Value, 16);
                 var productId = Convert.ToUInt16(idMatch.Groups["ProductId"].Value, 16);
-                deviceInfoData.TryGetDeviceProperty(deviceInfoSet, SpdrpDeviceDesc, out string? deviceDescription);
-                deviceInfoData.TryGetDeviceProperty(deviceInfoSet, SpdrpDevType, out string? deviceType);
-                deviceInfoData.TryGetDeviceProperty(deviceInfoSet, SpdrpMfg, out string? manufacturerName);
-
-                yield return new UsbPortInfo
-                {
-                    Id = (uint)deviceHardwareId.GetHashCode(StringComparison.InvariantCulture),
-                    Type = deviceType ?? "n/a",
-                    VendorId = vendorId,
-                    ProductId = productId,
-                    Port = portName,
-                    Manufacturer = manufacturerName,
-                    Description = deviceDescription,
-                };
+                yield return new UsbPortInfo(vendorId, productId, portName);
             }
         }
         finally
@@ -100,41 +82,11 @@ internal static partial class UsbPortWin
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool TryGetDeviceProperty(
-        this in SpDevInfoData deviceInfoData,
-        IntPtr deviceInfoSet,
-        uint propertyIdentifier,
-        [NotNullWhen(true)] out string? deviceProperty
-    )
-    {
-        Span<char> deviceNameBuffer = stackalloc char[ReadPropertyBufferSize];
-        if (
-            SetupDiGetDeviceRegistryPropertyW(
-                deviceInfoSet,
-                in deviceInfoData,
-                propertyIdentifier,
-                out uint _,
-                deviceNameBuffer,
-                deviceNameBuffer.Length,
-                out int _
-            )
-        )
-        {
-            deviceProperty = deviceNameBuffer.ToStringNullTerminated();
-            return true;
-        }
-
-        deviceProperty = null;
-        return false;
-    }
-
-    [SupportedOSPlatform("windows")]
     private static bool TryGetRegistryStringValue(IntPtr hKey, ReadOnlySpan<char> valueName, out string entry)
     {
         Span<char> entryBuffer = stackalloc char[ReadPropertyBufferSize];
         var dataSize = (uint)entryBuffer.Length;
         int ret = RegQueryValueExW(hKey, valueName, 0, out _, entryBuffer, ref dataSize);
-        //int ret = DllImports.RegQueryValueExW(hKey, valueName, 0, out _, entryBuffer, ref dataSize);
         if (ret != 0)
         {
             entry = string.Empty;
@@ -246,21 +198,6 @@ internal static partial class UsbPortWin
         in SpDevInfoData deviceInfoData,
         Span<char> deviceInstanceId,
         int deviceInstanceIdSize,
-        out int requiredSize
-    );
-
-    /// <seealso href="https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdigetdeviceregistrypropertyw" />
-    [SupportedOSPlatform("windows")]
-    [LibraryImport("setupapi.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.UserDirectories)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetupDiGetDeviceRegistryPropertyW(
-        IntPtr deviceInfoSet,
-        in SpDevInfoData deviceInfoData,
-        uint property,
-        out uint propertyRegDataType,
-        Span<char> propertyBuffer,
-        int propertyBufferSize,
         out int requiredSize
     );
 

@@ -9,9 +9,6 @@ internal readonly partial record struct HciLeConnectionUpdateCompleteEvent
     : IHciLeMetaEvent<HciLeConnectionUpdateCompleteEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_Connection_Update_Complete;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> The Status </summary>

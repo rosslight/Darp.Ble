@@ -11,9 +11,6 @@ namespace Darp.Ble.Hci.Payload.Event;
 internal readonly partial record struct HciLeConnectionCompleteEvent : IHciLeMetaEvent<HciLeConnectionCompleteEvent>
 {
     /// <inheritdoc />
-    public static HciLeMetaSubEventType SubEventType => HciLeMetaSubEventType.HCI_LE_Connection_Complete;
-
-    /// <inheritdoc />
     public required HciLeMetaSubEventType SubEventCode { get; init; }
 
     /// <summary> The Status </summary>

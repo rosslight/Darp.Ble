@@ -29,7 +29,7 @@ internal static class HciCommands
         where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult>
     {
         (CommandOutcome outcome, TResult answer) = await device
-            .Host.RunCommandAsync<TCommand, TResult>(command, onAnswered: null, cancellationToken)
+            .Host.RunCommandAsync<TCommand, TResult>(command, cancellationToken)
             .ConfigureAwait(false);
         outcome.ThrowIfFailed(action, cancellationToken);
         return answer;

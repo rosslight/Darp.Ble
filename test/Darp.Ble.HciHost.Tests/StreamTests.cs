@@ -86,7 +86,7 @@ public sealed class StreamTests
     [Fact]
     public async Task ALoggerThatCannotBeCreated_LeavesNoStreamOpen()
     {
-        foreach (string category in (string[])["H4TransportLayer", "HciDevice"])
+        foreach (string category in (string[])["H4TransportLayer", "HciHost"])
         {
             var stream = new ControllerStream();
             var opened = 0;

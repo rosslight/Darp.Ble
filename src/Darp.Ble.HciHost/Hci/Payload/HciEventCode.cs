@@ -15,7 +15,7 @@ internal enum HciEventCode : byte
     /// <summary> The <see cref="HciDisconnectionCompleteEvent"/> </summary>
     HCI_Disconnection_Complete = 0x05,
 
-    /// <summary> The <see cref="HciCommandCompleteEvent{TParameters}"/> </summary>
+    /// <summary> The <see cref="HciCommandCompleteEvent"/> </summary>
     HCI_Command_Complete = 0x0E,
 
     /// <summary> The <see cref="HciCommandStatusEvent"/> </summary>
