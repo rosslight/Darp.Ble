@@ -226,18 +226,18 @@ internal sealed class AclPacketQueue : IDisposable
         }
         if (pending is null || handedOff is null)
         {
-            SendNow(link, frame, length, onHandOff);
-            return ValueTask.CompletedTask;
+            HciException? failure = SendNow(link, frame, length, onHandOff);
+            return failure is null ? ValueTask.CompletedTask : ValueTask.FromException(failure);
         }
         Pump();
         return new ValueTask(handedOff.Task);
     }
 
     /// <summary> Sends a one-packet frame on this thread, which took the sender's role and a buffer for it </summary>
-    private void SendNow(Link link, byte[] frame, int length, Action? onHandOff)
+    /// <returns> Why the frame did not go out; null when it did </returns>
+    private HciException? SendNow(Link link, byte[] frame, int length, Action? onHandOff)
     {
-        onHandOff?.Invoke();
-        Transmit(
+        HciException? failure = Transmit(
             link,
             new HciAclPacket(
                 link.ConnectionHandle,
@@ -245,11 +245,13 @@ internal sealed class AclPacketQueue : IDisposable
                 BroadcastFlag.PointToPoint,
                 (ushort)length,
                 frame.AsMemory(0, length)
-            )
+            ),
+            onHandOff
         );
         ArrayPool<byte>.Shared.Return(frame);
         // Frames queued meanwhile waited for this thread
         PumpAsSender();
+        return failure;
     }
 
     /// <summary> Sends a frame without waiting, e.g. an answer of this host's ATT server; dropped when its link is gone </summary>
@@ -395,9 +397,11 @@ internal sealed class AclPacketQueue : IDisposable
                 // A link that goes down meanwhile leaves the frame's bytes to this thread
                 _transmitting = frame;
             }
-            if (first)
+            HciException? failure = Transmit(link, packet, first ? frame.OnHandOff : null);
+            if (failure is not null)
+                frame.Fail(failure);
+            else if (first)
                 frame.CompleteHandOff();
-            Transmit(link, packet);
             bool returnBytes;
             lock (_lock)
             {
@@ -482,18 +486,22 @@ internal sealed class AclPacketQueue : IDisposable
     }
 
     /// <summary> Gives a packet to the transport, unless its link went down since it was taken: its handle may be another one's by now </summary>
-    private void Transmit(Link link, HciAclPacket packet)
+    /// <remarks> A hand-off that fails counts as a refused packet: the request would not know that its answer may come </remarks>
+    /// <returns> Why the packet did not go out; null when it did, or when its link went down </returns>
+    private HciException? Transmit(Link link, HciAclPacket packet, Action? onHandOff)
     {
-        if (link.IsDown)
-            return;
         try
         {
-            _transportLayer.Enqueue(packet);
+            onHandOff?.Invoke();
+            if (!link.IsDown)
+                _transportLayer.Enqueue(packet);
+            return null;
         }
         catch (Exception e)
         {
             // The host ends the links before it closes this queue, so their owners know why the frames fail
             _onTransportFailed(e);
+            return TransportGone(e);
         }
     }
 
@@ -676,7 +684,6 @@ internal sealed class AclPacketQueue : IDisposable
     internal sealed class Frame
     {
         private readonly AclPacketQueue _queue;
-        private readonly Action? _onHandOff;
         private readonly TaskCompletionSource? _handedOff;
         private CancellationTokenRegistration _registration;
         private CancellationTokenRegistration _releasedRegistration;
@@ -691,7 +698,7 @@ internal sealed class AclPacketQueue : IDisposable
         )
         {
             _queue = queue;
-            _onHandOff = onHandOff;
+            OnHandOff = onHandOff;
             _handedOff = handedOff;
             Bytes = bytes;
             Length = length;
@@ -701,6 +708,9 @@ internal sealed class AclPacketQueue : IDisposable
 
         public byte[] Bytes { get; }
         public int Length { get; }
+
+        /// <summary> Called right before the first packet goes to the transport </summary>
+        public Action? OnHandOff { get; }
 
         /// <summary> Whether the frame answers a request of the peer </summary>
         public bool IsAnswer { get; }
@@ -746,7 +756,6 @@ internal sealed class AclPacketQueue : IDisposable
         /// <summary> Outside the queue's lock: tells the caller its frame is on its way </summary>
         public void CompleteHandOff()
         {
-            _onHandOff?.Invoke();
             StopWatchingTokens();
             _handedOff?.TrySetResult();
         }

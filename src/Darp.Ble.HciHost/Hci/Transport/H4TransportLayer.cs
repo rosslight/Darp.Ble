@@ -80,33 +80,28 @@ internal sealed class H4TransportLayer : ITransportLayer
         if (Interlocked.Exchange(ref _isEnding, 1) != 0)
             return;
 
-        // The host has to learn about the failure whatever else goes wrong here: the app's logger may throw, and closing
-        // the port of a device that was unplugged may never return, so that comes last
         try
         {
+            _isStopped = true;
+            // Before the log, which takes time: the owners of the links wait for the report
+            onError(exception);
             if (exception is InvalidH4PacketTypeException invalid)
                 _logger?.LogPacketReceivingUnknownPacket((byte)invalid.Type, invalid.Remaining);
             _logger?.LogH4TransportWithError(exception, direction, exception.Message);
         }
         finally
         {
-            try
-            {
-                _isStopped = true;
-                onError(exception);
-            }
-            finally
-            {
-                // After the report: a refused packet tells the host that the transport failed too, but not why
-                _txQueue.Writer.TryComplete();
-                await CloseStreamAsync().ConfigureAwait(false);
-            }
+            // After the report: a refused packet tells the host that the transport failed too, but not why. Closing the
+            // stream of a device that was unplugged may never return, so it comes last
+            _txQueue.Writer.TryComplete();
+            await CloseStreamAsync().ConfigureAwait(false);
         }
     }
 
     /// <summary> Closes the stream, which ends its pending reads and writes </summary>
     private async ValueTask CloseStreamAsync()
     {
+        List<Exception> failures = [];
         try
         {
             await _stream.DisposeAsync().ConfigureAwait(false);
@@ -114,7 +109,7 @@ internal sealed class H4TransportLayer : ITransportLayer
 #pragma warning disable CA1031 // The stream is given up either way
         catch (Exception e)
         {
-            _logger?.LogH4StreamCloseFailed(e);
+            failures.Add(e);
         }
         try
         {
@@ -122,9 +117,12 @@ internal sealed class H4TransportLayer : ITransportLayer
         }
         catch (Exception e)
         {
-            _logger?.LogH4StreamCloseFailed(e);
+            failures.Add(e);
         }
 #pragma warning restore CA1031
+        // Last: a stream that failed to close may need the token to end its reads and writes
+        foreach (Exception failure in failures)
+            _logger?.LogH4StreamCloseFailed(failure);
     }
 
     private async Task RunTx(Task start, Action<Exception> onError)

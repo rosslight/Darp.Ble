@@ -137,7 +137,7 @@ internal sealed class RequestQueue
         {
             EndInvocation();
         }
-        // Owns the end of the operation, also after the caller gave up: telemetry first, then the turn, then the caller
+        // Owns the end of the operation, also after the caller gave up: the turn first, then telemetry, then the caller
         Task<T> finished = FinishAsync(answer, span, request, turn, registration);
         T result;
         try
@@ -146,8 +146,7 @@ internal sealed class RequestQueue
         }
         catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
         {
-            if (request.Cancel())
-                _logger.LogRequestAbandoned(_peer);
+            bool isAbandoned = request.Cancel();
             // Nobody waits for the result anymore; a failure is in the request's span and metric
             _ = finished.ContinueWith(
                 task => _ = task.Exception,
@@ -155,6 +154,8 @@ internal sealed class RequestQueue
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
+            if (isAbandoned)
+                _logger.LogRequestAbandoned(_peer);
             // The driver may have ended with its hand-off token before the wait saw the caller's
             if (e.LacksTokenOf(cancellationToken))
                 throw e.WithToken(cancellationToken);
@@ -186,15 +187,15 @@ internal sealed class RequestQueue
     )
     {
         Activity? previous = Activity.Current;
-        var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
         try
         {
+            var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
             return RunCommandCore(span, driver, value, cancellationToken);
         }
         finally
         {
             // This method is not async, so the span must not stay current for the caller
-            if (span.Activity is not null)
+            if (!ReferenceEquals(Activity.Current, previous))
                 Activity.Current = previous;
         }
     }
@@ -417,7 +418,7 @@ internal sealed class RequestQueue
             throw error;
     }
 
-    /// <summary> Waits for the driver's task, then ends the request's span and gives up its turn, before the caller learns the result </summary>
+    /// <summary> Waits for the driver's task, then gives up the request's turn and ends its span, before the caller learns the result </summary>
     private async Task<T> FinishAsync<T>(
         Task<T> answer,
         Span span,
@@ -443,9 +444,21 @@ internal sealed class RequestQueue
                 : request.IsAbandoned || error is OperationCanceledException ? Telemetry.Cancelled
                 : error is null ? Telemetry.Success
                 : Telemetry.OutcomeOf(error);
-            End(span, outcome, error);
             await registration.DisposeAsync().ConfigureAwait(false);
-            Complete(request, turn);
+            request.Complete();
+            OnTransactionAnswered(request);
+            Leave(turn);
+            try
+            {
+                if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
+                    _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
+                End(span, outcome, error);
+            }
+            finally
+            {
+                // Last: disposal waits for this, and nothing is reported after it
+                EndOperation();
+            }
         }
     }
 
@@ -539,8 +552,15 @@ internal sealed class RequestQueue
         }
     }
 
-    /// <summary> An operation ended: it leaves the send order and gives up the ATT slot </summary>
+    /// <summary> An operation ended, and nothing is left to report before disposal goes on </summary>
     private void Finish(Turn turn)
+    {
+        Leave(turn);
+        EndOperation();
+    }
+
+    /// <summary> The operation leaves the send order and gives up the ATT slot, so the next one can run. Disposal still waits for it </summary>
+    private void Leave(Turn turn)
     {
         lock (_lock)
         {
@@ -548,9 +568,14 @@ internal sealed class RequestQueue
                 _sending = null;
             if (ReferenceEquals(_slotOwner, turn))
                 _slotOwner = null;
-            OperationEnded();
         }
         Dispatch();
+    }
+
+    private void EndOperation()
+    {
+        lock (_lock)
+            OperationEnded();
     }
 
     /// <summary> Called under <see cref="_lock"/> </summary>
@@ -574,15 +599,6 @@ internal sealed class RequestQueue
     private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
         await send(request).ConfigureAwait(false);
 
-    private void Complete(GattRequest request, Turn turn)
-    {
-        request.Complete();
-        OnTransactionAnswered(request);
-        if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
-            _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
-        Finish(turn);
-    }
-
     private void OnTimer()
     {
         lock (_lock)
@@ -598,8 +614,9 @@ internal sealed class RequestQueue
             }
             _transaction = null;
         }
-        _logger.LogAttTimeout(_peer);
+        // First: this timer does not fire again, so nothing else would end the link
         _end(new DisconnectInfo(DisconnectReason.AttTimeout));
+        _logger.LogAttTimeout(_peer);
     }
 
     private BleDisconnectedException Disconnected(Exception? innerException)

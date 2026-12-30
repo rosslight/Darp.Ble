@@ -280,6 +280,39 @@ public sealed class FlowControlTests
         failures.ShouldBe(1);
     }
 
+    /// <summary> The request would not know that an answer to it may come, so its packet does not go out </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHandOffThatFails_FailsItsSend_AndEndsTheTransportsUse(bool isQueued)
+    {
+        await using var controller = new FakeController();
+        await using var device = new HciDevice(controller, 0, HciSettings.Default, TimeProvider.System, null);
+        await device.InitializeAsync(Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(0x0001));
+        device.TryGetConnection(0x0001, out AclConnection? link).ShouldBeTrue();
+        List<Exception> failures = [];
+        device.Host.TransportFailed += (_, args) => failures.Add(args.Exception);
+        controller.CompletePacketsAutomatically = false;
+        for (byte i = 0; isQueued && i < 3; i++)
+            await link.SendGattPacketAsync(Command(i), onHandOff: null, Token);
+        int sentBefore = controller.AclPackets.Count;
+        var cause = new InvalidOperationException("The app's clock failed");
+
+        Task failing = SendAsync(Command(4), () => throw cause);
+        if (isQueued)
+            await controller.CompletePacketsAsync(0x0001);
+
+        (await Should.ThrowAsync<HciException>(() => failing.WithWatchdog())).InnerException.ShouldBeSameAs(cause);
+        // Fails instead of waiting for the first one
+        await Should.ThrowAsync<HciException>(() => SendAsync(Command(5), onHandOff: null).WithWatchdog());
+        failures.ShouldBe([cause]);
+        controller.AclPackets.Count.ShouldBe(sentBefore);
+
+        async Task SendAsync(AttWriteCmd command, Action? onHandOff) =>
+            await link.SendGattPacketAsync(command, onHandOff, Token);
+    }
+
     private static AttWriteCmd Command(byte value) => new() { Handle = 0x0003, Value = new[] { value } };
 
     [Fact]

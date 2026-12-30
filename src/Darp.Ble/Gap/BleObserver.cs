@@ -133,7 +133,7 @@ public sealed class BleObserver
     /// <summary> Stops the radio scan while the adapter connects; scans stay registered </summary>
     internal Task PauseAsync(CancellationToken cancellationToken) => _coordinator.PauseAsync(cancellationToken);
 
-    /// <summary> Ends one pause; never throws, failures end the scans </summary>
+    /// <summary> Ends one pause; throws only what a logger throws, as failures end the scans </summary>
     internal Task ResumeAsync() => _coordinator.ResumeAsync();
 
     private async Task<bool> WaitForAdvertisementsAsync(

@@ -242,27 +242,14 @@ public sealed class L2CapAssemblerTests
     // The start fragment is too long already, and the one that continues it is
     [InlineData("00004000FF", null, "01004000AA")]
     [InlineData("0200400001", "0203", "04")]
-    public void AFrameThatIsTooLong_IsDroppedWithWhatContinuesIt_AlsoWhenLoggingThrows(
-        string first,
-        string? second,
-        string continuation
-    )
+    public void AFrameThatIsTooLong_IsDroppedWithWhatContinuesIt(string first, string? second, string continuation)
     {
-        using var loggerFactory = new RecordingLoggerFactory(throwOnLog: true);
-        var assembler = new L2CapAssembler(Handle, loggerFactory.CreateLogger<L2CapAssembler>());
-        assembler.Subscribe(_received);
         HciAclPacket start = Packet(PacketBoundaryFlag.FirstAutoFlushable, Convert.FromHexString(first));
 
-        // The drop is logged, and so is the continuation that then belongs to no frame
-        Should.Throw<InvalidOperationException>(() =>
-        {
-            assembler.OnAclPacket(start);
-            if (second is not null)
-                assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(second)));
-        });
-        Should.Throw<InvalidOperationException>(() =>
-            assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(continuation)))
-        );
+        _assembler.OnAclPacket(start);
+        if (second is not null)
+            _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(second)));
+        _assembler.OnAclPacket(Packet(PacketBoundaryFlag.ContinuingFragment, Convert.FromHexString(continuation)));
 
         _received.Pdus.ShouldBeEmpty();
     }

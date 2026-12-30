@@ -53,6 +53,9 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     // Whether this connection counts in darp.ble.connection.count; set when it is handed out
     private bool _counted;
 
+    // Whether the end was logged and counted: taking the link down again must not repeat it
+    private bool _isEndReported;
+
     internal ConnectedPeripheral(
         BleCentral central,
         BleAddress address,
@@ -334,9 +337,8 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         if (!isFirst)
             return attempt;
         // A lost link is down already: code that catches the failures below sees the end everywhere
-        var steps = new DisposalSteps();
         if (!takeLinkDown)
-            steps.Run(() => OnLinkDown(info));
+            _disconnected.TrySetResult(info);
         // Requests fail with this end from now on; the ones running end with the driver
         _requests.Close(info);
         // Streams deliver what they queued, then end the same way
@@ -346,7 +348,6 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         foreach (NotificationChannel channel in channels)
             channel.End(info);
         _endedForApp.SetResult(info);
-        steps.ThrowIfAnyFailed();
         return attempt;
     }
 
@@ -354,6 +355,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     private async Task TeardownAsync(LinkTakeDown takeDown)
     {
         DisconnectInfo info = await _endedForApp.Task.ConfigureAwait(false);
+        Exception? failure = null;
         try
         {
             await _requests.WhenHandOffsEnded.ConfigureAwait(false);
@@ -363,32 +365,29 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         {
             // The connection is over either way; DisconnectAsync reports the failure unless the link was down already
             takeDown.Fail(e);
-            _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(e));
+            failure = e;
         }
-        finally
-        {
-            await _requests.DrainAsync().ConfigureAwait(false);
-            // The connection ends for the app also when the link stays up
-            if (!_disconnected.Task.IsCompleted)
-                OnLinkDown(info);
-        }
+        await _requests.DrainAsync().ConfigureAwait(false);
+        // The connection ends for the app also when the link stays up
+        _disconnected.TrySetResult(info);
+        if (failure is not null)
+            _logger.LogConnectionCleanupFailed(_peer, _diagnostics.Exception(failure));
+        ReportEnd(info);
     }
 
-    /// <summary> The link is down, or the driver failed to take it down: the connection no longer counts as open and leaves the central's connections </summary>
-    private void OnLinkDown(DisconnectInfo info)
+    /// <summary> The connection no longer counts as open. Reported once, after everybody who waits for the end learned of it, and before disposal goes on </summary>
+    private void ReportEnd(DisconnectInfo info)
     {
         bool counted;
         lock (_lock)
+        {
+            if (_isEndReported)
+                return;
+            _isEndReported = true;
             counted = _counted;
-        try
-        {
-            if (counted)
-                Telemetry.Connections.Add(-1, Tags());
-            _logger.LogDisconnected(_peer, info.Reason);
         }
-        finally
-        {
-            _disconnected.TrySetResult(info);
-        }
+        if (counted)
+            Telemetry.Connections.Add(-1, Tags());
+        _logger.LogDisconnected(_peer, info.Reason);
     }
 }

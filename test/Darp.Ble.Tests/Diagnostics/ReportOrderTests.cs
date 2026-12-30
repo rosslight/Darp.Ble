@@ -1,0 +1,398 @@
+using System.Diagnostics;
+using Darp.Ble.Connections;
+using Darp.Ble.Data;
+using Darp.Ble.Diagnostics;
+using Darp.Ble.Gap;
+using Darp.Ble.Gatt;
+using Darp.Ble.Mock;
+using Darp.Ble.Testing;
+using Darp.Ble.Tests.Advertising;
+using Darp.Ble.Tests.Connections;
+using Darp.Ble.Tests.Lifecycle;
+using Darp.Ble.Tests.Scanning;
+using Microsoft.Extensions.Time.Testing;
+using Shouldly;
+
+namespace Darp.Ble.Tests.Diagnostics;
+
+/// <summary>
+/// The library changes its state, wakes who waits, and only then logs and measures. A log or a listener that throws shows
+/// the order: nobody waits forever, and no radio, link or port stays behind
+/// </summary>
+[Collection(TelemetryCollection.Name)]
+public sealed class ReportOrderTests
+{
+    private static readonly BleAddress Address = new(BleAddressType.Public, (UInt48)0x01);
+
+    private readonly FakeTimeProvider _time = new();
+    private readonly TestCentralDriver _central = new();
+    private readonly TestObserverDriver _observer = new();
+    private readonly TestBroadcasterDriver _broadcaster = new();
+    private int _logFailures;
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task AttTimeout_EndsTheConnectionAndItsRequest()
+    {
+        await using BleAdapter adapter = await OpenAsync("AttTimeout");
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        Task discovering = connection.DiscoverServicesAsync(Token);
+        (await link.NextRequestAsync(Token)).Send();
+
+        Should.Throw<InvalidOperationException>(() => _time.Advance(TimeSpan.FromSeconds(30)));
+
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.AttTimeout);
+        await Should.ThrowAsync<BleDisconnectedException>(() => discovering.WithWatchdog());
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanFailed_EndsTheScanWhoseRadioDidNotStartAgain()
+    {
+        await using BleAdapter adapter = await OpenAsync("ScanFailed");
+        ScanSession scan = await StartScanAsync(adapter);
+        _observer.StartFailure = new BleException("The radio does not start");
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapter.Central.ConnectAsync(Address, cancellationToken: Token).WithWatchdog()
+        );
+
+        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
+        // The link had come up already, and the caller never got it
+        (await _central.Connection).DisposeCount.ShouldBe(1);
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanStarted_StopsTheRadioOfTheScanThatFailed()
+    {
+        await using BleAdapter adapter = await OpenAsync("ScanStarted");
+        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
+            .Observer.ScanAsync(Token)
+            .GetAsyncEnumerator(Token);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => scan.MoveNextAsync().AsTask().WithWatchdog());
+
+        _observer.IsScanning.ShouldBeFalse();
+        _observer.StopCount.ShouldBe(1);
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanSettingsRefused_LetsTheScansGoOnWithTheEarlierOnes()
+    {
+        await using BleAdapter adapter = await OpenAsync("ScanSettingsRefused");
+        await using ScanSession scan = await StartScanAsync(adapter);
+        BleScanParameters refused = adapter.Observer.Parameters with { ScanInterval = TimeSpan.FromMilliseconds(500) };
+        _observer.RefusedSettings = refused;
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapter.Observer.ConfigureAsync(refused, Token).WithWatchdog()
+        );
+
+        _observer.Report(TestAdvertisements.Get(1));
+        (await scan.TakeAsync(1).WithWatchdog()).ShouldHaveSingleItem();
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ScanFailed_EndsTheScansThatCannotGoOnWithTheEarlierSettings()
+    {
+        await using BleAdapter adapter = await OpenAsync("ScanFailed");
+        ScanSession scan = await StartScanAsync(adapter);
+        _observer.StartFailure = new BleException("The radio does not start");
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapter.Observer.ConfigureAsync(new BleScanParameters { ScanType = ScanType.Active }, Token).WithWatchdog()
+        );
+
+        // Only now: a scan that waits logs its end as well, and could take the one failure of the log
+        await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().WithWatchdog());
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task AdvertisingNotResumed_LetsTheSetStartAgain()
+    {
+        await using BleAdapter adapter = await OpenAsync("AdvertisingNotResumed");
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: true,
+            cancellationToken: Token
+        );
+        TestAdvertisingSetDriver driver = _broadcaster.Sets.ShouldHaveSingleItem();
+        // Neither the change nor the way back gets the set on air
+        _broadcaster.Failing.Add("start");
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token).WithWatchdog()
+        );
+        _logFailures.ShouldBe(1);
+        _broadcaster.Failing.Clear();
+
+        await Watchdog.UntilAsync(
+            () => driver.Calls.Count(call => call is "start") == 2,
+            () => _time.Advance(TimeSpan.FromSeconds(1))
+        );
+    }
+
+    [Fact]
+    public async Task RequestDuration_LetsTheNextRequestRun()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        using (ListenerFault fault = ListenerFault.OnMeasure("darp.ble.gatt.client.request.duration"))
+        {
+            Task first = connection.DiscoverServicesAsync(Token);
+            (await link.NextRequestAsync(Token)).Complete();
+            await Record.ExceptionAsync(() => first.WithWatchdog());
+            fault.Count.ShouldBe(1);
+        }
+
+        Task second = connection.DiscoverServicesAsync(Token);
+
+        (await link.NextRequestAsync(Token).AsTask().WithWatchdog()).Complete();
+        await second.WithWatchdog();
+    }
+
+    [Fact]
+    public async Task ConnectionCount_EndsTheConnectionOfALostLink()
+    {
+        await using BleAdapter adapter = await OpenAsync();
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        // Waits for its turn behind the first
+        Task running = connection.DiscoverServicesAsync(Token);
+        Task waiting = connection.DiscoverServicesAsync(Token);
+        PendingRequest request = await link.NextRequestAsync(Token);
+        using ListenerFault fault = ListenerFault.OnMeasure("darp.ble.connection.count");
+
+        link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+
+        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LinkLost);
+        await Should.ThrowAsync<BleDisconnectedException>(() => waiting.WithWatchdog());
+        request.Fail(new BleException("The link is gone"));
+        await Should.ThrowAsync<BleDisconnectedException>(() => running.WithWatchdog());
+        await Watchdog.UntilAsync(() => fault.Count is 1);
+    }
+
+    /// <summary> The app may release its telemetry once the adapter is disposed. The listener is held only to fix the order </summary>
+    [Theory]
+    [InlineData("span")]
+    [InlineData("log")]
+    public async Task DisposingTheAdapter_WaitsForTheLastReports(string held)
+    {
+        using var release = new ManualResetEventSlim();
+        var reporting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => string.Equals(source.Name, BleTelemetry.SourceName, StringComparison.Ordinal),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (held is "span" && activity.OperationName is "Discover services")
+                    Hold();
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Central = _central, Observer = _observer },
+            entry =>
+            {
+                if (held is "log" && entry.EventId.Name is "Disconnected")
+                    Hold();
+            }
+        );
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+        TestConnectionDriver link = await _central.Connection;
+        Task request = connection.DiscoverServicesAsync(Token);
+        PendingRequest pending = await link.NextRequestAsync(Token);
+        Task ending = Task.Run(
+            () =>
+            {
+                if (held is "log")
+                    link.Sink.OnDisconnected(new DisconnectInfo(DisconnectReason.LinkLost));
+                pending.Fail(new BleException("The link is gone"));
+            },
+            Token
+        );
+        await reporting.Task.WithWatchdog();
+
+        Task disposing = adapter.DisposeAsync().AsTask();
+
+        await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromMilliseconds(500), Token));
+        bool wasDisposed = disposing.IsCompleted;
+        release.Set();
+        await disposing.WithWatchdog();
+        await ending.WithWatchdog();
+        await Should.ThrowAsync<BleException>(() => request.WithWatchdog());
+        wasDisposed.ShouldBeFalse();
+
+        void Hold()
+        {
+            reporting.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionCleanupFailed_EndsTheConnection()
+    {
+        var central = new TestCentralDriver { FailingDisposals = 1 };
+        await using BleAdapter adapter = await OpenAsync(
+            new TestAdapterDriver { Central = central, Observer = _observer },
+            "ConnectionCleanupFailed"
+        );
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(Address, cancellationToken: Token);
+
+        await Should.ThrowAsync<BleException>(() => connection.DisconnectAsync(Token).WithWatchdog());
+
+        await connection.Disconnected.WithWatchdog();
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ConnectFailed_LetsTheScansGoOn()
+    {
+        await using BleAdapter adapter = await OpenAsync("ConnectFailed");
+        await using ScanSession scan = await StartScanAsync(adapter);
+        _central.HoldConnect = new TaskCompletionSource();
+        _central.HoldConnect.SetException(new BleConnectException(BleConnectErrorKind.Unreachable, "Out of range"));
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            adapter.Central.ConnectAsync(Address, cancellationToken: Token).WithWatchdog()
+        );
+
+        _observer.IsScanning.ShouldBeTrue();
+        _logFailures.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ConnectSpan_DoesNotStart_OnAClosedAdapter()
+    {
+        BleAdapter adapter = await OpenAsync();
+        await adapter.DisposeAsync();
+        using ListenerFault fault = ListenerFault.OnSpan("Connect", atStart: true);
+
+        await Should.ThrowAsync<ObjectDisposedException>(() =>
+            adapter.Central.ConnectAsync(Address, cancellationToken: Token)
+        );
+
+        fault.Count.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectSpan_LetsTheAdapterClose(bool atStart)
+    {
+        BleAdapter adapter = await OpenAsync();
+        using (ListenerFault fault = ListenerFault.OnSpan("Connect", atStart))
+        {
+            (
+                await Should.ThrowAsync<InvalidOperationException>(() =>
+                    adapter.Central.ConnectAsync(Address, cancellationToken: Token).WithWatchdog()
+                )
+            ).ShouldBeSameAs(fault.Failure);
+        }
+
+        // At its end the span fails a call that took effect: the app finds the connection in the list
+        adapter.Central.Connections.Count.ShouldBe(atStart ? 0 : 1);
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        adapter.Central.Connections.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task OpenSpan_ReleasesTheDriver()
+    {
+        var driver = new TestAdapterDriver();
+        using ListenerFault fault = ListenerFault.OnSpan("Open adapter {Backend}", atStart: false);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => OpenAsync(driver).WithWatchdog());
+
+        fault.Count.ShouldBe(1);
+        driver.DisposeCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandlerSpan_LetsTheCentralsNextRequestRun(bool atStart)
+    {
+        await using BleAdapter adapter = await OpenWithServiceAsync();
+        IGapAdvertisement host = await adapter.Observer.ScanAsync(Token).FirstAsync(Token);
+        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(host.Address, cancellationToken: Token);
+        RemoteGattService service = await connection.DiscoverServiceAsync(BleUuid.FromUInt16(0x180F), Token);
+        RemoteGattCharacteristic level = (await service.DiscoverCharacteristicsAsync(Token)).ShouldHaveSingleItem();
+        using (ListenerFault fault = ListenerFault.OnSpan("Handle {Operation} {Uuid}", atStart))
+        {
+            await Record.ExceptionAsync(() => level.ReadAsync(Token).WithWatchdog());
+            fault.Count.ShouldBe(1);
+        }
+
+        (await level.ReadAsync(Token).WithWatchdog()).ShouldBe([1]);
+    }
+
+    private Task<ScanSession> StartScanAsync(BleAdapter adapter) =>
+        ScanSession.StartAsync(adapter.Observer.ScanAsync(Token), _observer, TestAdvertisements.Get(0));
+
+    /// <summary> Opens an adapter whose logger throws the first time it gets the event </summary>
+    private Task<BleAdapter> OpenAsync(string? failingEvent = null) =>
+        OpenAsync(
+            new TestAdapterDriver
+            {
+                Central = _central,
+                Observer = _observer,
+                Broadcaster = _broadcaster,
+            },
+            failingEvent
+        );
+
+    private Task<BleAdapter> OpenAsync(TestAdapterDriver driver, string? failingEvent = null) =>
+        OpenAsync(driver, entry =>
+        {
+            if (
+                string.Equals(entry.EventId.Name, failingEvent, StringComparison.Ordinal)
+                && Interlocked.CompareExchange(ref _logFailures, 1, 0) == 0
+            )
+            {
+                throw new InvalidOperationException("Logging failed");
+            }
+        });
+
+    private async Task<BleAdapter> OpenAsync(TestAdapterDriver driver, Action<RecordingLoggerFactory.Entry> onLog)
+    {
+        var logs = new RecordingLoggerFactory(onLog);
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), logs, _time);
+        return await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+    }
+
+    private static async Task<BleAdapter> OpenWithServiceAsync()
+    {
+        var manager = new BleManager(builder =>
+            builder.AddMock(mock =>
+                mock.AddPeripheral(
+                    async (peripheral, _) =>
+                    {
+                        var service = new LocalGattServiceBuilder(BleUuid.FromUInt16(0x180F));
+                        service.AddCharacteristic(BleUuid.FromUInt16(0x2A19), GattProperty.Read, onRead: (_, _) =>
+                            ValueTask.FromResult<byte[]>([1])
+                        );
+                        await peripheral.Peripheral.AddServiceAsync(service, Token);
+                        await peripheral.Broadcaster.StartAdvertisingAsync(
+                            AdvertisingData.Empty,
+                            TimeSpan.FromMilliseconds(100),
+                            cancellationToken: Token
+                        );
+                    },
+                    "Host"
+                )
+            )
+        );
+        return await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+    }
+}

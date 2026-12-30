@@ -3,15 +3,11 @@ using Microsoft.Extensions.Logging;
 namespace Darp.Ble.Testing;
 
 /// <summary>
-/// Records every log entry; optionally fails every write to test what happens when logging throws, or runs a callback
-/// for each entry, so a test can act at the moment the library logs something
+/// Records every log entry; optionally runs a callback for each entry, so a test can act at the moment the library logs
+/// something
 /// </summary>
-internal sealed class RecordingLoggerFactory(
-    bool throwOnLog = false,
-    Action<RecordingLoggerFactory.Entry>? onLog = null
-) : ILoggerFactory
+internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry>? onLog = null) : ILoggerFactory
 {
-    private readonly bool _throwOnLog = throwOnLog;
     private readonly Action<Entry>? _onLog = onLog;
 
     public sealed record Entry(string Category, LogLevel Level, EventId EventId, Exception? Exception, string Message);
@@ -47,8 +43,6 @@ internal sealed class RecordingLoggerFactory(
             Func<TState, Exception?, string> formatter
         )
         {
-            if (_factory._throwOnLog)
-                throw new InvalidOperationException("Logging failed");
             var entry = new Entry(_category, logLevel, eventId, exception, formatter(state, exception));
             lock (_factory._entries)
                 _factory._entries.Add(entry);

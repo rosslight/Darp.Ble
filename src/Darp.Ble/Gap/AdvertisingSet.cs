@@ -519,8 +519,8 @@ public sealed class AdvertisingSet : IAsyncDisposable
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
         catch (Exception e)
         {
-            _logger.LogAdvertisingNotResumed(RandomAddress, e);
             BeginRestart();
+            _logger.LogAdvertisingNotResumed(RandomAddress, e);
         }
     }
 

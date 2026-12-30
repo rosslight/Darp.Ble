@@ -120,7 +120,7 @@ internal sealed class LinkTakeDown
         }
         finally
         {
-            // Whatever failed, e.g. the app's logger: disposal waits for this
+            // Whatever failed: disposal waits for this
             Exception? failure;
             lock (_lock)
             {
