@@ -20,11 +20,12 @@ internal sealed class WinRTRemoteService(WinRTConnectionDriver connection, GattD
     /// <summary> One Windows call; Windows reads the pages itself, so an abandoned request cannot stop between them </summary>
     public async Task<IReadOnlyList<IRemoteCharacteristicDriver>> DiscoverCharacteristicsAsync(GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattCharacteristicsResult result = await NativeCall
             .RunAsync(request, () => _service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached))
             .ConfigureAwait(false);
         _connection.ThrowIfFailed(result.Status, result.ProtocolError, "discover characteristics");
-        return _connection.WrapCharacteristics(result.Characteristics);
+        return _connection.WrapCharacteristics(this, result.Characteristics);
     }
 
     public void Dispose() => _service.Dispose();

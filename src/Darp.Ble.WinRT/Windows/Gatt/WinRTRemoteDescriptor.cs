@@ -17,6 +17,7 @@ internal sealed class WinRTRemoteDescriptor(WinRTConnectionDriver connection, Ga
 
     public async Task<byte[]> ReadAsync(GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattReadResult result = await NativeCall
             .RunAsync(request, () => _descriptor.ReadValueAsync(BluetoothCacheMode.Uncached))
             .ConfigureAwait(false);
@@ -26,6 +27,7 @@ internal sealed class WinRTRemoteDescriptor(WinRTConnectionDriver connection, Ga
 
     public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
     {
+        _connection.ThrowIfGone(this, Uuid);
         GattWriteResult result = await NativeCall
             .RunAsync(request, () => _descriptor.WriteValueWithResultAsync(value.ToArray().AsBuffer()))
             .ConfigureAwait(false);
