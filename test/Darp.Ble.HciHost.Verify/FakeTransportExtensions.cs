@@ -1,0 +1,27 @@
+using Darp.Ble.Hci;
+using Darp.Ble.Hci.Transport;
+
+namespace Darp.Ble.HciHost.Verify;
+
+/// <summary> Adds adapters on transports without a byte stream </summary>
+internal static class FakeTransportExtensions
+{
+    /// <summary> Adds an adapter that gets the same transport for each opening </summary>
+    public static BleManagerBuilder AddHciHost(
+        this BleManagerBuilder builder,
+        ITransportLayer transport,
+        Action<HciHostOptions>? configure = null
+    )
+    {
+        var options = new HciHostOptions();
+        configure?.Invoke(options);
+        var source = new HciHostAdapterSource(
+            options.Name,
+            (_, _) => ValueTask.FromResult(transport),
+            options.RandomAddress,
+            new HciSettings { CommandTimeout = options.CommandTimeout },
+            options.IncludeGattService
+        );
+        return builder.AddBackend(new HciHostBackend(() => [source]));
+    }
+}

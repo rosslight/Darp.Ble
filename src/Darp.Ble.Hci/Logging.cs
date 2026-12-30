@@ -93,6 +93,14 @@ internal static partial class Logging
     public static partial void LogH4TransportDisposed(this ILogger logger);
 
     [LoggerMessage(
+        EventId = 2014,
+        EventName = "H4StreamCloseFailed",
+        Level = LogLevel.Warning,
+        Message = "H4Transport: Closing the stream failed"
+    )]
+    public static partial void LogH4StreamCloseFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
         EventId = 2005,
         EventName = "PacketTransmission",
         Level = LogLevel.Trace,

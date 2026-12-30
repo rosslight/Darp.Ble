@@ -77,9 +77,7 @@ public sealed class ClosingTests
         // Long compared with the steps of the time, so a busy machine does not count as another timeout
         TimeSpan timeout = TimeSpan.FromSeconds(20);
         await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, options =>
-            options.Settings = new HciSettings { CommandTimeout = timeout }
-        );
+        BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, options => options.CommandTimeout = timeout);
         await ConnectBothRolesAsync(adapter, controller);
         for (var i = 0; i < 3; i++)
         {

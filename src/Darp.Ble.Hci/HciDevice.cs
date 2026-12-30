@@ -192,7 +192,14 @@ public sealed class HciDevice : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         IsDisposed = true;
-        Host.StopWatchingLinks();
-        await _transportLayer.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            Host.StopWatchingLinks();
+        }
+        finally
+        {
+            // Also when the app's clock throws, or the connection to the controller would stay open
+            await _transportLayer.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

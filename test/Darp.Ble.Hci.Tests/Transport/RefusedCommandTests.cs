@@ -20,7 +20,7 @@ public sealed class RefusedCommandTests
     public async Task ACommandThatCannotBeEncoded_FailsAlone_AndTheNextOneIsAnswered()
     {
         var port = new MinimalController();
-        await using var transport = new H4TransportLayer(() => port, port.Dispose, null);
+        await using var transport = new H4TransportLayer(port, null);
         HciSettings settings = HciSettings.Default with { CommandTimeout = TimeSpan.FromSeconds(2) };
         // No logger: the log of a command encodes it too, and would fail before the transport gets it
         await using var device = new HciDevice(transport, 0xC0FFEEC0FFEE, settings, TimeProvider.System, null);

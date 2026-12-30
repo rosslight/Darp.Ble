@@ -9,8 +9,12 @@ public sealed class SerialHciHostOptions
     /// <summary> The random address every adapter starts with; a new random static address per adapter when null </summary>
     public BleAddress? RandomAddress { get; set; }
 
-    /// <summary> Timeouts of the HCI layer </summary>
-    public HciSettings Settings { get; set; } = HciSettings.Default;
+    /// <summary> How long the controller may take to answer a command, including the wait for its turn; 5 s by default </summary>
+    /// <remarks>
+    /// Has to be more than zero and at most 30 days. A command may take longer when an earlier one of the same kind got no
+    /// answer: it is held back up to one and a half times as long, which does not count
+    /// </remarks>
+    public TimeSpan CommandTimeout { get; set; } = HciSettings.Default.CommandTimeout;
 
     /// <summary> Whether the adapter serves the GATT service with Service Changed and Database Hash; true by default </summary>
     /// <remarks> Without it, centrals cannot learn that services changed, as with devices that do not serve it </remarks>

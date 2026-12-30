@@ -1672,7 +1672,7 @@ Darp.Ble.Hci.Payload.Result.InlineBitField64.InlineBitField64() -> void
 Darp.Ble.Hci.Transport.H4TransportLayer
 Darp.Ble.Hci.Transport.H4TransportLayer.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Darp.Ble.Hci.Transport.H4TransportLayer.Enqueue(Darp.Ble.Hci.Package.IHciPacket! packet) -> void
-Darp.Ble.Hci.Transport.H4TransportLayer.H4TransportLayer(string! portName, Microsoft.Extensions.Logging.ILogger<Darp.Ble.Hci.Transport.H4TransportLayer!>? logger) -> void
+Darp.Ble.Hci.Transport.H4TransportLayer.H4TransportLayer(System.IO.Stream! stream, Microsoft.Extensions.Logging.ILogger<Darp.Ble.Hci.Transport.H4TransportLayer!>? logger) -> void
 Darp.Ble.Hci.Transport.H4TransportLayer.InitializeAsync(System.Action<Darp.Ble.Hci.Transport.HciPacket>! onReceived, System.Action<System.Exception!>! onError, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
 Darp.Ble.Hci.Transport.HciPacket
 Darp.Ble.Hci.Transport.HciPacket.HciPacket() -> void

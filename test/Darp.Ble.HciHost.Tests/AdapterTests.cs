@@ -265,6 +265,35 @@ public sealed class AdapterTests
         exception.InnerException.ShouldBeOfType<TimeoutException>();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellingWhileACommandIsUnanswered_EndsTheOpeningAsCancelled_OnceTheCommandEnded(bool isAnswered)
+    {
+        // The last command of the setup, so no later one notices the cancellation
+        const HciOpCode last = HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets;
+        await using var controller = new FakeController();
+        controller.Hold(last);
+        var time = new FakeTimeProvider();
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        IReadOnlyList<BleAdapterInfo> adapters = await HciAdapter
+            .Manager(controller, time)
+            .EnumerateAdaptersAsync(Token);
+        Task<BleAdapter> opening = adapters[0].OpenAsync(source.Token);
+        await controller.WaitForCommandAsync(last);
+
+        await source.CancelAsync();
+        await Task.Delay(50, Token);
+        opening.IsCompleted.ShouldBeFalse();
+        if (isAnswered)
+            await controller.PushAsync(HciMessage.CommandCompleteEventToHost("013B200004"));
+        else
+            time.Advance(TimeSpan.FromSeconds(5));
+
+        (await Should.ThrowAsync<OperationCanceledException>(opening)).CancellationToken.ShouldBe(source.Token);
+        controller.IsClosed.ShouldBeTrue();
+    }
+
     /// <summary> A transport that works until it is closed </summary>
     private sealed class UnclosableTransport(ITransportLayer transport, Exception failure) : ITransportLayer
     {

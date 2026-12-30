@@ -68,6 +68,8 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
                 HciLeReadNumberOfSupportedAdvertisingSetsResult
             >(default, "read the number of advertising sets", cancellationToken)
             .ConfigureAwait(false);
+        // A command that was sent is awaited, so the caller may have given up meanwhile
+        cancellationToken.ThrowIfCancellationRequested();
         return new HciHostAdapterDriver(
             device,
             includeGattService,
