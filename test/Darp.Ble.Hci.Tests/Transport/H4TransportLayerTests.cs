@@ -1,3 +1,4 @@
+using System.Buffers;
 using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Command;
@@ -9,7 +10,7 @@ using Shouldly;
 
 namespace Darp.Ble.Hci.Tests.Transport;
 
-/// <summary> A failure of the transport, which its host has to learn about: nothing else tells that no answer will come </summary>
+/// <summary> What the host has to learn about, as nothing else tells that no answer will come: failures and packets not taken </summary>
 public sealed class H4TransportLayerTests
 {
     private const string H4TransportWithError = nameof(H4TransportWithError);
@@ -149,6 +150,79 @@ public sealed class H4TransportLayerTests
         await failed.Task.WaitAsync(Watchdog, Token);
     }
 
+    [Fact]
+    public async Task APacketThatCannotBeEncoded_IsRefused_AndReturnsItsArrayOnce()
+    {
+        using var loggerFactory = new RecordingLoggerFactory();
+        await using var transport = new H4TransportLayer(
+            () => new MemoryStream(),
+            () => { },
+            loggerFactory.CreateLogger<H4TransportLayer>()
+        );
+
+        ShouldReturnItsArrayOnce(() => Should.Throw<HciException>(() => transport.Enqueue(new Packet(() => false))));
+
+        loggerFactory.Entries.ShouldHaveSingleItem().EventId.Name.ShouldBe("PacketSendingErrorEncoding");
+    }
+
+    [Fact]
+    public async Task APacketWhoseEncoderThrows_IsRefused_AndReturnsItsArrayOnce()
+    {
+        await using var transport = new H4TransportLayer(() => new MemoryStream(), () => { }, null);
+        var packet = new Packet(() => throw new FormatException("The packet has a bug"));
+
+        ShouldReturnItsArrayOnce(() => Should.Throw<FormatException>(() => transport.Enqueue(packet)));
+    }
+
+    [Fact]
+    public async Task APacketAfterTheTransportFailed_IsRefused_AndReturnsItsArrayOnce()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var transport = new H4TransportLayer(() => new MemoryStream(), () => closed.TrySetResult(), null);
+        await StartAndFailAsync(transport);
+        await closed.Task.WaitAsync(Watchdog, Token);
+
+        ShouldReturnItsArrayOnce(() => Should.Throw<HciException>(() => transport.Enqueue(new Packet(() => true))));
+    }
+
+    [Fact]
+    public async Task APacketThatIsEncodedWhileTheDisposalStarts_IsRefused_AndReturnsItsArrayOnce()
+    {
+        var port = new SilentPort();
+        var transport = new H4TransportLayer(() => port, () => { }, null);
+        await transport.InitializeAsync(_ => { }, _ => { }, Token);
+        await port.Reading.WaitAsync(Watchdog, Token);
+        Task disposal = Task.CompletedTask;
+        // The disposal waits for the port, so it cannot be over before the packet is encoded
+        var packet = new Packet(() =>
+        {
+            disposal = transport.DisposeAsync().AsTask();
+            return true;
+        });
+
+        ShouldReturnItsArrayOnce(() => Should.Throw<HciException>(() => transport.Enqueue(packet)));
+
+        port.Break();
+        await disposal.WaitAsync(Watchdog, Token);
+    }
+
+    /// <summary> Relies on the pool handing out the array this thread returned last </summary>
+    private static void ShouldReturnItsArrayOnce(Action enqueue)
+    {
+        byte[] pooled = ArrayPool<byte>.Shared.Rent(Packet.Length);
+        ArrayPool<byte>.Shared.Return(pooled);
+
+        enqueue();
+
+        byte[] first = ArrayPool<byte>.Shared.Rent(Packet.Length);
+        // An array that was returned twice would be handed out twice
+        byte[] second = ArrayPool<byte>.Shared.Rent(Packet.Length);
+        first.ShouldBeSameAs(pooled);
+        second.ShouldNotBeSameAs(pooled);
+        ArrayPool<byte>.Shared.Return(first);
+        ArrayPool<byte>.Shared.Return(second);
+    }
+
     /// <summary> Throws when the transport logs the event </summary>
     private static RecordingLoggerFactory FailingLogger(string failingEvent) =>
         new(onLog: entry =>
@@ -162,5 +236,26 @@ public sealed class H4TransportLayerTests
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         await transport.InitializeAsync(_ => { }, exception => failed.TrySetResult(exception), Token);
         return await failed.Task.WaitAsync(Watchdog, Token);
+    }
+
+    /// <summary> A command whose encoding ends as the test wants </summary>
+    private sealed class Packet(Func<bool> encode) : IHciPacket
+    {
+        public const int Length = 100;
+        private readonly Func<bool> _encode = encode;
+
+        public HciPacketType PacketType => HciPacketType.HciCommand;
+
+        public int GetByteCount() => Length;
+
+        public bool TryWriteLittleEndian(Span<byte> destination) => _encode();
+
+        public bool TryWriteLittleEndian(Span<byte> destination, out int bytesWritten) =>
+            throw new NotSupportedException();
+
+        public bool TryWriteBigEndian(Span<byte> destination) => throw new NotSupportedException();
+
+        public bool TryWriteBigEndian(Span<byte> destination, out int bytesWritten) =>
+            throw new NotSupportedException();
     }
 }

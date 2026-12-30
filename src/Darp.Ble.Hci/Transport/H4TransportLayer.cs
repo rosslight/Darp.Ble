@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Ports;
 using System.Threading.Channels;
+using Darp.Ble.Hci.Exceptions;
 using Darp.Ble.Hci.Package;
 using Microsoft.Extensions.Logging;
 
@@ -113,6 +114,8 @@ public sealed class H4TransportLayer : ITransportLayer
             }
             finally
             {
+                // After the report: a refused packet tells the host that the transport failed too, but not why
+                _txQueue.Writer.TryComplete();
                 ClosePort();
             }
         }
@@ -191,16 +194,25 @@ public sealed class H4TransportLayer : ITransportLayer
         ObjectDisposedException.ThrowIf(_isDisposing, this);
         int length = 1 + packet.GetByteCount();
         byte[] bytes = ArrayPool<byte>.Shared.Rent(length);
-        bytes[0] = (byte)packet.PacketType;
-        if (!packet.TryWriteLittleEndian(bytes.AsSpan(1, length - 1)))
+        var isQueued = false;
+        try
         {
-            ArrayPool<byte>.Shared.Return(bytes);
-            _logger?.LogPacketSendingErrorEncoding(packet);
-            return;
+            bytes[0] = (byte)packet.PacketType;
+            if (!packet.TryWriteLittleEndian(bytes.AsSpan(1, length - 1)))
+            {
+                _logger?.LogPacketSendingErrorEncoding(packet);
+                throw new HciException($"The packet of type {packet.PacketType} could not be encoded");
+            }
+            isQueued = _txQueue.Writer.TryWrite((bytes, length));
+            if (!isQueued)
+                throw new HciException("The transport failed or was disposed and takes no more packets");
         }
-        // Writing to an unbounded channel should work, always
-        if (!_txQueue.Writer.TryWrite((bytes, length)))
-            ArrayPool<byte>.Shared.Return(bytes);
+        finally
+        {
+            // Once queued, the array belongs to the sending loop, or to the disposal if it is never sent
+            if (!isQueued)
+                ArrayPool<byte>.Shared.Return(bytes);
+        }
     }
 
     /// <inheritdoc />
@@ -209,6 +221,8 @@ public sealed class H4TransportLayer : ITransportLayer
         if (_isDisposing)
             return;
         _isDisposing = true;
+        // First, so a packet that is being encoded right now is refused; nothing would send it
+        _txQueue.Writer.TryComplete();
         // Cancel the token first to signal cancellation
         await _cancelSource.CancelAsync().ConfigureAwait(false);
         if (Interlocked.Exchange(ref _isEnding, 1) == 0)
@@ -219,7 +233,6 @@ public sealed class H4TransportLayer : ITransportLayer
         if (_txTask is not null)
             await _txTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         _cancelSource.Dispose();
-        _txQueue.Writer.TryComplete();
         // Packets that were never written still hold pooled arrays
         while (_txQueue.Reader.TryRead(out (byte[] Bytes, int Length) unsent))
             ArrayPool<byte>.Shared.Return(unsent.Bytes);
