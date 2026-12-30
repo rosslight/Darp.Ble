@@ -9,6 +9,9 @@ namespace Darp.Ble.Gap;
 /// <summary> The advertising data sections </summary>
 public sealed class AdvertisingData : IReadOnlyList<AdvertisingTypeWithData>
 {
+    /// <summary> The length byte of a section counts the type as well </summary>
+    private const int MaxSectionDataLength = byte.MaxValue - 1;
+
     private readonly AdvertisingTypeWithData[] _dataSections;
     private readonly ReadOnlyMemory<byte> _advertisingDataMemory;
 
@@ -24,6 +27,7 @@ public sealed class AdvertisingData : IReadOnlyList<AdvertisingTypeWithData>
     /// <summary> Create advertising data from a given list of sections </summary>
     /// <param name="sections"> The sections to be used </param>
     /// <returns> The advertising data </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> A section has more than 254 bytes, the most its length byte can describe </exception>
     [Pure]
     public static AdvertisingData From(IReadOnlyList<(AdTypes Section, byte[] Bytes)> sections)
     {
@@ -35,6 +39,7 @@ public sealed class AdvertisingData : IReadOnlyList<AdvertisingTypeWithData>
     /// <summary> Create advertising data from a given list of sections </summary>
     /// <param name="sections"> The sections to be used </param>
     /// <returns> The advertising data </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> A section has more than 254 bytes, the most its length byte can describe </exception>
     [OverloadResolutionPriority(1)]
     [Pure]
     public static AdvertisingData From(IReadOnlyList<(AdTypes Section, ReadOnlyMemory<byte> Bytes)> sections)
@@ -54,6 +59,14 @@ public sealed class AdvertisingData : IReadOnlyList<AdvertisingTypeWithData>
         {
             (AdTypes section, ReadOnlyMemory<byte> originalSectionsMemory) = sections[index];
             int sectionDataLength = originalSectionsMemory.Length;
+            if (sectionDataLength > MaxSectionDataLength)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(sections),
+                    sectionDataLength,
+                    $"The section {section} must not have more than {MaxSectionDataLength} bytes"
+                );
+            }
             var sectionLength = (byte)(1 + sectionDataLength);
             // Set length, type and data
             bufferSpan[0] = sectionLength;
@@ -112,6 +125,7 @@ public sealed class AdvertisingData : IReadOnlyList<AdvertisingTypeWithData>
     /// <param name="sectionType"> The Advertising data type to be added </param>
     /// <param name="sectionBytes"> The content bytes of the section </param>
     /// <returns> The newly created advertising data </returns>
+    /// <exception cref="ArgumentOutOfRangeException"> A section has more than 254 bytes, the most its length byte can describe </exception>
     /// <remarks> In case the section already exists, it will be replaced. If not, the new section will be added in the end </remarks>
     [Pure]
     public AdvertisingData With(AdTypes sectionType, ReadOnlyMemory<byte> sectionBytes)
