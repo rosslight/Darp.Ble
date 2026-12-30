@@ -42,6 +42,9 @@ public sealed class ConnectedCentral
     private readonly CancellationTokenSource _lifetime = new();
     private readonly OperationTracker _handlers = new();
 
+    // Runs the callbacks of the handlers' token, once the connection ends
+    private Task _handlersCancelled = Task.CompletedTask;
+
     // Writes without response whose handler did not return yet. Nothing slows the central down when they pile up behind
     // a slow handler, so the ones beyond the limit are dropped
     private int _writeCommands;
@@ -84,8 +87,8 @@ public sealed class ConnectedCentral
 
     /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
     /// <remarks>
-    /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned.
-    /// So a handler of this central can await it
+    /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned,
+    /// which may also be before this completes. So a handler of this central can await it
     /// </remarks>
     public Task<DisconnectInfo> Disconnected => _link.Disconnected;
 
@@ -114,7 +117,7 @@ public sealed class ConnectedCentral
     /// <summary> The end of the link </summary>
     internal LinkLifetime Lifetime => _link;
 
-    /// <summary> Completes once the connection ended, the handlers returned and the states were disposed </summary>
+    /// <summary> Completes once the connection started to end, the handlers returned and the states were disposed </summary>
     internal Task Released => _released.Task;
 
     /// <summary> The address as logs and spans may show it </summary>
@@ -201,13 +204,13 @@ public sealed class ConnectedCentral
     /// <summary> Gets the app's state of type <typeparamref name="T"/> for this connection, creating it on first use </summary>
     /// <remarks>
     /// The state is disposed once (<see cref="IAsyncDisposable"/> first, else <see cref="IDisposable"/>) after the connection
-    /// ended and its running handlers returned, so a handler can use it until it returns, also after
-    /// <see cref="Disconnected"/> completed. A factory that throws leaves no state
+    /// started to end and its running handlers returned, so a handler can use it until it returns. That does not wait for the
+    /// link: the state may be disposed before or after <see cref="Disconnected"/> completes. A factory that throws leaves no state
     /// </remarks>
     /// <param name="create"> Creates the state; runs at most once per type and connection </param>
     /// <typeparam name="T"> The type of the state; one per type </typeparam>
     /// <returns> The state </returns>
-    /// <exception cref="ObjectDisposedException"> The connection ended and its states were disposed </exception>
+    /// <exception cref="ObjectDisposedException"> The connection ends and its states were disposed </exception>
     public T GetOrAddState<T>(Func<T> create)
         where T : class
     {
@@ -399,6 +402,8 @@ public sealed class ConnectedCentral
     {
         private readonly ConnectedCentral _central = central;
 
+        protected override void CloseAdmission(DisconnectInfo info) => _central.CancelHandlers();
+
         protected override void Stop(DisconnectInfo info) => _central.Stop();
 
         // Also when the driver did not report the end, as the app asked for it
@@ -417,14 +422,25 @@ public sealed class ConnectedCentral
         _peripheral.Remove(_connection);
     }
 
+    /// <summary>
+    /// No handler starts from now on, and the token of those that run is cancelled. Under the link's lock, so a handler that
+    /// waits for <see cref="Disconnected"/>, or for a notification that ends with the connection, sees its own cancellation.
+    /// Only the callbacks of the token run later, on another thread
+    /// </summary>
+    private void CancelHandlers()
+    {
+        _handlers.Close();
+        _handlersCancelled = _lifetime.CancelAsync();
+    }
+
     private void Stop()
     {
-        // No handler or notification starts from now on. The handlers' token is cancelled before the notifications are, so a
-        // handler that waits for one the core cancels sees its own cancellation. A backend may still fail the notification
-        // before that, when it notices the lost link first. Only the callbacks run later, on another thread
-        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), CancelAsync(_lifetime));
+        Task handlersReturned = Task.WhenAll(_handlers.CloseAndWaitAsync(), WaitForCallbacksAsync(_handlersCancelled));
         _notifications.Close();
-        Task notificationsEnded = Task.WhenAll(CancelAsync(_notificationLifetime), _notifications.CloseAndWaitAsync());
+        Task notificationsEnded = Task.WhenAll(
+            WaitForCallbacksAsync(_notificationLifetime.CancelAsync()),
+            _notifications.CloseAndWaitAsync()
+        );
         // Warns once when handlers still run 5 s after the connection started ending
         ITimer slowHandlers = _timeProvider.CreateTimer(
             _ => WarnSlowHandlers(handlersReturned),
@@ -458,12 +474,12 @@ public sealed class ConnectedCentral
         }
     }
 
-    private async Task CancelAsync(CancellationTokenSource lifetime)
+    /// <summary> Waits for the callbacks of a cancelled token, also those of the app, which run on another thread </summary>
+    private async Task WaitForCallbacksAsync(Task cancelling)
     {
         try
         {
-            // Runs the cancellation callbacks, also those of the app, on another thread; End may run on the driver's
-            await lifetime.CancelAsync().ConfigureAwait(false);
+            await cancelling.ConfigureAwait(false);
         }
         catch (Exception e)
         {

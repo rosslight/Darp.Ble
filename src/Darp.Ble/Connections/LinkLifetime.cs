@@ -106,7 +106,7 @@ internal abstract class LinkLifetime
 
     /// <summary>
     /// The connection ends: nothing new starts from now on. Called once, under <see cref="Lock"/>, so whoever sees the end
-    /// can start nothing any more. Must not wake or call anyone
+    /// can start nothing any more. Must not run anyone's code on this thread
     /// </summary>
     protected virtual void CloseAdmission(DisconnectInfo info) { }
 
