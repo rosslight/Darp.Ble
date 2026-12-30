@@ -41,7 +41,7 @@ internal sealed class HciHostPeer : IScenarioPeer
         var time = new FakeTimeProvider();
         ushort value = 0;
         FakePeripheral peripheral = new FakePeripheral(controller, 0x0001).AddService(0x180F, service =>
-            value = service.AddCharacteristic(0xFF01, GattProperty.Read | GattProperty.Write, [0])
+            value = service.AddCharacteristic(0xFF01, GattProperty.Read | GattProperty.Write | GattProperty.Notify, [0])
         );
         BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
         ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
@@ -77,6 +77,8 @@ internal sealed class HciHostPeer : IScenarioPeer
     public Task ReleaseAnswerAsync() => _peripheral.ReleaseAsync();
 
     public void SetValue(byte[] value) => _peripheral.SetValue(_value, value);
+
+    public Task NotifyAsync(byte[] value) => _peripheral.NotifyAsync(_value, value);
 
     public Task DisconnectAsync() => _peripheral.DisconnectAsync();
 

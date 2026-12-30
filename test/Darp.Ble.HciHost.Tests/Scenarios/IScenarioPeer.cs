@@ -13,7 +13,7 @@ public interface IScenarioPeer : IAsyncDisposable
     /// <summary> The connection, after discovery </summary>
     ConnectedPeripheral Connection { get; }
 
-    /// <summary> The characteristic, read and write </summary>
+    /// <summary> The characteristic: read, write and notify </summary>
     RemoteGattCharacteristic Characteristic { get; }
 
     /// <summary> Whether the peripheral holds its answers until <see cref="ReleaseAnswerAsync"/> </summary>
@@ -33,6 +33,9 @@ public interface IScenarioPeer : IAsyncDisposable
 
     /// <summary> Changes what reads return </summary>
     void SetValue(byte[] value);
+
+    /// <summary> The peripheral notifies the characteristic </summary>
+    Task NotifyAsync(byte[] value);
 
     /// <summary> The peripheral takes the link down </summary>
     Task DisconnectAsync();

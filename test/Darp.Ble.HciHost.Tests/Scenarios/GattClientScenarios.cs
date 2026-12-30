@@ -1,4 +1,5 @@
 using Darp.Ble.Connections;
+using Darp.Ble.Gatt;
 using Darp.Ble.Testing;
 using Shouldly;
 
@@ -109,6 +110,36 @@ public abstract class GattClientScenarios
 
         await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
         (await peer.Connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.RemoteRequest);
+    }
+
+    [Fact]
+    public async Task ADisconnectFromHere_FailsTheWaitingRequest_AndEndsTheConnectionAsLocal()
+    {
+        await using IScenarioPeer peer = await ConnectAsync();
+        peer.HoldAnswers = true;
+        Task<byte[]> read = peer.Characteristic.ReadAsync(Token);
+        await peer.WaitForRequestsAsync(1);
+
+        await peer.Connection.DisconnectAsync(Token).WithWatchdog();
+
+        await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
+        peer.Connection.Disconnected.IsCompleted.ShouldBeTrue();
+        (await peer.Connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        await Should.ThrowAsync<BleDisconnectedException>(peer.Characteristic.ReadAsync(Token).WithWatchdog());
+    }
+
+    [Fact]
+    public async Task ACharacteristicDiscoveredAgain_IsTheSame_SoItsStreamsGoOn()
+    {
+        await using IScenarioPeer peer = await ConnectAsync();
+        using NotificationStream<byte[]> stream = peer.Characteristic.Subscribe();
+        RemoteGattService service = await peer.Connection.DiscoverServiceAsync(0x180F, Token);
+        RemoteGattCharacteristic again = (await service.DiscoverCharacteristicsAsync(Token))[0];
+
+        await again.EnableNotificationsAsync(Token).WithWatchdog();
+        await peer.NotifyAsync([7]);
+
+        (await stream.FirstAsync(Token).AsTask().WithWatchdog()).ShouldBe([7]);
     }
 }
 
