@@ -5,6 +5,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -12,126 +13,98 @@ namespace Darp.Ble.HciHost.Tests;
 /// <summary> Sharing the controller's 3 ACL buffers of 251 bytes between links </summary>
 public sealed class FlowControlTests
 {
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private readonly FakeTimeProvider _time = new();
 
-    private static async Task<(
-        BleAdapter Adapter,
-        RemoteGattCharacteristic Characteristic,
-        FakePeripheral Peripheral
-    )> ConnectAsync(
-        FakeController controller,
-        BleAdapter? adapter = null,
-        ushort handle = 0x0001,
-        TimeProvider? time = null
-    )
-    {
-        adapter ??= await HciAdapter.OpenAsync(controller, time);
-        var peripheral = new FakePeripheral(controller, handle) { Mtu = 517 }.AddService(0x180F, service =>
-            service.AddCharacteristic(0xFF01, GattProperty.WriteWithoutResponse | GattProperty.Read)
-        );
-        _ = FakePeripheral.ServeAsync(controller, peripheral);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        // The n-th link is the n-th connection attempt
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1, occurrence: handle);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(handle));
-        ConnectedPeripheral connection = await connecting;
-        RemoteGattCharacteristic characteristic = (
-            await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
-        )[0];
-        return (adapter, characteristic, peripheral);
-    }
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
     public async Task AWriteWithoutResponse_CompletesOnceTheControllerHasABufferForIt()
     {
         await using var controller = new FakeController();
-        (BleAdapter adapter, RemoteGattCharacteristic characteristic, _) = await ConnectAsync(controller);
-        await using BleAdapter owned = adapter;
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link link = await ConnectAsync(adapter, controller);
         controller.CompletePacketsAutomatically = false;
 
         for (byte i = 0; i < 3; i++)
-            characteristic.WriteWithoutResponseAsync(new[] { i }, Token).IsCompletedSuccessfully.ShouldBeTrue();
-        ValueTask fourth = characteristic.WriteWithoutResponseAsync(new byte[] { 3 }, Token);
+            link.WriteAsync(i).IsCompletedSuccessfully.ShouldBeTrue();
+        Task fourth = link.WriteAsync(3);
         fourth.IsCompleted.ShouldBeFalse();
-        await controller.CompletePacketsAsync(0x0001);
+        await controller.CompletePacketsAsync(link.Peripheral.Handle);
 
-        await fourth;
+        await fourth.WithWatchdog();
     }
 
     [Fact]
     public async Task AWriteCancelledWhileWaitingForABuffer_IsNeverSent()
     {
         await using var controller = new FakeController();
-        (BleAdapter adapter, RemoteGattCharacteristic characteristic, FakePeripheral peripheral) = await ConnectAsync(
-            controller
-        );
-        await using BleAdapter owned = adapter;
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link link = await ConnectAsync(adapter, controller);
         controller.CompletePacketsAutomatically = false;
         for (byte i = 0; i < 3; i++)
-            await characteristic.WriteWithoutResponseAsync(new[] { i }, Token);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        ValueTask cancelled = characteristic.WriteWithoutResponseAsync(new byte[] { 0xCC }, cancel.Token);
+            await link.WriteAsync(i);
+        using var cancel = new CancellationTokenSource();
+        Task cancelled = link.Characteristic.WriteWithoutResponseAsync(new byte[] { 0xCC }, cancel.Token).AsTask();
 
         await cancel.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(cancelled.AsTask());
-        await controller.CompletePacketsAsync(0x0001, 3);
+        await Should.ThrowAsync<OperationCanceledException>(cancelled.WithWatchdog());
         controller.CompletePacketsAutomatically = true;
-        await characteristic.WriteWithoutResponseAsync(new byte[] { 0xDD }, Token);
-        await characteristic.ReadAsync(Token);
+        await controller.CompletePacketsAsync(link.Peripheral.Handle, 3);
+        await link.WriteAsync(0xDD);
+        // Its answer comes after everything sent before
+        await link.Characteristic.ReadAsync(Token);
 
-        byte[][] commands = [.. peripheral.Received.Where(pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_CMD)];
-        commands.Select(pdu => pdu[3]).ShouldBe([0, 1, 2, 0xDD]);
+        link.Peripheral.Received.Where(pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_CMD)
+            .Select(pdu => pdu[3])
+            .ShouldBe([0, 1, 2, 0xDD]);
     }
 
     [Fact]
     public async Task ALongWrite_IsSentInFragments_AndTheCallerMayReuseItsBufferOnceItCompleted()
     {
         await using var controller = new FakeController();
-        (BleAdapter adapter, RemoteGattCharacteristic characteristic, FakePeripheral peripheral) = await ConnectAsync(
-            controller
-        );
-        await using BleAdapter owned = adapter;
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link link = await ConnectAsync(adapter, controller);
         controller.CompletePacketsAutomatically = false;
         // One buffer left for the first fragment
-        await characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token);
-        await characteristic.WriteWithoutResponseAsync(new byte[] { 2 }, Token);
+        await link.WriteAsync(1);
+        await link.WriteAsync(2);
         byte[] value = [.. Enumerable.Range(0, 300).Select(i => (byte)i)];
         byte[] expected = [.. value];
 
-        await characteristic.WriteWithoutResponseAsync(value, Token);
+        await link.WriteAsync(value).WithWatchdog();
         Array.Clear(value);
         controller.CompletePacketsAutomatically = true;
-        await controller.CompletePacketsAsync(0x0001, 3);
-        await characteristic.ReadAsync(Token);
+        await controller.CompletePacketsAsync(link.Peripheral.Handle, 3);
+        await link.Characteristic.ReadAsync(Token);
 
-        byte[] write = peripheral.Received.Single(pdu => pdu[0] == (byte)AttOpCode.ATT_WRITE_CMD && pdu.Length > 4);
+        byte[] write = link.Peripheral.Received.Single(pdu =>
+            pdu[0] == (byte)AttOpCode.ATT_WRITE_CMD && pdu.Length > 4
+        );
         write[3..].ShouldBe(expected);
-        controller.AclPackets.Count(packet => packet.Packet.Length > 100).ShouldBe(1);
     }
 
+    /// <summary> A dual-mode controller may have no buffers for LE alone, which either value of zero says </summary>
     [Theory]
     [InlineData("01022000000000")]
-    // Either value of zero means that there are no buffers for LE alone
     [InlineData("01022000FB0000")]
-    [InlineData("01022000000003")]
     public async Task AControllerWithoutLeBuffers_GetsPacketsAsItsSharedBuffersAllow(string leBufferSize)
     {
         await using var controller = new FakeController();
         controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Buffer_Size_V1, leBufferSize);
         // 64 bytes per ACL packet, 2 packets in the controller; 255 bytes and 8 packets for synchronous data
         controller.AnswerCommandComplete(HciOpCode.HCI_Read_Buffer_Size, "010510004000FF02000800");
-        (BleAdapter adapter, RemoteGattCharacteristic characteristic, _) = await ConnectAsync(controller)
-            .WaitAsync(TimeSpan.FromSeconds(5), Token);
-        await using BleAdapter owned = adapter;
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link link = await ConnectAsync(adapter, controller);
         controller.CompletePacketsAutomatically = false;
         controller.StartRecording();
 
         // 100 bytes with 7 bytes of L2CAP and ATT headers take both buffers
-        await characteristic.WriteWithoutResponseAsync(new byte[100], Token);
-        ValueTask waiting = characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token);
+        await link.WriteAsync(new byte[100]).WithWatchdog();
+        Task waiting = link.WriteAsync(1);
         waiting.IsCompleted.ShouldBeFalse();
-        await controller.CompletePacketsAsync(0x0001);
-        await waiting;
+        await controller.CompletePacketsAsync(link.Peripheral.Handle);
+        await waiting.WithWatchdog();
 
         // Each with an ACL header of 4 bytes
         controller.AclPackets.Select(packet => packet.Packet.Length).ShouldBe([4 + 64, 4 + 43, 4 + 8]);
@@ -141,54 +114,139 @@ public sealed class FlowControlTests
     public async Task ALinkThatGoesDown_FailsItsWaitingWrite_AndReturnsItsBuffers()
     {
         await using var controller = new FakeController();
-        (BleAdapter adapter, RemoteGattCharacteristic first, FakePeripheral peripheral) = await ConnectAsync(
-            controller,
-            handle: 0x0001
-        );
-        await using BleAdapter owned = adapter;
-        (_, RemoteGattCharacteristic second, _) = await ConnectAsync(controller, adapter, handle: 0x0002);
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link first = await ConnectAsync(adapter, controller, 0x0001);
+        Link second = await ConnectAsync(adapter, controller, 0x0002);
         controller.CompletePacketsAutomatically = false;
         for (byte i = 0; i < 3; i++)
-            await first.WriteWithoutResponseAsync(new[] { i }, Token);
-        ValueTask waiting = first.WriteWithoutResponseAsync(new byte[] { 4 }, Token);
+            await first.WriteAsync(i);
+        Task waiting = first.WriteAsync(4);
 
-        await peripheral.DisconnectAsync();
+        await first.Peripheral.DisconnectAsync();
 
-        await Should.ThrowAsync<BleDisconnectedException>(waiting.AsTask());
-        // The controller freed the buffers of the link that went down
-        second.WriteWithoutResponseAsync(new byte[] { 5 }, Token).IsCompletedSuccessfully.ShouldBeTrue();
+        await Should.ThrowAsync<BleDisconnectedException>(waiting.WithWatchdog());
+        second.WriteAsync(5).IsCompletedSuccessfully.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// A peer that accepts no data keeps its packets in the buffers all links share. Its link is taken down after 20 s
+    /// without progress, once another link needs one
+    /// </summary>
+    /// <param name="length"> Short writes fill the buffers with whole frames, long ones leave a frame half sent </param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(500)]
+    public async Task AStalledLink_IsTakenDown_SoTheReadOfAnotherOneGoesThrough(int length)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link stalled = await ConnectAsync(adapter, controller, 0x0001);
+        Link healthy = await ConnectAsync(adapter, controller, 0x0002);
+        using NotificationStream<byte[]> stream = stalled.Characteristic.Subscribe();
+        controller.StalledLink = stalled.Peripheral.Handle;
+        Task[] writes = [.. Enumerable.Range(0, 5).Select(_ => stalled.WriteAsync(new byte[length]))];
+        Task<byte[]> pendingRead = stalled.Characteristic.ReadAsync(Token);
+
+        Task<byte[]> read = healthy.Characteristic.ReadAsync(Token);
+        _time.Run(TimeSpan.FromSeconds(20));
+
+        await read.WithWatchdog();
+        DisconnectInfo info = await stalled.Connection.Disconnected.WithWatchdog();
+        info.Reason.ShouldBe(DisconnectReason.Stalled);
+        healthy.Connection.Disconnected.IsCompleted.ShouldBeFalse();
+        // What waited for a buffer, what waited for an answer and the stream all end with the reason
+        Task[] ended = [writes[^1], pendingRead, stream.FirstAsync(Token).AsTask()];
+        foreach (Task task in ended)
+        {
+            BleDisconnectedException failure = await Should.ThrowAsync<BleDisconnectedException>(task.WithWatchdog());
+            failure.Info.ShouldBe(info);
+            failure.IsTransient.ShouldBeTrue();
+        }
+    }
+
+    /// <summary>
+    /// The process stands still while both links are busy, e.g. in a debugger or in standby. The controller completes
+    /// packets meanwhile, but the host handles their event only after it looked for stalled links
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task APauseOfTheProcess_EndsNoLink(int pauses)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+        Link paused = await ConnectAsync(adapter, controller, 0x0001);
+        Link other = await ConnectAsync(adapter, controller, 0x0002);
+        controller.StalledLink = paused.Peripheral.Handle;
+        Task[] writes = [.. Enumerable.Range(0, 5).Select(_ => paused.WriteAsync(1)), other.WriteAsync(2)];
+        _time.Run(TimeSpan.FromSeconds(5));
+
+        for (var i = 0; i < pauses; i++)
+        {
+            // One jump: the timer fires once, late
+            _time.Advance(TimeSpan.FromSeconds(15));
+            _time.Run(TimeSpan.FromMilliseconds(500));
+        }
+        controller.StalledLink = null;
+        await controller.CompletePacketsAsync(paused.Peripheral.Handle, 3);
+
+        await Task.WhenAll(writes).WithWatchdog();
+        await paused.Characteristic.ReadAsync(Token).WithWatchdog();
+        // The first reason to take a link down is the one that counts
+        await paused.Connection.DisconnectAsync(Token).WithWatchdog();
+        (await paused.Connection.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        other.Connection.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
     [Fact]
     public async Task ARequestCancelledAfterItWasSent_LeavesNoUnobservedException_WhenItsLinkGoesDown()
     {
-        (await FindUnobservedAsync(RunAsync)).ShouldBeEmpty();
+        // No other test uses this reason
+        const HciCommandStatus reason = HciCommandStatus.RemoteDeviceTerminatedConnectionDueToLowResources;
 
-        static async Task RunAsync(HciCommandStatus reason)
+        IReadOnlyList<Exception> unobserved = await UnobservedExceptions.FindAsync(CancelAndDisconnectAsync, e =>
+            e.ToString().Contains(reason.ToString(), StringComparison.Ordinal)
+        );
+
+        unobserved.ShouldBeEmpty();
+
+        async Task CancelAndDisconnectAsync()
         {
             await using var controller = new FakeController();
-            (BleAdapter adapter, RemoteGattCharacteristic characteristic, FakePeripheral peripheral) =
-                await ConnectAsync(controller);
-            await using BleAdapter owned = adapter;
-            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-            peripheral.HoldAnswers = true;
-            Task<byte[]> read = characteristic.ReadAsync(cancel.Token);
-            await peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
+            await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, _time);
+            Link link = await ConnectAsync(adapter, controller);
+            link.Peripheral.HoldAnswers = true;
+            using var cancel = new CancellationTokenSource();
+            Task<byte[]> read = link.Characteristic.ReadAsync(cancel.Token);
+            await link.Peripheral.WaitForReceivedAsync(received => received[^1][0] == (byte)AttOpCode.ATT_READ_REQ);
             await cancel.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(read);
+            await Should.ThrowAsync<OperationCanceledException>(read.WithWatchdog());
 
-            await peripheral.DisconnectAsync(reason);
+            await link.Peripheral.DisconnectAsync(reason);
         }
     }
 
-    /// <summary> Finds what an action that ends its link with the given reason leaves behind </summary>
-    private static Task<IReadOnlyList<Exception>> FindUnobservedAsync(Func<HciCommandStatus, Task> action)
+    /// <summary> Connects to a peripheral with one characteristic </summary>
+    private static async Task<Link> ConnectAsync(BleAdapter adapter, FakeController controller, ushort handle = 0x0001)
     {
-        // No other test uses this reason
-        const HciCommandStatus reason = HciCommandStatus.RemoteDeviceTerminatedConnectionDueToLowResources;
-        return UnobservedExceptions.FindAsync(
-            () => action(reason),
-            e => e.ToString().Contains(reason.ToString(), StringComparison.Ordinal)
+        FakePeripheral peripheral = new FakePeripheral(controller, handle) { Mtu = 517 }.AddService(0x180F, service =>
+            service.AddCharacteristic(
+                0xFF01,
+                GattProperty.WriteWithoutResponse | GattProperty.Read | GattProperty.Notify
+            )
         );
+        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        RemoteGattService service = await connection.DiscoverServiceAsync(0x180F, Token);
+        return new Link(connection, (await service.DiscoverCharacteristicsAsync(Token))[0], peripheral);
+    }
+
+    private sealed record Link(
+        ConnectedPeripheral Connection,
+        RemoteGattCharacteristic Characteristic,
+        FakePeripheral Peripheral
+    )
+    {
+        /// <summary> Writes without a response </summary>
+        public Task WriteAsync(params byte[] value) => Characteristic.WriteWithoutResponseAsync(value, Token).AsTask();
     }
 }

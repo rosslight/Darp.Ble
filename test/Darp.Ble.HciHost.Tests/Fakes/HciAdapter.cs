@@ -4,13 +4,12 @@ using Darp.Ble.Data;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> Opens an HCI adapter over a fake controller, through the public API </summary>
 internal static class HciAdapter
@@ -80,57 +79,43 @@ internal static class HciAdapter
         ushort handle,
         HciCommandStatus status = HciCommandStatus.Success,
         HciLeConnectionRole role = HciLeConnectionRole.Central,
-        BleAddress? peer = null,
-        ushort interval = 0x0050,
-        ushort latency = 0x0000,
-        ushort supervisionTimeout = 0x0048
+        BleAddress? peer = null
     ) =>
         HciMessages.HciLeEnhancedConnectionCompleteEvent(
             handle,
             role,
             (byte)(peer ?? Peer).Type,
             (peer ?? Peer).Value,
-            connectionInterval: interval,
-            peripheralLatency: latency,
-            supervisionTimeout: supervisionTimeout,
+            connectionInterval: 0x0050,
+            peripheralLatency: 0x0000,
+            supervisionTimeout: 0x0048,
             status: status
         );
 
-    /// <summary> The controller reports the link with the first LE Connection Complete event, which older controllers only have </summary>
-    public static HciMessage FirstConnectionComplete(
-        ushort handle,
-        HciCommandStatus status = HciCommandStatus.Success,
-        HciLeConnectionRole role = HciLeConnectionRole.Central,
-        BleAddress? peer = null
+    /// <summary> Asks the adapter to connect and waits until the controller has the attempt </summary>
+    /// <param name="adapter"> The adapter </param>
+    /// <param name="controller"> The controller of the adapter </param>
+    /// <param name="peer"> Whom to connect to; <see cref="Peer"/> when null </param>
+    /// <param name="cancellationToken"> Cancels the attempt; the one of the test when null </param>
+    /// <returns> The attempt; the test tells what becomes of it </returns>
+    public static async Task<Task<ConnectedPeripheral>> StartConnectingAsync(
+        BleAdapter adapter,
+        FakeController controller,
+        BleAddress? peer = null,
+        CancellationToken? cancellationToken = null
     )
     {
-        BleAddress address = peer ?? Peer;
-        ulong value = address.Value.ToUInt64();
-        return HciMessage.LeEventToHost([
-            0x01,
-            (byte)status,
-            (byte)handle,
-            (byte)(handle >> 8),
-            (byte)role,
-            (byte)address.Type,
-            (byte)value,
-            (byte)(value >> 8),
-            (byte)(value >> 16),
-            (byte)(value >> 24),
-            (byte)(value >> 32),
-            (byte)(value >> 40),
-            // Interval 100 ms, latency 0, supervision timeout 720 ms, clock accuracy 500 ppm
-            0x50,
-            0x00,
-            0x00,
-            0x00,
-            0x48,
-            0x00,
-            0x00,
-        ]);
+        const HciOpCode connect = HciOpCode.HCI_LE_Extended_Create_Connection_V1;
+        int earlier = controller.Commands.Count(opCode => opCode is connect);
+        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
+            peer ?? Peer,
+            cancellationToken: cancellationToken ?? TestContext.Current.CancellationToken
+        );
+        await controller.WaitForCommandAsync(connect, earlier + 1);
+        return connecting;
     }
 
-    /// <summary> Connects to <see cref="Peer"/>; the peripheral agrees on the given MTU </summary>
+    /// <summary> Connects to <see cref="Peer"/>; the peripheral agrees on the given MTU and answers nothing else </summary>
     public static async Task<ConnectedPeripheral> ConnectAsync(
         BleAdapter adapter,
         FakeController controller,
@@ -138,28 +123,21 @@ internal static class HciAdapter
         ushort serverMtu = 65
     )
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(Peer, cancellationToken: token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        Task<ConnectedPeripheral> connecting = await StartConnectingAsync(adapter, controller);
         await controller.PushAsync(ConnectionComplete(handle));
-        await controller.ReadAclAsync(token).AsTask().WithWatchdog();
+        await controller.ReadAclAsync(TestContext.Current.CancellationToken).AsTask().WithWatchdog();
         await controller.PushAsync(HciMessages.AttExchangeMtuResponse(handle, serverMtu));
         return await connecting;
     }
 
-    /// <summary> Connects to <see cref="Peer"/> and lets the peripheral answer from then on </summary>
+    /// <summary> Connects to <see cref="Peer"/>, which is the given peripheral </summary>
     public static async Task<ConnectedPeripheral> ConnectAsync(
         BleAdapter adapter,
         FakeController controller,
         FakePeripheral peripheral
     )
     {
-        _ = FakePeripheral.ServeAsync(controller, peripheral);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(
-            Peer,
-            cancellationToken: TestContext.Current.CancellationToken
-        );
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
+        Task<ConnectedPeripheral> connecting = await StartConnectingAsync(adapter, controller);
         await controller.PushAsync(ConnectionComplete(peripheral.Handle));
         return await connecting;
     }

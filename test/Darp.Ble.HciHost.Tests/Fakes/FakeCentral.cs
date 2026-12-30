@@ -1,31 +1,25 @@
 using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using Darp.BinaryObjects;
 using Darp.Ble.Data;
-using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> A central at the other end of a link to the adapter's peripheral role: sends ATT requests, gets the answers </summary>
 internal sealed class FakeCentral
 {
-    private static readonly ConditionalWeakTable<FakeController, Router> Routers = [];
-
     private readonly FakeController _controller;
-    private readonly Channel<byte[]> _received;
+    private readonly ChannelReader<byte[]> _received;
 
     public FakeCentral(FakeController controller, ushort handle, BleAddress? address = null)
     {
         _controller = controller;
         Handle = handle;
         Address = address ?? BleAddress.CreateRandomAddress((UInt48)(0xA1A2A3A4A500UL + handle));
-        _received = Routers.GetValue(controller, c => new Router(c)).Add(handle);
+        _received = controller.ReadPdusOf(handle);
     }
 
     public ushort Handle { get; }
@@ -72,10 +66,10 @@ internal sealed class FakeCentral
             {
                 while (true)
                 {
-                    byte[] received = await _received.Reader.ReadAsync(token);
-                    if (received[0] != (byte)AttOpCode.ATT_HANDLE_VALUE_NTF)
+                    byte[] received = await _received.ReadAsync(token);
+                    if (!IsNotification(received))
                         return received;
-                    Notifications.Add((BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..]));
+                    Notifications.Add(ToNotification(received));
                 }
             },
             $"an answer for the central on link 0x{Handle:X4}"
@@ -91,84 +85,26 @@ internal sealed class FakeCentral
             return first;
         }
         byte[] received = await Watchdog.RunAsync(
-            token => _received.Reader.ReadAsync(token).AsTask(),
+            token => _received.ReadAsync(token).AsTask(),
             $"a notification for the central on link 0x{Handle:X4}"
         );
-        return received[0] == (byte)AttOpCode.ATT_HANDLE_VALUE_NTF
-            ? (BinaryPrimitives.ReadUInt16LittleEndian(received.AsSpan(1)), received[3..])
+        return IsNotification(received)
+            ? ToNotification(received)
             : throw new InvalidOperationException($"Expected a notification, got {Convert.ToHexString(received)}");
     }
 
     /// <summary> Whether the host sent anything this central did not read yet </summary>
-    public bool HasPending => _received.Reader.TryPeek(out _) || Notifications.Count > 0;
+    public bool HasPending => _received.TryPeek(out _) || Notifications.Count > 0;
 
     /// <summary> Sends an ATT PDU to the host </summary>
-    public Task SendAsync(params byte[] pdu)
-    {
-        var frame = new byte[4 + pdu.Length];
-        BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)pdu.Length);
-        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2), 0x0004);
-        pdu.CopyTo(frame.AsSpan(4));
-        var packet = new HciAclPacket(
-            Handle,
-            PacketBoundaryFlag.FirstAutoFlushable,
-            BroadcastFlag.PointToPoint,
-            (ushort)frame.Length,
-            frame
-        );
-        return _controller.PushAsync(HciMessage.AclToHost(packet.ToArrayLittleEndian()));
-    }
+    public Task SendAsync(params byte[] pdu) => _controller.PushAsync(HciMessages.AttToHost(Handle, pdu));
 
     /// <summary> The central takes the link down </summary>
     public Task DisconnectAsync(HciCommandStatus reason = HciCommandStatus.RemoteUserTerminatedConnection) =>
         _controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle, reason));
 
-    /// <summary> Reassembles the host's ACL packets per link </summary>
-    private sealed class Router
-    {
-        private readonly Dictionary<ushort, Channel<byte[]>> _links = [];
+    private static bool IsNotification(byte[] pdu) => pdu[0] == (byte)AttOpCode.ATT_HANDLE_VALUE_NTF;
 
-        public Router(FakeController controller)
-        {
-            _ = RunAsync(controller);
-        }
-
-        public Channel<byte[]> Add(ushort handle)
-        {
-            var channel = Channel.CreateUnbounded<byte[]>();
-            lock (_links)
-                _links[handle] = channel;
-            return channel;
-        }
-
-        private async Task RunAsync(FakeController controller)
-        {
-            var fragments = new Dictionary<ushort, List<byte>>();
-            try
-            {
-                while (true)
-                {
-                    HciMessage acl = await controller.ReadAclAsync(CancellationToken.None);
-                    byte[] packet = acl.PduBytes;
-                    ushort header = BinaryPrimitives.ReadUInt16LittleEndian(packet);
-                    var handle = (ushort)(header & 0x0FFF);
-                    if (((header >> 12) & 0b11) is not (byte)PacketBoundaryFlag.ContinuingFragment)
-                        fragments[handle] = [];
-                    List<byte> frame = fragments[handle];
-                    frame.AddRange(packet.AsSpan(4).ToArray());
-                    if (frame.Count < 4 || frame.Count < 4 + BinaryPrimitives.ReadUInt16LittleEndian(frame.ToArray()))
-                        continue;
-                    fragments.Remove(handle);
-                    Channel<byte[]>? link;
-                    lock (_links)
-                        _links.TryGetValue(handle, out link);
-                    link?.Writer.TryWrite(frame.Skip(4).ToArray());
-                }
-            }
-            catch (ChannelClosedException)
-            {
-                // The controller was disposed
-            }
-        }
-    }
+    private static (ushort Handle, byte[] Value) ToNotification(byte[] pdu) =>
+        (BinaryPrimitives.ReadUInt16LittleEndian(pdu.AsSpan(1)), pdu[3..]);
 }

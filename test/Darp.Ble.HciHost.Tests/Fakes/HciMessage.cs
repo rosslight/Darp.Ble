@@ -12,10 +12,6 @@ namespace Darp.Ble.HciHost.Tests.Fakes;
 /// <param name="PduBytes"> The pdu bytes </param>
 internal sealed record HciMessage(HciDirection Direction, HciPacketType Type, byte[] PduBytes)
 {
-    /// <summary> Represents a null object. </summary>
-    // ReSharper disable once UnassignedReadonlyField
-    public static readonly HciMessage? None;
-
     /// <summary> Constructs a HCI message sent to a host </summary>
     /// <param name="packetType"> The type of the HCI packet </param>
     /// <param name="pduBytes"> The pdu bytes </param>
@@ -75,29 +71,6 @@ internal sealed record HciMessage(HciDirection Direction, HciPacketType Type, by
     public static HciMessage LeEventToHost(string parameterHexString)
     {
         return LeEventToHost(Convert.FromHexString(parameterHexString));
-    }
-
-    /// <summary> Constructs an HCI command complete event message sent to the host </summary>
-    /// <param name="opCode"> The OpCode of the command sent </param>
-    /// <param name="parameters"> The parameters of the complete event </param>
-    /// <param name="numPackets"> The number of packets that are free to sent </param>
-    /// <typeparam name="TParameters"> The type of the parameters </typeparam>
-    /// <returns> The representation of the HCI message </returns>
-    public static HciMessage CommandCompleteEventToHost<TParameters>(
-        HciOpCode opCode,
-        TParameters parameters,
-        byte numPackets = 1
-    )
-        where TParameters : IBinaryWritable
-    {
-        return EventToHost(
-            new HciCommandCompleteEvent
-            {
-                NumHciCommandPackets = numPackets,
-                CommandOpCode = opCode,
-                ReturnParameters = parameters.ToArrayLittleEndian(),
-            }
-        );
     }
 
     /// <summary> Constructs an HCI command complete event message sent to the host </summary>

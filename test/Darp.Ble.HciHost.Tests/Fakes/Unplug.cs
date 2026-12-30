@@ -1,6 +1,4 @@
-using Darp.Ble.HciHost.Tests.Fakes;
-
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> Takes the transport away at the end of a test, so closing the adapter waits for nothing, also after a failure </summary>
 internal sealed class Unplug(FakeController controller) : IDisposable

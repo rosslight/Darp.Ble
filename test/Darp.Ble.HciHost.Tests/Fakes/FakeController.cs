@@ -28,6 +28,9 @@ internal sealed class FakeController : ITransportLayer
         TaskCompletionSource
     )>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<HciMessage> _aclToController = Channel.CreateUnbounded<HciMessage>();
+
+    // The links with a peer that reads what the host sends
+    private readonly Dictionary<ushort, PeerStream> _peers = [];
     private Action<HciPacket>? _onReceived;
     private Action<Exception>? _onError;
     private Task? _loop;
@@ -88,12 +91,6 @@ internal sealed class FakeController : ITransportLayer
 
     /// <summary> The link of a peer that accepts no data: its packets stay in the controller's buffers </summary>
     public ushort? StalledLink { get; set; }
-
-    /// <summary> What the transport throws for every ACL packet; it takes them when null </summary>
-    public Exception? AclFailure { get; set; }
-
-    /// <summary> The most data an ACL packet to the host holds; the controller splits longer ones. Null delivers them as they are </summary>
-    public int? AclToHostLength { get; set; }
 
     /// <summary> The traffic since the last <see cref="StartRecording"/>, in order </summary>
     public IReadOnlyList<HciMessage> Messages
@@ -203,9 +200,21 @@ internal sealed class FakeController : ITransportLayer
                 ),
         ];
 
-    /// <summary> The next ACL packet the host sent </summary>
+    /// <summary> The next ACL packet the host sent on a link without a peer, see <see cref="ReadPdusOf"/> </summary>
     public ValueTask<HciMessage> ReadAclAsync(CancellationToken cancellationToken) =>
         _aclToController.Reader.ReadAsync(cancellationToken);
+
+    /// <summary>
+    /// Connects a peer to a link, in place of the one before: it gets the L2CAP payloads the host sends on it from now on,
+    /// in order. They end when the host closes the transport
+    /// </summary>
+    public ChannelReader<byte[]> ReadPdusOf(ushort connectionHandle)
+    {
+        var peer = new PeerStream();
+        lock (_lock)
+            _peers[connectionHandle] = peer;
+        return peer.Pdus.Reader;
+    }
 
     /// <summary> Reports a failure of the transport to the host; like a real one, it takes no packets afterwards </summary>
     public void Fail(Exception exception)
@@ -267,11 +276,6 @@ internal sealed class FakeController : ITransportLayer
             ObjectDisposedException.ThrowIf(IsClosed, this);
             if (_failure is not null)
                 throw new InvalidOperationException("The transport failed and takes no more packets", _failure);
-            if (packet.PacketType is HciPacketType.HciAclData && AclFailure is { } failure)
-            {
-                _failure = failure;
-                throw failure;
-            }
         }
         // The host may reuse the packet's buffers once Enqueue returned, so the bytes are copied here
         var message = new HciMessage(HciDirection.HostToController, packet.PacketType, packet.ToArrayLittleEndian());
@@ -307,10 +311,14 @@ internal sealed class FakeController : ITransportLayer
         // Completed before the test can read the packet, so an answer the test pushes comes after it
         ushort handle = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(message.PduBytes) & 0x0FFF);
         if (CompletePacketsAutomatically && handle != StalledLink)
-        {
             _ = PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(handle));
+        lock (_lock)
+        {
+            if (_peers.TryGetValue(handle, out PeerStream? peer))
+                peer.Receive(message.PduBytes);
+            else
+                _aclToController.Writer.TryWrite(message);
         }
-        _aclToController.Writer.TryWrite(message);
         OnAclSent?.Invoke();
     }
 
@@ -333,20 +341,9 @@ internal sealed class FakeController : ITransportLayer
         {
             try
             {
-                if (
-                    message.Type is HciPacketType.HciAclData
-                    && AclToHostLength is { } length
-                    && HciAclPacket.TryReadLittleEndian(message.PduBytes, out HciAclPacket packet)
-                    && packet.DataBytes.Length > length
-                )
-                {
-                    foreach (HciMessage part in Split(packet, length))
-                        Deliver(part);
-                }
-                else
-                {
-                    Deliver(message);
-                }
+                lock (_lock)
+                    _messages.Add(message);
+                _onReceived?.Invoke(new HciPacket(message.Type, message.PduBytes));
                 delivered.TrySetResult();
             }
             catch (Exception e)
@@ -356,40 +353,44 @@ internal sealed class FakeController : ITransportLayer
         }
     }
 
-    private void Deliver(HciMessage message)
-    {
-        lock (_lock)
-            _messages.Add(message);
-        _onReceived?.Invoke(new HciPacket(message.Type, message.PduBytes));
-    }
-
-    private static IEnumerable<HciMessage> Split(HciAclPacket packet, int length) =>
-        packet
-            .DataBytes.ToArray()
-            .Chunk(length)
-            .Select(
-                (data, index) =>
-                    HciMessage.AclToHost(
-                        new HciAclPacket(
-                            packet.ConnectionHandle,
-                            index is 0 ? packet.PacketBoundaryFlag : PacketBoundaryFlag.ContinuingFragment,
-                            packet.BroadcastFlag,
-                            (ushort)data.Length,
-                            data
-                        ).ToArrayLittleEndian()
-                    )
-            );
-
     /// <summary> Whether the host closed the transport </summary>
     public bool IsClosed { get; private set; }
 
     async ValueTask IAsyncDisposable.DisposeAsync()
     {
         lock (_lock)
+        {
             IsClosed = true;
+            foreach (PeerStream peer in _peers.Values)
+                peer.Pdus.Writer.TryComplete();
+        }
         _toHost.Writer.TryComplete();
         _aclToController.Writer.TryComplete();
         if (_loop is not null)
             await _loop.ConfigureAwait(false);
+    }
+
+    /// <summary> Puts the ACL packets of one link together again </summary>
+    private sealed class PeerStream
+    {
+        private const int AclHeaderLength = 4;
+        private const int L2CapHeaderLength = 4;
+        private readonly List<byte> _frame = [];
+
+        public Channel<byte[]> Pdus { get; } = Channel.CreateUnbounded<byte[]>();
+
+        public void Receive(byte[] packet)
+        {
+            // The flags follow the 12 bits of the handle
+            if ((PacketBoundaryFlag)((packet[1] >> 4) & 0b11) is not PacketBoundaryFlag.ContinuingFragment)
+                _frame.Clear();
+            _frame.AddRange(packet.AsSpan(AclHeaderLength));
+            if (
+                _frame.Count < L2CapHeaderLength
+                || _frame.Count < L2CapHeaderLength + BitConverter.ToUInt16([_frame[0], _frame[1]])
+            )
+                return;
+            Pdus.Writer.TryWrite([.. _frame[L2CapHeaderLength..]]);
+        }
     }
 }
