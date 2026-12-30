@@ -103,17 +103,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
             // Reset the controller
             await QueryCommandCompletionAsync<HciResetCommand, HciStatusResult>(default, token).ConfigureAwait(false);
 
-            // Read information about the controller
-            await RunOptionalCommandAsync<HciReadLocalSupportedCommandsCommand, HciReadLocalSupportedCommandsResult>(
-                    default,
-                    token
-                )
-                .ConfigureAwait(false);
-            await RunOptionalCommandAsync<
-                HciLeReadLocalSupportedFeaturesCommand,
-                HciLeReadLocalSupportedFeaturesResult
-            >(default, token)
-                .ConfigureAwait(false);
             HciReadLocalVersionInformationResult version = await QueryCommandCompletionAsync<
                 HciReadLocalVersionInformationCommand,
                 HciReadLocalVersionInformationResult
@@ -125,12 +114,6 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                     $"Controller version {version.HciVersion} is not supported. Minimum required version is 4.2"
                 );
             }
-
-            await RunOptionalCommandAsync<HciReadLocalSupportedFeaturesCommand, HciReadLocalSupportedFeaturesResult>(
-                    default,
-                    token
-                )
-                .ConfigureAwait(false);
 
             await QueryCommandCompletionAsync<HciSetEventMaskCommand, HciStatusResult>(
                     new HciSetEventMaskCommand(0x3dbff807bffb9fff),
@@ -145,21 +128,7 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
                 )
                 .ConfigureAwait(false);
             (ushort aclPacketLength, int aclPacketCount) = await ReadAclBufferSizeAsync(token).ConfigureAwait(false);
-            // Not every controller has the LE data packet length extension; links work without it, only slower
-            await RunOptionalCommandAsync<
-                HciLeReadSuggestedDefaultDataLengthCommand,
-                HciLeReadSuggestedDefaultDataLengthResult
-            >(default, token)
-                .ConfigureAwait(false);
-            await RunOptionalCommandAsync<HciLeWriteSuggestedDefaultDataLengthCommand, HciStatusResult>(
-                    new HciLeWriteSuggestedDefaultDataLengthCommand
-                    {
-                        SuggestedMaxTxOctets = 251,
-                        SuggestedMaxTxTime = 2120,
-                    },
-                    token
-                )
-                .ConfigureAwait(false);
+            await WriteSuggestedDefaultDataLengthAsync(token).ConfigureAwait(false);
             _leAclPacketQueue = new AclPacketQueue(
                 _transportLayer,
                 aclPacketLength,
@@ -202,17 +171,20 @@ internal sealed partial class HciHost : IMessageSource, IDisposable
         throw new HciException("The controller has no buffers for ACL data");
     }
 
-    /// <summary> Runs a setup command nothing depends on, so the controller may reject it; its answer is in the log </summary>
-    private async Task RunOptionalCommandAsync<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TCommand,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResponse
-    >(TCommand command, CancellationToken cancellationToken)
-        where TCommand : IHciCommand
-        where TResponse : unmanaged, ICommandStatusResult, IBinaryReadable<TResponse>
+    /// <summary> Asks for the longest packets on new links. A controller without the LE data packet length extension refuses it; links work without it, only slower </summary>
+    private async Task WriteSuggestedDefaultDataLengthAsync(CancellationToken token)
     {
         try
         {
-            await QueryCommandCompletionAsync<TCommand, TResponse>(command, cancellationToken).ConfigureAwait(false);
+            await QueryCommandCompletionAsync<HciLeWriteSuggestedDefaultDataLengthCommand, HciStatusResult>(
+                    new HciLeWriteSuggestedDefaultDataLengthCommand
+                    {
+                        SuggestedMaxTxOctets = 251,
+                        SuggestedMaxTxTime = 2120,
+                    },
+                    token
+                )
+                .ConfigureAwait(false);
         }
         catch (HciCommandFailedException)
         {

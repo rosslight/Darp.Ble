@@ -57,18 +57,11 @@ internal sealed class FakeController : ITransportLayer
     public static IReadOnlyList<(HciOpCode OpCode, string Parameters)> DefaultCommandCompletes { get; } =
     [
         (HciOpCode.HCI_Reset, "01030C00"),
-        (
-            HciOpCode.HCI_Read_Local_Supported_Commands,
-            "010210002000800000C000000000E40000002822000000000000040000F7FFFF7F00000030C07FFEFFE38007000400000040000000000000000000000000000000000000"
-        ),
-        (HciOpCode.HCI_LE_Read_Local_Supported_Features, "01032000FD59000000000000"),
         (HciOpCode.HCI_Read_Local_Version_Information, "010110000D02110D59000211"),
-        (HciOpCode.HCI_Read_Local_Supported_Features, "010310000000000060000000"),
         (HciOpCode.HCI_Set_Event_Mask, "01010C00"),
         (HciOpCode.HCI_LE_Set_Event_Mask, "01012000"),
         // 251 bytes per ACL packet, 3 packets in the controller
         (HciOpCode.HCI_LE_Read_Buffer_Size_V1, "01022000FB0003"),
-        (HciOpCode.HCI_LE_Read_Suggested_Default_Data_Length, "012320001B004801"),
         (HciOpCode.HCI_LE_Write_Suggested_Default_Data_Length, "01242000"),
         (HciOpCode.HCI_LE_Set_Random_Address, "01052000"),
         (HciOpCode.HCI_LE_Set_Extended_Scan_Parameters, "01412000"),
