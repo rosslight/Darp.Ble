@@ -1,5 +1,5 @@
 using Darp.Ble.Gap;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 using Shouldly;
 

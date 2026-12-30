@@ -4,7 +4,7 @@ using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 

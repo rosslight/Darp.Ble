@@ -1,5 +1,5 @@
 using Darp.Ble.Gatt;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 
 namespace Darp.Ble.HciHost.Tests.Scenarios;

@@ -2,7 +2,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;

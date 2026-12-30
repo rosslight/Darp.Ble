@@ -1,7 +1,7 @@
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Darp.Ble.HciHost.Tests;

@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using VerifyTests.DiffPlex;
 
 [assembly: CaptureConsole]

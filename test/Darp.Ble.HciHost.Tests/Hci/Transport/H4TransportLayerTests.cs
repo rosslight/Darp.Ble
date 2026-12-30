@@ -1,3 +1,4 @@
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.HciHost;
@@ -5,7 +6,7 @@ using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests.Transport;
+namespace Darp.Ble.HciHost.Tests.Hci.Transport;
 
 /// <summary> What the host has to learn about, as nothing else tells that no answer will come: failures and packets not taken </summary>
 public sealed class H4TransportLayerTests

@@ -3,7 +3,7 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Payload.Att;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 using Shouldly;
 

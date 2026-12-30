@@ -1,7 +1,7 @@
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Transport;
 
-namespace Darp.Ble.HciHost.Verify;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> Adds adapters on transports without a byte stream </summary>
 internal static class FakeTransportExtensions

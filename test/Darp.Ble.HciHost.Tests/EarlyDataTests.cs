@@ -1,6 +1,6 @@
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Att;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Shouldly;

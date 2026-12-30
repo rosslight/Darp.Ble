@@ -1,7 +1,7 @@
 using Darp.Ble.Hci.Payload.Att;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests.Payload.Att;
+namespace Darp.Ble.HciHost.Tests.Hci.Payload.Att;
 
 public sealed class AttReadByGroupTypeRspTests
 {

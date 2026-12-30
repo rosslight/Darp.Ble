@@ -1,6 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Hci.Package;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -68,7 +69,7 @@ public sealed class GattServiceTests
         (await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token)).Reason.ShouldBe(
             DisconnectReason.AttTimeout
         );
-        controller.Commands.ShouldContain(Hci.Package.HciOpCode.HCI_Disconnect);
+        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
     }
 
     [Fact]

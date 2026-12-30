@@ -1,4 +1,5 @@
 using System.Buffers;
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Transport;
@@ -6,7 +7,7 @@ using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests;
+namespace Darp.Ble.HciHost.Tests.Hci;
 
 /// <summary> Sharing the controller's ACL buffers between links. A link stalls when its packets are never completed </summary>
 public sealed class AclPacketQueueTests : IAsyncDisposable

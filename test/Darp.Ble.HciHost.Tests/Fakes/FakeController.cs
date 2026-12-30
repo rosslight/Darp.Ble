@@ -6,7 +6,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Transport;
 
-namespace Darp.Ble.HciHost.Verify;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary>
 /// A controller for tests: answers commands by their opcode, records the traffic in order, and delivers

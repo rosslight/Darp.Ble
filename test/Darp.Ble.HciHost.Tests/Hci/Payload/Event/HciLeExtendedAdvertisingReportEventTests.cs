@@ -1,7 +1,7 @@
 using Darp.Ble.Hci.Payload.Event;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests.Payload.Event;
+namespace Darp.Ble.HciHost.Tests.Hci.Payload.Event;
 
 public sealed class HciLeExtendedAdvertisingReportEventTests
 {

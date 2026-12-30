@@ -1,4 +1,4 @@
-namespace Darp.Ble.Hci.Tests;
+namespace Darp.Ble.HciHost.Tests.Hci;
 
 internal static class ShouldlyExtensions
 {

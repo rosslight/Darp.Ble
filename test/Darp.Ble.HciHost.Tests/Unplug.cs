@@ -1,4 +1,4 @@
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 
 namespace Darp.Ble.HciHost.Tests;
 

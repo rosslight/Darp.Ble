@@ -1,4 +1,4 @@
-namespace Darp.Ble.HciHost.Verify;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> The direction an <see cref="HciMessage"/> is sent </summary>
 internal enum HciDirection

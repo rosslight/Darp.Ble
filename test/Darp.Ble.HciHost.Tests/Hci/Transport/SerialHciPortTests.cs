@@ -1,7 +1,7 @@
 using Darp.Ble.HciHost;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests.Transport;
+namespace Darp.Ble.HciHost.Tests.Hci.Transport;
 
 /// <summary> A device that takes no data must not hold up closing its port </summary>
 public sealed class SerialHciPortTests

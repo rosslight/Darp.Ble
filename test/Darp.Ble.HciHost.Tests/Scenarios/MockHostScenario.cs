@@ -1,60 +1,30 @@
 using Darp.Ble.Connections;
-using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Mock;
 using Darp.Ble.Testing;
 
 namespace Darp.Ble.HciHost.Tests.Scenarios;
 
 /// <summary> A simulated peripheral of the Mock backend hosting the service; the mock adapter is the central </summary>
 internal sealed class MockHostScenario(
-    BleAdapter central,
-    BleAdapter host,
+    MockHost mock,
     ConnectedPeripheral connection,
     RemoteGattCharacteristic characteristic
 ) : IHostScenario
 {
-    private readonly BleAdapter _central = central;
+    private readonly MockHost _mock = mock;
     private readonly ConnectedPeripheral _connection = connection;
     private readonly RemoteGattCharacteristic _characteristic = characteristic;
     private Task<byte[]>? _started;
 
     public static async Task<IHostScenario> StartAsync(Action<LocalGattServiceBuilder> build)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        var hosting = new TaskCompletionSource<(BleAdapter, AdvertisingSet)>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var manager = new BleManager(builder =>
-            builder.AddMock(options =>
-                options.AddPeripheral(
-                    async (peripheral, _) =>
-                    {
-                        var service = new LocalGattServiceBuilder(0x180F);
-                        build(service);
-                        await peripheral.Peripheral.AddServiceAsync(service);
-                        AdvertisingSet set = await peripheral.Broadcaster.StartAdvertisingAsync(
-                            AdvertisingData.Empty,
-                            TimeSpan.FromMilliseconds(100)
-                        );
-                        hosting.SetResult((peripheral, set));
-                    }
-                )
-            )
-        );
-        BleAdapter central = await (await manager.EnumerateAdaptersAsync(token))[0].OpenAsync(token);
-        (BleAdapter host, AdvertisingSet advertising) = await hosting.Task;
-        ConnectedPeripheral connection = await central.Central.ConnectAsync(
-            advertising.RandomAddress,
-            cancellationToken: token
-        );
-        RemoteGattCharacteristic characteristic = (
-            await (await connection.DiscoverServiceAsync(0x180F, token)).DiscoverCharacteristicsAsync(token)
-        )[0];
-        return new MockHostScenario(central, host, connection, characteristic);
+        MockHost mock = await MockHost.OpenAsync(build);
+        ConnectedPeripheral connection = await mock.ConnectAsync();
+        RemoteGattCharacteristic characteristic = (await MockHost.DiscoverAsync(connection))[0];
+        return new MockHostScenario(mock, connection, characteristic);
     }
 
-    public BleAdapter Host { get; } = host;
+    public BleAdapter Host => _mock.Host;
 
     public Task<byte[]> ReadAsync() => _characteristic.ReadAsync(TestContext.Current.CancellationToken);
 
@@ -98,5 +68,5 @@ internal sealed class MockHostScenario(
         }
     }
 
-    public ValueTask DisposeAsync() => _central.DisposeAsync();
+    public ValueTask DisposeAsync() => _mock.DisposeAsync();
 }
