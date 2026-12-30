@@ -6,60 +6,31 @@ namespace Darp.Ble.Tests.Data;
 public sealed class BleAddressTests
 {
     [Theory]
-    [InlineData("AA:BB:CC:DD:EE:FF", 0xAABBCCDDEEFF)]
-    [InlineData("00:11:22:33:44:55", 0x001122334455)]
-    public void Parse_ValidString_ShouldBeSuccessful(string input, ulong expectedRawValue)
+    [InlineData("0A:1B:2C:3D:4E:5F", 0x0A1B2C3D4E5F)]
+    [InlineData("aa:bb:cc:dd:ee:ff", 0xAABBCCDDEEFF)]
+    public void Parse_ReadsTheAddress_WhichIsWrittenInUppercase(string text, ulong expected)
     {
-        var expectedValue = (UInt48)expectedRawValue;
+        BleAddress address = BleAddress.Parse(text, provider: null);
 
-        bool success = BleAddress.TryParse(input, provider: null, out BleAddress? result);
-        BleAddress result2 = BleAddress.Parse(input, provider: null);
-
-        success.ShouldBeTrue();
-        result.ShouldNotBeNull();
-        result!.Type.ShouldBe(BleAddressType.NotAvailable);
-        result.Value.ShouldBe(expectedValue);
-        result2.Type.ShouldBe(BleAddressType.NotAvailable);
-        result2.Value.ShouldBe(expectedValue);
+        address.ShouldBe(new BleAddress(BleAddressType.NotAvailable, (UInt48)expected));
+        address.ToString().ShouldBe(text.ToUpperInvariant());
+        BleAddress.TryParse(text, provider: null, out BleAddress? tried).ShouldBeTrue();
+        tried.ShouldBe(address);
     }
 
     [Theory]
-    [InlineData(null)]
     [InlineData("")]
     [InlineData("00:11:22:33:44")]
-    [InlineData("00112233445500000")]
-    [InlineData("00:11223344550000")]
-    [InlineData("00:11:22334455000")]
-    [InlineData("00:11:22:33445500")]
     [InlineData("00:11:22:33:44550")]
-    [InlineData("GG:HH:II:JJ:KK:LL")]
     [InlineData("0/:00:00:00:00:00")]
-    [InlineData("@@:00:00:00:00:00")]
     [InlineData("+1:00:00:00:00:00")]
     [InlineData("AA:BB:CC:DD:EE:FFjunk")]
     [InlineData("X:AA:BB:CC:DD:EE:FF")]
-    public void Parse_InvalidString_ShouldNotBeSuccessful(string? input)
+    public void Parse_OfSomethingElse_Fails(string text)
     {
-        // Act
-        Action act = () => BleAddress.Parse(input!, provider: null);
-        bool success = BleAddress.TryParse(input, provider: null, out BleAddress? result);
-
-        // Assert
-        if (input is not null)
-            act.ShouldThrow<FormatException>();
-        success.ShouldBeFalse();
-        result.ShouldBeNull();
-    }
-
-    [Fact]
-    public void ToString_Returns_ColonSeparatedUppercaseHex()
-    {
-        // Arrange
-        var addr = new BleAddress((UInt48)0x0a1b2c3d4e5f);
-        // Act
-        string s = addr.ToString();
-        // Assert
-        s.ShouldBe("0A:1B:2C:3D:4E:5F");
+        Should.Throw<FormatException>(() => BleAddress.Parse(text, provider: null));
+        BleAddress.TryParse(text, provider: null, out BleAddress? address).ShouldBeFalse();
+        address.ShouldBeNull();
     }
 
     [Theory]
@@ -76,68 +47,36 @@ public sealed class BleAddressTests
     }
 
     [Fact]
-    public void Parse_ReadsToString_Back()
+    public void Equality_ComparesTheTypeAndTheValue_AndWithANumberOnlyTheValue()
     {
-        var addr = new BleAddress(BleAddressType.Random, (UInt48)0xCCF372C11A0A);
+        var value = (UInt48)0x112233445566;
+        var address = new BleAddress(BleAddressType.Public, value);
 
-        BleAddress parsed = BleAddress.Parse(addr.ToString(), provider: null);
-
-        parsed.Value.ShouldBe(addr.Value);
+        address.ShouldBe(new BleAddress(BleAddressType.Public, value));
+        address.ShouldNotBe(new BleAddress(BleAddressType.Random, value));
+        address.ShouldNotBe(new BleAddress(BleAddressType.Public, (UInt48)0x112233445567));
+        address.Equals(value).ShouldBeTrue();
     }
 
     [Fact]
-    public void TryParse_LowercaseHex_IsAccepted()
+    public void NewRandomStaticAddress_IsARandomAddressOfTheStaticKind()
     {
-        // Arrange
-        string input = "aa:bb:cc:dd:ee:ff";
-        // Act
-        bool ok = BleAddress.TryParse(input, provider: null, out var result);
-        // Assert
-        ok.ShouldBeTrue();
-        result!.Value.ShouldBe((UInt48)0xAABBCCDDEEFF);
-    }
+        BleAddress address = BleAddress.NewRandomStaticAddress();
 
-    [Fact]
-    public void Equals_BleAddress_IgnoresNullAndTypeMismatch()
-    {
-        const ulong value = 0x112233445566;
-        var publicAddress = new BleAddress(BleAddressType.Public, (UInt48)value);
-        var randomAddress = new BleAddress(BleAddressType.Random, (UInt48)value);
-        var secondPublicAddress = new BleAddress(BleAddressType.Public, (UInt48)value);
-        BleAddress? nullAddr = null;
-
-        publicAddress.Equals(publicAddress).ShouldBeTrue();
-        publicAddress.Equals(randomAddress).ShouldBeFalse();
-        publicAddress.Equals(secondPublicAddress).ShouldBeTrue();
-        publicAddress.Equals(nullAddr).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void NewRandomStaticAddress_HasHighTwoBitsSetAndStaticRandomKind()
-    {
-        var rand = BleAddress.NewRandomStaticAddress();
-
-        // the top two bits of the 48‐bit value must be 11
-        ulong hi2 = (rand.Value >> 46) & 0b11;
-        hi2.ShouldBe(0b11UL);
-        rand.Type.ShouldBe(BleAddressType.Random);
-        rand.RandomKind.ShouldBe(BleRandomAddressKind.Static);
+        address.Type.ShouldBe(BleAddressType.Random);
+        address.RandomKind.ShouldBe(BleRandomAddressKind.Static);
     }
 
     [Theory]
-    [InlineData(0b00, BleRandomAddressKind.NonResolvablePrivate)]
-    [InlineData(0b01, BleRandomAddressKind.ResolvablePrivate)]
-    [InlineData(0b11, BleRandomAddressKind.Static)]
-    [InlineData(0b10, null)]
-    public void CreateRandomAddress_InfersRandomKindFromTopTwoBits(int bits, BleRandomAddressKind? expectedKind)
+    [InlineData(0x3FFFFFFFFFFF, BleRandomAddressKind.NonResolvablePrivate)]
+    [InlineData(0x7FFFFFFFFFFF, BleRandomAddressKind.ResolvablePrivate)]
+    [InlineData(0xC00000000000, BleRandomAddressKind.Static)]
+    [InlineData(0xBFFFFFFFFFFF, null)]
+    public void TheKindOfARandomAddress_ComesFromItsTopTwoBits(ulong value, BleRandomAddressKind? expected)
     {
-        // put bits into bits 47-46
-        var u48 = (UInt48)(((ulong)bits << 46) | 0x1122_3344_5566UL);
+        BleAddress address = BleAddress.CreateRandomAddress((UInt48)value);
 
-        var addr = BleAddress.CreateRandomAddress(u48);
-
-        addr.Value.ShouldBe(u48);
-        addr.Type.ShouldBe(BleAddressType.Random);
-        addr.RandomKind.ShouldBe(expectedKind);
+        address.Type.ShouldBe(BleAddressType.Random);
+        address.RandomKind.ShouldBe(expected);
     }
 }

@@ -15,32 +15,18 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
 
     public List<string> Calls { get; } = [];
 
-    /// <summary> When set, disposal waits until the test completes it </summary>
-    public TaskCompletionSource? HoldDisposal { get; set; }
-
     public BleAddress RandomAddress { get; private set; } = new(BleAddressType.Random, (UInt48)0xC0FFEE);
 
     /// <summary> Runs while the set starts, also when that fails </summary>
     public Action? OnStarting { get; set; }
 
-    /// <summary> Runs while the set stops </summary>
-    public Action? OnStopping { get; set; }
-
-    /// <summary> Whether starting never completes, unless it is cancelled </summary>
-    /// <remarks> Cancelling it runs the code that awaits it at once, on the thread that cancels </remarks>
-    public bool StartHangs { get; set; }
-
     public Task StartAsync(CancellationToken cancellationToken)
     {
         OnStarting?.Invoke();
-        return StartHangs ? new TaskCompletionSource().Task.WaitAsync(cancellationToken) : Record("start");
+        return Record("start");
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        OnStopping?.Invoke();
-        return Record("stop");
-    }
+    public Task StopAsync(CancellationToken cancellationToken) => Record("stop");
 
     public Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken) =>
         Record("parameters");
@@ -56,17 +42,12 @@ internal sealed class TestAdvertisingSetDriver(TestBroadcasterDriver broadcaster
         return Record("address");
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        if (HoldDisposal is not null)
-            await HoldDisposal.Task.ConfigureAwait(false);
-        await Record("dispose").ConfigureAwait(false);
-    }
+    public ValueTask DisposeAsync() => new(Record("dispose"));
 
     private Task Record(string operation)
     {
         if (_broadcaster.Failing.Contains(operation))
-            return Task.FromException(new InvalidOperationException($"The controller rejected {operation}"));
+            return Task.FromException(_broadcaster.Failure);
         Calls.Add(operation);
         return Task.CompletedTask;
     }

@@ -11,6 +11,9 @@ internal sealed class TestBroadcasterDriver : IBroadcasterDriver
     /// <summary> Operations ("start", "stop", "parameters", "data", ...) that fail from now on </summary>
     public HashSet<string> Failing { get; } = [];
 
+    /// <summary> What the <see cref="Failing"/> operations throw </summary>
+    public Exception Failure { get; init; } = new InvalidOperationException("The controller rejected it");
+
     /// <summary> When set, creating a set waits until the test completes it </summary>
     public TaskCompletionSource? HoldCreation { get; set; }
 

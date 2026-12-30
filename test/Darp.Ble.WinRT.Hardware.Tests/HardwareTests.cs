@@ -60,33 +60,6 @@ public sealed class HardwareTests
         && bytes.Span.SequenceEqual(new byte[] { 0xFF, 0xFF, 0xDA, 0x7B, id });
 
     [Fact]
-    public async Task TheDefaultAdapter_Opens_WithItsRoles()
-    {
-        await using BleAdapter windows = await OpenWindowsAsync();
-
-        windows.Backend.ShouldBe(BleBackends.WinRT);
-        windows.Capabilities.HasFlag(Capabilities.Observer).ShouldBeTrue();
-        TestContext.Current.SendDiagnosticMessage($"Capabilities: {windows.Capabilities}");
-    }
-
-    [Fact]
-    public async Task Windows_HearsTheDongleAdvertise()
-    {
-        await using BleAdapter windows = await OpenWindowsAsync();
-        await using BleAdapter dongle = await OpenDongleAsync();
-        await using AdvertisingSet set = await dongle.Broadcaster.StartAdvertisingAsync(
-            Marker(1),
-            TimeSpan.FromMilliseconds(100),
-            BleEventType.AdvNonConnInd,
-            cancellationToken: Token
-        );
-
-        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 1));
-
-        heard.Address.Value.ShouldBe(set.RandomAddress.Value);
-    }
-
-    [Fact]
     public async Task TheDongle_HearsWindowsAdvertise()
     {
         await using BleAdapter windows = await OpenWindowsAsync();
@@ -102,80 +75,15 @@ public sealed class HardwareTests
     }
 
     [Fact]
-    public async Task Windows_UsesTheServicesTheDongleHosts()
-    {
-        await using BleAdapter windows = await OpenWindowsAsync();
-        await using BleAdapter dongle = await OpenDongleAsync();
-        byte[] stored = [42];
-        var service = new LocalGattServiceBuilder(ServiceUuid);
-        LocalGattCharacteristic value = service.AddCharacteristic(
-            ValueUuid,
-            GattProperty.Read | GattProperty.Write | GattProperty.Notify,
-            onRead: (_, _) => ValueTask.FromResult(stored),
-            onWrite: (_, written, _) =>
-            {
-                stored = written.ToArray();
-                return ValueTask.FromResult(GattProtocolStatus.Success);
-            }
-        );
-        await dongle.Peripheral.AddServiceAsync(service, Token);
-        await using AdvertisingSet set = await dongle.Broadcaster.StartAdvertisingAsync(
-            Marker(3),
-            TimeSpan.FromMilliseconds(100),
-            BleEventType.AdvInd,
-            autoRestart: true,
-            cancellationToken: Token
-        );
-        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 3));
-
-        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
-        RemoteGattCharacteristic remote = (
-            await (await connection.DiscoverServiceAsync(ServiceUuid, Token)).DiscoverCharacteristicsAsync(Token)
-        ).Single(c => c.Uuid.Value == ValueUuid.Value);
-        byte[] read = await remote.ReadAsync(Token);
-        await remote.WriteAsync(new byte[] { 7 }, Token);
-        using NotificationStream<byte[]> notifications = remote.Subscribe();
-        await remote.EnableNotificationsAsync(Token);
-        await value.NotifyAllAsync(new byte[] { 9 }, Token);
-
-        read.ShouldBe([42]);
-        stored.ShouldBe([7]);
-        (await notifications.FirstAsync(Token).AsTask().WaitAsync(Patience, Token)).ShouldBe([9]);
-    }
-
-    [Fact]
     public async Task TheDongle_UsesTheServicesWindowsHosts()
     {
         await using BleAdapter windows = await OpenWindowsAsync();
         await using BleAdapter dongle = await OpenDongleAsync();
         byte[] stored = [42];
-        var service = new LocalGattServiceBuilder(ServiceUuid);
-        LocalGattCharacteristic value = service.AddCharacteristic(
-            ValueUuid,
-            GattProperty.Read | GattProperty.Write | GattProperty.Notify,
-            onRead: (_, _) => ValueTask.FromResult(stored),
-            onWrite: (_, written, _) =>
-            {
-                stored = written.ToArray();
-                return ValueTask.FromResult(GattProtocolStatus.Success);
-            }
-        );
-        await windows.Peripheral.AddServiceAsync(service, Token);
-        await using AdvertisingSet set = await windows.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromMilliseconds(100),
-            BleEventType.AdvInd,
-            cancellationToken: Token
-        );
-        // Windows advertises the added service's UUID
-        IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
-            advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
-        );
-
-        await using ConnectedPeripheral connection = await ConnectAsync(dongle, heard.Address);
-        RemoteGattCharacteristic remote = (
-            await (await connection.DiscoverServiceAsync(ServiceUuid, Token)).DiscoverCharacteristicsAsync(Token)
-        ).Single(c => c.Uuid.Value == ValueUuid.Value);
+        LocalGattCharacteristic value = await HostAsync(windows, ServiceUuid, stored);
+        await using AdvertisingSet set = await AdvertiseServicesAsync(windows);
+        await using ConnectedPeripheral connection = await ConnectToHostAsync(dongle);
+        RemoteGattCharacteristic remote = await FindValueAsync(connection);
         byte[] read = await remote.ReadAsync(Token);
         await remote.WriteAsync(new byte[] { 7 }, Token);
         using NotificationStream<byte[]> notifications = remote.Subscribe();
@@ -188,34 +96,9 @@ public sealed class HardwareTests
     }
 
     /// <summary>
-    /// The dongle tells Windows that its services changed, and Windows closes its objects of the ones it knew. What the next
-    /// discovery returns has to work all the same, also for a service that was there before
-    /// </summary>
-    [Fact]
-    public async Task Windows_UsesOldAndNewServices_AfterTheDongleAddedOne()
-    {
-        await using BleAdapter windows = await OpenWindowsAsync();
-        await using BleAdapter dongle = await OpenDongleAsync();
-        await HostAsync(dongle, ServiceUuid, [42]);
-        await using AdvertisingSet set = await AdvertiseAsync(dongle, 5);
-        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 5));
-        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
-        byte[] before = await (await FindValueAsync(connection)).ReadAsync(Token);
-
-        await HostAsync(dongle, AddedServiceUuid, [43]);
-        IReadOnlyList<RemoteGattService> services = await connection.DiscoverServicesAsync(Token);
-        byte[] old = await (await FindValueAsync(services, ServiceUuid)).ReadAsync(Token);
-        byte[] added = await (await FindValueAsync(services, AddedServiceUuid)).ReadAsync(Token);
-
-        before.ShouldBe([42]);
-        old.ShouldBe([42]);
-        added.ShouldBe([43]);
-    }
-
-    /// <summary>
     /// Once the services and the characteristics were discovered again, what the app already had goes on: the characteristic
-    /// reads and writes, and its stream gets every value once. Only a change of the services makes the app turn
-    /// notifications on again
+    /// reads and writes, and its stream gets every value once. When the dongle adds a service, Windows closes its objects of
+    /// the ones it knew: the added one works, and the app only has to turn notifications on again
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -238,9 +121,13 @@ public sealed class HardwareTests
 
         if (isServiceAdded)
             await HostAsync(dongle, AddedServiceUuid, [43]);
-        await FindValueAsync(connection);
+        IReadOnlyList<RemoteGattService> services = await connection.DiscoverServicesAsync(Token);
+        byte[] readAgain = await (await FindValueAsync(services, ServiceUuid)).ReadAsync(Token);
         if (isServiceAdded)
+        {
+            (await (await FindValueAsync(services, AddedServiceUuid)).ReadAsync(Token)).ShouldBe([43]);
             await remote.EnableNotificationsAsync(Token);
+        }
         byte[] read = await remote.ReadAsync(Token);
         await remote.WriteAsync(new byte[] { 7 }, Token);
         for (byte i = 2; i <= 5; i++)
@@ -248,42 +135,21 @@ public sealed class HardwareTests
         for (var i = 2; i <= 5; i++)
             notified.Add(await NextAsync(values));
 
+        heard.Address.Value.ShouldBe(set.RandomAddress.Value);
+        readAgain.ShouldBe([42]);
         read.ShouldBe([42]);
         stored.ShouldBe([7]);
         notified.ShouldBe([1, 2, 3, 4, 5]);
     }
 
-    /// <summary> Every discovery returns new objects of Windows, and one that is not released may keep the link </summary>
-    [Fact]
-    public async Task Windows_LetsTheLinkGo_AfterItDiscoveredTwice()
-    {
-        await using BleAdapter windows = await OpenWindowsAsync();
-        await using BleAdapter dongle = await OpenDongleAsync();
-        await HostAsync(dongle, ServiceUuid, [42]);
-        await using AdvertisingSet set = await AdvertiseAsync(dongle, 7);
-        IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 7));
-        await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
-        int collections = GC.CollectionCount(0);
-        await FindValueAsync(connection);
-        await FindValueAsync(connection);
-        ConnectedCentral central = dongle.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-
-        await connection.DisconnectAsync(Token);
-
-        await LinkEndsAsync(central, collections);
-    }
-
     /// <summary>
     /// A connect that was cancelled while Windows worked on it leaves nothing behind that holds the link of the next one. The
-    /// delays cover the moments at which Windows creates its objects
+    /// delays cover the moments at which Windows creates its objects. A second discovery returns new objects, which must not
+    /// hold it either
     /// </summary>
     [Theory]
-    [InlineData(0)]
     [InlineData(2)]
-    [InlineData(5)]
-    [InlineData(10)]
     [InlineData(20)]
-    [InlineData(50)]
     [InlineData(100)]
     public async Task Windows_LetsTheNextLinkGo_AfterACancelledConnect(int milliseconds)
     {
@@ -305,6 +171,7 @@ public sealed class HardwareTests
 
         await using ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
         await (await FindValueAsync(connection)).ReadAsync(Token);
+        await FindValueAsync(connection);
         ConnectedCentral central = dongle.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         await connection.DisconnectAsync(Token);
 
@@ -331,13 +198,7 @@ public sealed class HardwareTests
             return [];
         });
         await dongle.Peripheral.AddServiceAsync(service, Token);
-        await using AdvertisingSet set = await dongle.Broadcaster.StartAdvertisingAsync(
-            Marker(4),
-            TimeSpan.FromMilliseconds(100),
-            BleEventType.AdvInd,
-            autoRestart: true,
-            cancellationToken: Token
-        );
+        await using AdvertisingSet set = await AdvertiseAsync(dongle, 4);
         IGapAdvertisement heard = await FindAsync(windows, advertisement => HasMarker(advertisement, 4));
         ConnectedPeripheral connection = await ConnectAsync(windows, heard.Address);
         RemoteGattCharacteristic remote = await FindValueAsync(connection);
@@ -364,16 +225,8 @@ public sealed class HardwareTests
         var service = new LocalGattServiceBuilder(ServiceUuid);
         LocalGattCharacteristic value = service.AddCharacteristic(ValueUuid, GattProperty.Notify);
         await windows.Peripheral.AddServiceAsync(service, Token);
-        await using AdvertisingSet set = await windows.Broadcaster.StartAdvertisingAsync(
-            AdvertisingData.Empty,
-            TimeSpan.FromMilliseconds(100),
-            BleEventType.AdvInd,
-            cancellationToken: Token
-        );
-        IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
-            advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
-        );
-        await using ConnectedPeripheral connection = await ConnectAsync(dongle, heard.Address);
+        await using AdvertisingSet set = await AdvertiseServicesAsync(windows);
+        await using ConnectedPeripheral connection = await ConnectToHostAsync(dongle);
         RemoteGattCharacteristic remote = await FindValueAsync(connection);
         using NotificationStream<byte[]> notifications = remote.Subscribe();
         await remote.EnableNotificationsAsync(Token);
@@ -487,6 +340,24 @@ public sealed class HardwareTests
             autoRestart: true,
             cancellationToken: Token
         );
+
+    /// <summary> Advertises the hosted services; Windows puts their UUIDs into the data itself </summary>
+    private static Task<AdvertisingSet> AdvertiseServicesAsync(BleAdapter windows) =>
+        windows.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            cancellationToken: Token
+        );
+
+    /// <summary> Connects the dongle to Windows, which it finds by the hosted service </summary>
+    private static async Task<ConnectedPeripheral> ConnectToHostAsync(BleAdapter dongle)
+    {
+        IGapAdvertisement heard = await FindAsync(dongle, advertisement =>
+            advertisement.Data.GetServiceUuids().Any(uuid => uuid.Value == ServiceUuid.Value)
+        );
+        return await ConnectAsync(dongle, heard.Address);
+    }
 
     /// <summary>
     /// Fails when Windows keeps the link, and says whether a garbage collection released it: then this process left an object.

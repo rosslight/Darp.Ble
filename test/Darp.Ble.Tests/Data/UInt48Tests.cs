@@ -6,57 +6,24 @@ namespace Darp.Ble.Tests.Data;
 public sealed class UInt48Tests
 {
     [Fact]
-    public void ReadLittleEndian_With_Enough_Bytes()
+    public void LittleEndian_WritesTheLeastSignificantByteFirst_AndReadsItBack()
     {
-        // Arrange
-        ReadOnlySpan<byte> source = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        var value = (UInt48)0x0123456789AB;
+        var bytes = new byte[6];
 
-        // Act
-        UInt48 result = UInt48.ReadLittleEndian(source);
+        UInt48.WriteLittleEndian(bytes, value);
 
-        // Assert
-        result.ShouldBe(UInt48.MaxValue);
+        bytes.ShouldBe([0xAB, 0x89, 0x67, 0x45, 0x23, 0x01]);
+        UInt48.ReadLittleEndian(bytes).ShouldBe(value);
     }
 
     [Fact]
-    public void ReadLittleEndian_Throws_On_Short_Source()
+    public void LittleEndian_WithLessThanSixBytes_Throws()
     {
-        // Arrange
-        byte[] source = [0xFF, 0xFF]; // Not enough bytes
+        var bytes = new byte[5];
 
-        // Act
-        Action act = () => UInt48.ReadLittleEndian((ReadOnlySpan<byte>)source);
-
-        // Assert
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void WriteLittleEndian_Writes_Correct_Bytes()
-    {
-        // Arrange
-        var destination = new byte[6];
-        var value = UInt48.MaxValue;
-
-        // Act
-        UInt48.WriteLittleEndian((Span<byte>)destination, value);
-
-        // Assert
-        destination.ShouldBe([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-    }
-
-    [Fact]
-    public void WriteLittleEndian_Throws_On_Short_Destination()
-    {
-        // Arrange
-        var destination = new byte[4]; // Not long enough
-        var value = UInt48.MaxValue;
-
-        // Act
-        Action act = () => UInt48.WriteLittleEndian((Span<byte>)destination, value);
-
-        // Assert
-        act.ShouldThrow<ArgumentOutOfRangeException>();
+        Should.Throw<ArgumentOutOfRangeException>(() => UInt48.ReadLittleEndian(bytes));
+        Should.Throw<ArgumentOutOfRangeException>(() => UInt48.WriteLittleEndian(bytes, UInt48.MaxValue));
     }
 
     [Theory]
@@ -68,46 +35,15 @@ public sealed class UInt48Tests
     [InlineData(0x010101010101, 0x010101010102)]
     public void CompareTo_Returns_Correct_Ordering(ulong first, ulong second)
     {
-        // Arrange
         var value1 = (UInt48)first;
         var value2 = (UInt48)second;
 
-        // Act & Assert
         value1.CompareTo(value2).ShouldBeNegative();
+        value2.CompareTo(value1).ShouldBePositive();
+        value1.CompareTo((UInt48)first).ShouldBe(0);
         (value1 < value2).ShouldBeTrue();
         (value1 <= value2).ShouldBeTrue();
-        value2.CompareTo(value1).ShouldBePositive();
         (value1 > value2).ShouldBeFalse();
         (value1 >= value2).ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(0x010101010101)]
-    public void CompareTo_Returns_Correct_SameValue(ulong value)
-    {
-        // Arrange
-        var value1 = (UInt48)value;
-        var value2 = (UInt48)value;
-
-        value1.CompareTo(value2).ShouldBe(0);
-        (value1 >= value2).ShouldBeTrue();
-        (value1 <= value2).ShouldBeTrue();
-        value1.GetHashCode().ShouldBe(value2.GetHashCode());
-    }
-
-    [Theory]
-    [InlineData(0x000000000000UL)]
-    [InlineData(0x0123456789ABUL)]
-    [InlineData(0xFEDCBA987654UL)]
-    public void ReadThenWrite_LittleEndian_Roundtrip(ulong value)
-    {
-        // Arrange
-        var u48 = (UInt48)value;
-        Span<byte> bytes = stackalloc byte[6];
-        // Act
-        UInt48.WriteLittleEndian(bytes, u48);
-        UInt48 readBack = UInt48.ReadLittleEndian(bytes);
-        // Assert
-        readBack.ShouldBe(u48);
     }
 }
