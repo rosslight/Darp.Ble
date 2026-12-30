@@ -4,8 +4,6 @@ using HciPacketInfo = (int HeaderLength, int PayloadLengthOffset, int PayloadLen
 
 internal static class Constants
 {
-    public const int HciPacketMaxHeaderLength = 4;
-
     /// <summary> The Maximum Number of bytes the payload may be. Has to be synced with the controller </summary>
     public const int HciPacketMaxPayloadLength = 1000;
 

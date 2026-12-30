@@ -1,10 +1,8 @@
 using System.Buffers;
-using System.Buffers.Binary;
 using System.IO.Ports;
 using System.Threading.Channels;
 using Darp.Ble.Hci.Package;
 using Microsoft.Extensions.Logging;
-using HciPacketInfo = (int HeaderLength, int PayloadLengthOffset, int PayloadLengthSize);
 
 namespace Darp.Ble.Hci.Transport;
 
@@ -120,36 +118,17 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
 
     private async Task RunRx(Action<HciPacket> onReceived, Action<Exception> onError)
     {
-        // Longest allowed memory
-        Memory<byte> typeBuffer = new byte[1];
-        Memory<byte> buffer = new byte[Constants.HciPacketMaxHeaderLength + Constants.HciPacketMaxPayloadLength];
         try
         {
-            while (!StopToken.IsCancellationRequested)
+            var reader = new H4PacketReader(_serialPort.BaseStream);
+            try
             {
-                // Read Type
-                await _serialPort.BaseStream.ReadExactlyAsync(typeBuffer, StopToken).ConfigureAwait(false);
-                var type = (HciPacketType)typeBuffer.Span[0];
-                HciPacketInfo packetInfo;
-                switch (type)
-                {
-                    case HciPacketType.HciEvent:
-                        packetInfo = Constants.HciEventPacketInfo;
-                        break;
-                    case HciPacketType.HciAclData:
-                        packetInfo = Constants.HciAclPacketInfo;
-                        break;
-                    // HCI Commands should be received by the Controller only
-                    case HciPacketType.HciCommand:
-                    // Other packet types are not supported yet
-                    default:
-                        string remaining = _serialPort.ReadExisting();
-                        _logger?.LogPacketReceivingUnknownPacket((byte)type, remaining);
-                        throw new InvalidOperationException(
-                            $"Received invalid packet type: {type}. This is not supported"
-                        );
-                }
-                await RunRxPacket(buffer, type, packetInfo, onReceived).ConfigureAwait(false);
+                await reader.RunAsync(onReceived, StopToken).ConfigureAwait(false);
+            }
+            catch (InvalidH4PacketTypeException e)
+            {
+                _logger?.LogPacketReceivingUnknownPacket((byte)e.Type, e.Remaining);
+                throw;
             }
         }
 #pragma warning disable CA1031
@@ -164,30 +143,6 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
             ReportTransportFailure(e, "Rx", onError);
         }
 #pragma warning restore CA1031
-    }
-
-    private async ValueTask RunRxPacket(
-        Memory<byte> buffer,
-        HciPacketType packetType,
-        HciPacketInfo packetInfo,
-        Action<HciPacket> onReceived
-    )
-    {
-        int headerLength = packetInfo.HeaderLength;
-        // Read Header
-        await _serialPort.BaseStream.ReadExactlyAsync(buffer[..headerLength], StopToken).ConfigureAwait(false);
-        ushort payloadLength = packetInfo.PayloadLengthSize switch
-        {
-            1 => buffer.Span[packetInfo.PayloadLengthOffset],
-            2 => BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span.Slice(packetInfo.PayloadLengthOffset, 2)),
-            _ => throw new InvalidOperationException("Invalid type config. Only sizes of 1 or 2 are allowed"),
-        };
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(payloadLength, Constants.HciPacketMaxPayloadLength);
-
-        // Read Payload
-        Memory<byte> payloadBuffer = buffer[headerLength..(headerLength + payloadLength)];
-        await _serialPort.BaseStream.ReadExactlyAsync(payloadBuffer, StopToken).ConfigureAwait(false);
-        onReceived(new HciPacket(packetType, buffer[..(headerLength + payloadLength)].Span));
     }
 
     /// <inheritdoc />
@@ -218,7 +173,7 @@ public sealed class H4TransportLayer(string portName, ILogger<H4TransportLayer>?
         // Cancel the token first to signal cancellation
         await _cancelSource.CancelAsync().ConfigureAwait(false);
         // Close the serial port to interrupt any pending read/write operations
-        // (ReadExactlyAsync does not honor the cancel token)
+        // (on Windows they do not honor the cancel token)
         try
         {
             _serialPort.Close();
