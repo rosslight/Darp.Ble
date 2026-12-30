@@ -27,8 +27,8 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
     // The value of each CCCD for this central; reset with every connection
     private readonly Dictionary<GattCharacteristicDefinition, ushort> _configurations = [];
 
-    // Whether the central has indications of Service Changed on
-    private bool _serviceChangedOn;
+    // Set while the central has indications of Service Changed on; cancelled once it turns them off
+    private CancellationTokenSource? _serviceChangedOn;
 
     // The request of the central whose answer did not go to the transport yet
     private Transaction? _request;
@@ -154,7 +154,19 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         if ((configuration & ~IndicationBit) != 0)
             return false;
         lock (_lock)
-            _serviceChangedOn = configuration != 0;
+        {
+            if (configuration != 0)
+            {
+                _serviceChangedOn ??= new CancellationTokenSource();
+            }
+            else
+            {
+                // Under the lock, as for the ATT timeout: only takes a waiting indication out of the send queue
+                _serviceChangedOn?.Cancel();
+                _serviceChangedOn?.Dispose();
+                _serviceChangedOn = null;
+            }
+        }
         return true;
     }
 
@@ -164,23 +176,25 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         get
         {
             lock (_lock)
-                return [(byte)(_serviceChangedOn ? IndicationBit : 0), 0];
+                return [(byte)(_serviceChangedOn is null ? 0 : IndicationBit), 0];
         }
     }
 
     /// <summary>
     /// Tells the central that services changed, if it turned Service Changed indications on. The range covers every
     /// handle, so the central discovers again. One indication waits for its confirmation; changes meanwhile are
-    /// indicated once it came. A central that turns the indications off, or off and on again, may still be told of a
-    /// change from before, which costs it one discovery.
+    /// indicated once it came. Once the central turns the indications off, one that waits for a buffer is dropped, so
+    /// nothing follows the answer to that write. A central that turns them off and on again may still be told of a change
+    /// from before, which costs it one discovery.
     /// A central that does not confirm within the ATT timeout gets no more indications, and its link is taken down
     /// </summary>
     public void IndicateServiceChanged()
     {
         Transaction indication;
+        CancellationToken turnedOff;
         lock (_lock)
         {
-            if (!_serviceChangedOn)
+            if (_serviceChangedOn is null)
                 return;
             if (_indication is not null)
             {
@@ -189,8 +203,9 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
             }
             indication = new Transaction();
             _indication = indication;
+            turnedOff = _serviceChangedOn.Token;
         }
-        _ = SendServiceChangedAsync(indication);
+        _ = SendServiceChangedAsync(indication, turnedOff);
     }
 
     /// <summary> The central confirmed an indication; changes since it started are indicated now </summary>
@@ -207,7 +222,7 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         IndicateServiceChanged();
     }
 
-    private async Task SendServiceChangedAsync(Transaction indication)
+    private async Task SendServiceChangedAsync(Transaction indication, CancellationToken turnedOff)
     {
         if (_database.ServiceChangedHandle is not { } handle)
             return;
@@ -217,15 +232,32 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
                 .SendGattPacketAsync(
                     new AttHandleValueInd { Handle = handle, Value = new byte[] { 0x01, 0x00, 0xFF, 0xFF } },
                     onHandOff: () => StartIndicationTimer(indication),
-                    CancellationToken.None,
+                    turnedOff,
                     released: _attFailed
                 )
                 .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (turnedOff.IsCancellationRequested)
+        {
+            OnIndicationDropped(indication);
         }
         catch (Exception e) when (e is Hci.Exceptions.HciException or OperationCanceledException)
         {
             // The link went or goes down; the central discovers again when it reconnects
         }
+    }
+
+    /// <summary> The indication was not sent, so no confirmation ends it. The central is told after all if it turned them on again meanwhile </summary>
+    private void OnIndicationDropped(Transaction indication)
+    {
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_indication, indication))
+                return;
+            _indication = null;
+            _changedWhileIndicating = false;
+        }
+        IndicateServiceChanged();
     }
 
     // The ATT timeout starts once the indication goes to the transport, before its confirmation can arrive
@@ -322,6 +354,8 @@ internal sealed class HciHostCentralLink : ICentralConnectionDriver, IDisposable
         {
             _request?.Timer?.Dispose();
             _indication?.Timer?.Dispose();
+            _serviceChangedOn?.Dispose();
+            _serviceChangedOn = null;
             _attFailure.Dispose();
         }
         _server.Dispose();

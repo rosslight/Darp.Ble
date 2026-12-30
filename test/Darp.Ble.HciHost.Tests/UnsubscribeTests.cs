@@ -1,6 +1,7 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.HciHost.Verify;
+using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -121,6 +122,38 @@ public sealed class UnsubscribeTests
         off.ShouldBe([0x13]);
         central.Notifications.Count.ShouldBe(2);
         central.Notifications[1].Value.ShouldBe(value);
+    }
+
+    [Fact]
+    public async Task AServiceChangedIndicationThatWaits_IsDropped_AndALaterChangeIsIndicatedAgain()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        (LocalGattCharacteristic first, _) = await HostAsync(adapter);
+        var central = new FakeCentral(controller, 0x0001);
+        ConnectedCentral connected = await ConnectAsync(adapter, central);
+        await central.RequestAsync(0x12, FirstCccd, 0x00, 0x01, 0x00);
+        await central.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
+        controller.CompletePacketsAutomatically = false;
+        for (byte i = 0; i < Buffers; i++)
+            await first.NotifyAsync(connected, new[] { i }, Token);
+
+        // The first change waits for a buffer, the second one for the confirmation of the first
+        await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x180A), Token);
+        await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x1805), Token);
+        await central.SendAsync(0x12, ServiceChangedCccd, 0x00, 0x00, 0x00);
+        controller.CompletePacketsAutomatically = true;
+        await controller.CompletePacketsAsync(central.Handle, Buffers);
+        byte[] off = await central.NextAnswerAsync().WithWatchdog();
+        // An indication would come before its answer
+        byte[] read = await central.RequestAsync(0x0A, ServiceChangedCccd, 0x00).WithWatchdog();
+        await central.RequestAsync(0x12, ServiceChangedCccd, 0x00, 0x02, 0x00);
+        await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x1806), Token);
+        byte[] later = await central.NextAnswerAsync().WithWatchdog();
+
+        off.ShouldBe([0x13]);
+        read.ShouldBe([0x0B, 0x00, 0x00]);
+        later[0].ShouldBe((byte)0x1D);
     }
 
     private static async Task<(LocalGattCharacteristic First, LocalGattCharacteristic Second)> HostAsync(
