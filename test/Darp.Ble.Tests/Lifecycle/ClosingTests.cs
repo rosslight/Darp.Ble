@@ -337,6 +337,52 @@ public sealed class ClosingTests
         await closing.WithWatchdog();
     }
 
+    /// <summary> A backend may stop serving its characteristics with the last set, and then fails what it still has to send </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANotificationThatFailsBecauseASetStops_TellsOfTheEndOnlyWhenTheAdapterCloses(bool isClosing)
+    {
+        var broadcaster = new TestBroadcasterDriver();
+        var peripheral = new TestPeripheralDriver { IgnoresCancellation = true };
+        var driver = new TestAdapterDriver { Broadcaster = broadcaster, Peripheral = peripheral };
+        await using BleAdapter adapter = await OpenAsync(driver);
+        var service = new LocalGattServiceBuilder(ServiceUuid);
+        service.AddCharacteristic(ValueUuid, GattProperty.Notify);
+        await adapter.Peripheral.AddServiceAsync(service, Token);
+        AdvertisingSet set = await adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromMilliseconds(100),
+            BleEventType.AdvInd,
+            cancellationToken: Token
+        );
+        TaskCompletionSource hold = peripheral.Hold(peripheral.ConnectSubscribed(1));
+        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        Task notifying = NotifyAsync(central, peripheral);
+        var failure = new InvalidOperationException("The characteristic is not served any more");
+        broadcaster.Sets.ShouldHaveSingleItem().OnStopping = () =>
+        {
+            hold.TrySetException(failure);
+            // The set takes its time to stop, so the notification has ended before anything else happens
+            SpinWait.SpinUntil(() => notifying.IsCompleted, TimeSpan.FromSeconds(5));
+        };
+
+        await (isClosing ? adapter.DisposeAsync() : set.DisposeAsync()).AsTask().WithWatchdog();
+
+        Exception? reported = await Record.ExceptionAsync(() => notifying.WithWatchdog());
+        if (isClosing)
+        {
+            var disconnected = reported.ShouldBeOfType<BleDisconnectedException>();
+            disconnected.Info.Reason.ShouldBe(DisconnectReason.LocalRequest);
+            disconnected.InnerException.ShouldBe(failure);
+        }
+        else
+        {
+            // The link lives, so it is a fault
+            reported.ShouldBe(failure);
+        }
+    }
+
     [Fact]
     public async Task ClosingAnAdapter_ReleasesItsDriverAfterItsNotificationsEnded()
     {

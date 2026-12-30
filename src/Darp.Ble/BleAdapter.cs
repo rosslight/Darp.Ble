@@ -220,12 +220,14 @@ public sealed class BleAdapter : IAsyncDisposable
         _broadcaster?.CloseAdmission();
         _central?.CloseAdmission();
         _peripheral?.CloseAdmission();
-        // The roles end at once, so closing takes as long as the slowest scan, set or link and not as long as all together
+        // The roles end at once, so closing takes as long as the slowest scan, set or link and not as long as all together.
+        // The centrals first: a backend may fail their notifications once the sets stop, and those report the end only on a
+        // connection that is ending
         await Task.WhenAll(
+                _peripheral?.DisconnectAllAsync() ?? Task.CompletedTask,
                 _observer?.DisposeAsync() ?? Task.CompletedTask,
                 _broadcaster?.DisposeAsync() ?? Task.CompletedTask,
-                _central?.DisposeAsync() ?? Task.CompletedTask,
-                _peripheral?.DisconnectAllAsync() ?? Task.CompletedTask
+                _central?.DisposeAsync() ?? Task.CompletedTask
             )
             .ConfigureAwait(false);
         // Again, for a central that connected before the last set stopped advertising
