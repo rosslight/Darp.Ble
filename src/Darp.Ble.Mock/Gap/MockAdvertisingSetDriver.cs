@@ -88,8 +88,15 @@ internal sealed class MockAdvertisingSetDriver(
             timer = _timer;
             link = _adapter.PeripheralDriver.Accept(central, centralSink);
             _timer = null;
-            // Under the lock, so the stop is reported before a later start or stop of the set completes
-            _sink.OnStoppedByConnection();
+            try
+            {
+                // Under the lock, so the stop is reported before a later start or stop of the set completes
+                _sink.OnStoppedByConnection();
+            }
+            finally
+            {
+                link.OnSetStopped();
+            }
         }
         _air.StopAdvertising(this);
         // Waits for a transmission that is still running

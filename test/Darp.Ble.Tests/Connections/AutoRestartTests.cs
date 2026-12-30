@@ -3,6 +3,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Mock;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -14,6 +15,7 @@ public sealed class AutoRestartTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan Moment = TimeSpan.FromMilliseconds(100);
 
     private static readonly AdvertisingData SensorData = AdvertisingData.Empty.WithCompleteLocalName("Sensor");
 
@@ -28,6 +30,31 @@ public sealed class AutoRestartTests
         ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
         await central.DisconnectAsync(Token).WithWatchdog();
         await connection.Disconnected.WithWatchdog();
+        (await NextAdvertisementAsync(adapter)).Address.ShouldBe(set.RandomAddress);
+    }
+
+    /// <summary> The app knows the central before the set reports that it stopped, and disconnects it in between </summary>
+    [Fact]
+    public async Task ACentralThatIsDisconnectedAtOnce_RestartsTheSet()
+    {
+        BleAdapter? host = null;
+        Task? disconnecting = null;
+        using var logger = new RecordingLoggerFactory(onLog: entry =>
+        {
+            if (entry.EventId.Name is not "CentralConnected" || disconnecting is not null)
+                return;
+            disconnecting = host?.Peripheral.ConnectedCentrals.ShouldHaveSingleItem().DisconnectAsync(Token);
+            // Long enough for the disconnect and the look at the set, if nothing holds them back
+            Thread.Sleep(Moment);
+        });
+        (BleAdapter adapter, host, AdvertisingSet set) = await OpenAsync(autoRestart: true, logger);
+        await using BleAdapter owned = adapter;
+
+        // Whether the central is through with its setup by then does not matter here: a connect that is not fails
+        Task connecting = ConnectAsync(adapter, set);
+        await connecting.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await disconnecting.ShouldNotBeNull().WithWatchdog();
+
         (await NextAdvertisementAsync(adapter)).Address.ShouldBe(set.RandomAddress);
     }
 
@@ -146,7 +173,10 @@ public sealed class AutoRestartTests
         return scan.Current;
     }
 
-    private async Task<(BleAdapter Adapter, BleAdapter Peripheral, AdvertisingSet Set)> OpenAsync(bool autoRestart)
+    private async Task<(BleAdapter Adapter, BleAdapter Peripheral, AdvertisingSet Set)> OpenAsync(
+        bool autoRestart,
+        ILoggerFactory? logger = null
+    )
     {
         var advertising = new TaskCompletionSource<(BleAdapter, AdvertisingSet)>();
         var manager = new BleManager(
@@ -166,6 +196,7 @@ public sealed class AutoRestartTests
                             )
                     )
                 ),
+            loggerFactory: logger,
             timeProvider: _time
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
