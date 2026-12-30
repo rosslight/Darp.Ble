@@ -34,9 +34,6 @@ public sealed class BlePeripheral
     // One queue per WatchCentralsAsync loop; written under the lock, so a central is queued in the order it connected
     private readonly List<ItemQueue<ConnectedCentral>> _watchers = [];
 
-    // Set once closing disconnected every central; a central reported later goes with the driver
-    private bool _drained;
-
     // The GAP identity; changes are serialized and committed once the driver took them
     private readonly Lock _identityLock = new();
     private string _deviceName;
@@ -141,8 +138,8 @@ public sealed class BlePeripheral
     /// <summary> The connected centrals, as a snapshot </summary>
     /// <remarks>
     /// Connected means not known to be down: a central leaves the list once its <see cref="ConnectedCentral.Disconnected"/>
-    /// completed. So one whose link could not be taken down stays in it, although its connection ended for this app and its
-    /// states are disposed
+    /// completed. So one that is being disconnected stays in it until its link is down, although its calls already fail and
+    /// its states are disposed
     /// </remarks>
     public IReadOnlyList<ConnectedCentral> ConnectedCentrals
     {
@@ -157,8 +154,8 @@ public sealed class BlePeripheral
     /// <summary> The centrals connected now, then each new one once its connection is up; ends when the adapter is disposed or lost </summary>
     /// <remarks>
     /// Each loop has its own queue. A central may send requests before the loop reads it; handlers get the central
-    /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that this app
-    /// disconnected, also when its link could not be taken down
+    /// themselves. A central that disconnected meanwhile is still yielded. A new loop does not get a central that is being
+    /// disconnected
     /// </remarks>
     /// <param name="cancellationToken"> Ends the loop </param>
     /// <returns> The centrals, in the order they connected </returns>
@@ -201,15 +198,10 @@ public sealed class BlePeripheral
     {
         var central = new ConnectedCentral(this, connection, _timeProvider, _diagnostics, _logger);
         bool closed;
-        bool drained;
         lock (_lock)
         {
-            // Disposal closes admission before it drains, so a drained peripheral is always closed
-            drained = _drained;
             closed = _operations.IsClosed;
-            // Disposal waits for every central it can still see, also one it rejects
-            if (!drained)
-                _centrals.Add(connection, central);
+            _centrals.Add(connection, central);
             if (!closed)
             {
                 foreach (ItemQueue<ConnectedCentral> watcher in _watchers)
@@ -219,12 +211,9 @@ public sealed class BlePeripheral
         if (!closed)
             central.Lifetime.Open();
         _logger.LogCentralConnected(central.Peer);
-        // A central that connects while the adapter closes is let go at once; after disposal the driver's own disposal ends it
-        var rejected = new DisconnectInfo(DisconnectReason.LocalRequest);
-        if (drained)
-            central.Lifetime.ReportDown(rejected);
-        else if (closed)
-            _ = central.Lifetime.EndAsync(rejected);
+        // A central that connects while the adapter closes is let go at once
+        if (closed)
+            _ = central.Lifetime.DisconnectAsync();
     }
 
     internal void OnCentralDisconnected(ICentralConnectionDriver connection, DisconnectInfo info)
@@ -235,7 +224,7 @@ public sealed class BlePeripheral
         central?.Lifetime.ReportDown(info);
     }
 
-    /// <summary> Whether the link to a central is up, also one the app disconnected in vain </summary>
+    /// <summary> Whether the link to a central is up </summary>
     internal bool HasLink
     {
         get
@@ -434,8 +423,7 @@ public sealed class BlePeripheral
     {
         CloseAdmission();
         await _operations.CloseAndWaitAsync().ConfigureAwait(false);
-        while (!TryDrain())
-            await DisconnectAllAsync().ConfigureAwait(false);
+        await DisconnectAllAsync().ConfigureAwait(false);
     }
 
     /// <summary> Disconnects the centrals known now as the adapter closes, all at once: one that is out of range delays nobody else's end </summary>
@@ -445,16 +433,6 @@ public sealed class BlePeripheral
         lock (_lock)
             centrals = [.. _centrals.Values];
         await Task.WhenAll(centrals.Select(central => central.CloseAsync())).ConfigureAwait(false);
-    }
-
-    /// <summary> Leaves the centrals that still connect to the driver, unless it still works for one </summary>
-    private bool TryDrain()
-    {
-        lock (_lock)
-        {
-            _drained = _centrals.Values.All(central => central.IsOffDriver);
-            return _drained;
-        }
     }
 
     /// <summary> Waits until the handlers of every central returned and its states were disposed; call it after <see cref="DisposeAsync"/>, when no central is added any more </summary>

@@ -66,17 +66,18 @@ The adapter is lost, with every connection, scan and advertising set, when
 
 - the controller does not answer a command within `CommandTimeout` (2 s by default), or has no room for one that waits that long,
 - its answer cannot be read, or it reports a hardware error,
+- it does not report the end of a connection within the supervision timeout of the link and `CommandTimeout` after a disconnect,
 - or the connection to it fails, e.g. because the dongle was unplugged.
 
 `BleAdapter.Closed` completes with the reason. Dispose the adapter then and open it again. An adapter that sends no commands does not notice that its controller stopped working, unless the port reports it.
 
-The time runs from when the transport takes the command until the library reads the answer. It becomes up to 500 ms longer, once, when the process woke up late or is handling a packet at the end of it. So a healthy adapter can be lost when the process stands still while a command waits, e.g. at a breakpoint, in a suspended virtual machine or behind a logger that blocks. Raise the timeout for debugging or for a slow controller; 30 days is the most:
+The time runs from when the transport takes the command until the library reads the answer. It becomes up to 500 ms longer, once, when the process woke up late or is handling a packet at the end of it. So a healthy adapter can be lost when the process stands still while a command or a disconnect waits, e.g. at a breakpoint, in a suspended virtual machine or behind a logger that blocks. Raise the timeout for debugging or for a slow controller; 30 days is the most:
 
 ```csharp
 builder.AddSerialHciHost(options => options.CommandTimeout = TimeSpan.FromMinutes(10));
 ```
 
-A disconnect that the controller accepted may take the supervision timeout of the link and `CommandTimeout`. After that only the call fails; the connection counts as up, and you can try again.
+A disconnect waits for the end of the link also when the controller refuses it, as the other device may be ending the link at the same moment. It is not sent again. When the end does not come, the connection you disconnected ends with `LocalRequest` and the others with `TransportLost`.
 
 ## When the controller refuses a change
 
@@ -99,13 +100,14 @@ It follows the Bluetooth Core Specification, and these points matter most:
 | --- | --- |
 | Answers every command within `CommandTimeout` | The adapter is lost |
 | Reports a connection as up once, before any of its data | Reported again, the connection ends for the app. A central appears as a new connection; a link this adapter opened is taken down, so connect again. Data before the report is dropped |
-| Reports the end of a connection once, and nothing of it afterwards | A missing end is noticed at the next disconnect, or when the handle is used again. Later data can count for the next connection on the handle |
+| Reports the end of a connection once, and nothing of it afterwards | A missing end is noticed when the handle is used again, or at the next disconnect: a controller that does not know the link any more ends it, otherwise the adapter is lost. Later data can count for the next connection on the handle |
 | Gets what was sent to a connection before it gives its handle to another one | A disconnect or data meant for the old connection reaches the new one |
 | Completes a packet of a connection at least every 20 s while it holds any | The connection ends as `Stalled` once another one needs the buffers, which all share, although it may still work |
 | Accepts the command to stop an advertising set that is off | After a central connected through it, or a start that failed, the set does not start again. Dispose it and create another one |
 | Stops and removes an advertising set when asked | Disposing the set logs a warning. The set may stay on air, and creating another one then fails with the controller's status, until the adapter is opened again |
 | Leaves the scan off when it refuses to start it | The next start is refused, so the scan throws |
-| Reports the end of a cancelled attempt to connect | `ConnectAsync` waits for `CommandTimeout` longer and says so in its exception. A link that comes up later is taken down |
+| Reports the end of a cancelled attempt to connect | `ConnectAsync` waits for `CommandTimeout` longer and says so in its exception. The attempt is not cancelled again, so the next one may fail as `Busy` until the controller ended it. A link that comes up later is taken down |
+| Answers the command to connect before it reports what became of it | That report counts for an earlier attempt, so a link is taken down, and `ConnectAsync` waits until its token is cancelled |
 
 ## Linux
 

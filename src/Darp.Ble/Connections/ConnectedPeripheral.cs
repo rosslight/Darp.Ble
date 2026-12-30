@@ -110,25 +110,19 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
     /// </remarks>
     public int MaxWritePayloadLength => _maxWritePayloadLength;
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended. While the backend cannot take the link down, it waits: until the link goes down after all, or is given up as the adapter closes </summary>
-    /// <remarks>
-    /// So it may never complete while the adapter is open: after a <see cref="DisconnectAsync"/> that failed, and without an error
-    /// here after an ATT timeout or a <see cref="DisposeAsync"/> that could not take the link down. Limit the wait, or call
-    /// <see cref="DisconnectAsync"/> once a request failed with <see cref="BleDisconnectedException"/>: it completes with the
-    /// link down, or says why not. On a lost link it completes before the requests fail and the streams end; otherwise after them
-    /// </remarks>
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
+    /// <remarks> On a lost link it completes before the requests fail and the streams end; otherwise after them </remarks>
     public Task<DisconnectInfo> Disconnected => _link.Disconnected;
 
     /// <summary> Ends the connection. Calling it meanwhile waits for the same end; once the link is down, it does nothing </summary>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its backend released it </returns>
-    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. Requests and streams ended all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
     public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
         _link.DisconnectAsync(cancellationToken);
 
-    /// <summary> Ends the connection like <see cref="DisconnectAsync"/>, but only logs when the backend could not take the link down. After a <see cref="DisconnectAsync"/> that failed, it tries again too </summary>
-    /// <returns> A task that completes once the link is down and its backend released it, or once the backend could not take it down. The link is then kept, for another call or until the adapter closes </returns>
-    public ValueTask DisposeAsync() => new(_link.EndAsync(new DisconnectInfo(DisconnectReason.LocalRequest)));
+    /// <summary> Ends the connection like <see cref="DisconnectAsync"/> </summary>
+    /// <returns> A task that completes once the link is down and its backend released it </returns>
+    public ValueTask DisposeAsync() => new(_link.DisconnectAsync());
 
     /// <summary> The end of the link </summary>
     internal LinkLifetime Lifetime => _link;

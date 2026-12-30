@@ -107,28 +107,23 @@ public sealed class LinkEndTests
         await Should.ThrowAsync<BleDisconnectedException>(running.WithWatchdog());
     }
 
-    [Theory]
-    [InlineData(1, 0)]
-    [InlineData(5, 1)]
-    public async Task TheDriver_IsReleasedOnce_WhenTheLinkIsDownOrGivenUp(int failures, int retriesBeforeClosing)
+    /// <summary> Closing found no connection yet, so the attempt to connect ends it before it returns </summary>
+    [Fact]
+    public async Task ALinkThatComesUpWhileTheAdapterCloses_IsTakenDownAndReleased()
     {
-        var central = new TestCentralDriver { FailingDisconnects = failures };
+        using var hold = new ManualResetEventSlim();
+        var central = new TestCentralDriver { OnConnected = () => hold.Wait(Token) };
         BleAdapter adapter = await OpenAsync(central);
-        ConnectedPeripheral connection = await ConnectAsync(adapter);
-        TestConnectionDriver driver = await central.Connection;
-        await connection.DisposeAsync().AsTask().WithWatchdog();
-        for (var i = 0; i < retriesBeforeClosing; i++)
-            await connection.DisposeAsync().AsTask().WithWatchdog();
-        // The link is up, so the driver still has something to do
-        driver.DisposeCount.ShouldBe(0);
+        Task<ConnectedPeripheral> connecting = Task.Run(() => ConnectAsync(adapter), Token);
+        TestConnectionDriver driver = await central.Connection.WithWatchdog();
+        // Runs up to the wait for the attempt before it returns
+        Task closing = adapter.DisposeAsync().AsTask();
+        hold.Set();
 
-        await adapter.DisposeAsync().AsTask().WithWatchdog();
+        await closing.WithWatchdog();
 
-        driver.DisposeCount.ShouldBe(1);
-        driver.DisconnectCount.ShouldBe(2 + retriesBeforeClosing);
-        connection.Disconnected.IsCompleted.ShouldBeTrue();
-        await connection.DisposeAsync().AsTask().WithWatchdog();
-        driver.DisposeCount.ShouldBe(1);
+        await Should.ThrowAsync<ObjectDisposedException>(connecting.WithWatchdog());
+        (driver.DisconnectCount, driver.DisposeCount).ShouldBe((1, 1));
     }
 
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter) =>

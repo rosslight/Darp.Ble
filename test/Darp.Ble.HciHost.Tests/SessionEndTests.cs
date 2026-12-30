@@ -297,7 +297,7 @@ public sealed class SessionEndTests
 
         await device.DisposeAsync();
 
-        (await link.DisconnectAsync().WithWatchdog()).Result.ShouldBe(DisconnectResult.Down);
+        await link.DisconnectAsync().WithWatchdog();
         (await HciDevices.SetAddressAsync(device).WithWatchdog()).Result.ShouldBe(CommandResult.SessionOver);
     }
 

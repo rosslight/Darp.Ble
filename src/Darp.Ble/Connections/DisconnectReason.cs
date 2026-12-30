@@ -15,7 +15,7 @@ public enum DisconnectReason
     /// <summary> A GATT request was not answered within 30 s: by the other device, or by a hosted handler of this app </summary>
     AttTimeout,
 
-    /// <summary> The adapter was lost: its controller did not answer a command in time or reported a hardware error, or the transport to it failed, e.g. the dongle was unplugged. Closing the adapter and opening it again sets it up anew </summary>
+    /// <summary> The adapter was lost: its controller did not answer a command or end a link in time, or reported a hardware error, or the transport to it failed, e.g. the dongle was unplugged. Closing the adapter and opening it again sets it up anew </summary>
     TransportLost,
 
     /// <summary> The other device accepted no data for 20 s while another connection needed the adapter's send buffers, which all connections share, so the adapter ended this one </summary>

@@ -336,7 +336,7 @@ internal sealed class AclPacketQueue
         }
     }
 
-    /// <summary> Reports the links that stalled while another one waits for a buffer. Each counts from zero again, as it may stay up </summary>
+    /// <summary> Reports the links that stalled while another one waits for a buffer. Each counts from zero again </summary>
     private void ReportStalledLinks()
     {
         List<Link> stalled;

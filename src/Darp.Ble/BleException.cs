@@ -30,12 +30,6 @@ public class BleException : Exception
         NativeCode = nativeCode;
     }
 
-    /// <summary> A backend could not take a link down; each caller waiting for it gets its own exception </summary>
-    /// <param name="cause"> Why it failed </param>
-    /// <param name="canTryAgain"> Whether the caller has a connection it can disconnect again </param>
-    internal static BleException TakeDownFailed(Exception cause, bool canTryAgain) =>
-        new("The link could not be taken down", canTryAgain, (cause as BleException)?.NativeCode, cause);
-
     /// <summary> Whether the same operation can succeed later without a change by the user, e.g. a device out of range </summary>
     public bool IsTransient { get; }
 

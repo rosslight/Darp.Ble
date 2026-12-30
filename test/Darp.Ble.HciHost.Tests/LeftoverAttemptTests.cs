@@ -1,9 +1,11 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
@@ -119,6 +121,40 @@ public sealed class LeftoverAttemptTests
         logs.Entries.ShouldContain(entry => entry.EventId.Name == "UnownedLink");
     }
 
+    /// <summary> The wait for the end of the cancelled attempt is over, but the attempt itself is not closed yet </summary>
+    [Fact]
+    public async Task ALinkThatComesUpRightWhenItsCancelledAttemptIsGivenUp_IsTakenDown()
+    {
+        var time = new FakeTimeProvider();
+        using var logs = new RecordingLoggerFactory();
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
+        controller.Answer(Cancel, _ => [Cancelled]);
+        // Other tests of the process throw too; only the attempt runs in this context
+        var isThisTest = new AsyncLocal<bool> { Value = true };
+        var isUp = 0;
+        AppDomain.CurrentDomain.FirstChanceException += OnThrown;
+        try
+        {
+            await CancelConnectAsync(adapter, controller, time);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= OnThrown;
+        }
+
+        isUp.ShouldBe(1);
+        (await DisconnectedHandleAsync(controller)).ShouldBe(Late);
+        logs.Entries.Count(entry => entry.EventId.Name == "UnownedLink").ShouldBe(1);
+
+        // Holds the attempt up right after its wait timed out
+        void OnThrown(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (args.Exception is TimeoutException && isThisTest.Value && Interlocked.Exchange(ref isUp, 1) is 0)
+                controller.PushAsync(LateLink).Wait(Watchdog, CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task AnAttemptWhoseEndIsNeverReported_DoesNotHarmTheNext()
     {
@@ -133,8 +169,7 @@ public sealed class LeftoverAttemptTests
             .ConnectAsync(adapter, controller, new FakePeripheral(controller, Next))
             .WaitAsync(Watchdog, Token);
 
-        // The controller may still run the earlier attempt, and would refuse the next one then
-        controller.Commands.Take(2).ShouldBe([Cancel, Connect]);
+        controller.Commands[0].ShouldBe(Connect);
         controller.Commands.ShouldNotContain(HciOpCode.HCI_Disconnect);
         // Not when the test fails: closing would wait for a timeout of the fake clock then
         await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
@@ -249,38 +284,11 @@ public sealed class LeftoverAttemptTests
         controller.IsClosed.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task ClosingTheAdapter_TriesOnceMoreToEndALateLinkThatStayedUp()
-    {
-        await using var controller = new FakeController();
-        using var staysUp = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name is "UnownedLinkStaysUp")
-                staysUp.Set();
-        });
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
-        );
-        await controller.PushAsync(LateLink);
-        staysUp.Wait(Watchdog, Token).ShouldBeTrue();
-        controller.StartRecording();
-        controller.Answer(HciOpCode.HCI_Disconnect, _ => [FakeController.CommandStatus(HciOpCode.HCI_Disconnect)]);
-
-        Task closing = adapter.DisposeAsync().AsTask();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
-
-        controller.IsClosed.ShouldBeFalse();
-        await controller.PushAsync(
-            HciMessages.HciDisconnectionCompleteEvent(Late, HciCommandStatus.ConnectionTerminatedByLocalHost)
-        );
-        await closing.WaitAsync(Watchdog, Token);
-        controller.Commands.ShouldBe([HciOpCode.HCI_Disconnect]);
-    }
-
-    [Fact]
-    public async Task ALinkThatComesUpWhileTheAdapterCloses_IsTakenDownToo()
+    [Theory]
+    [InlineData(HciLeConnectionRole.Central)]
+    // A central that connects; it has an owner
+    [InlineData(HciLeConnectionRole.Peripheral)]
+    internal async Task ALinkThatComesUpWhileTheAdapterCloses_IsTakenDownToo(HciLeConnectionRole role)
     {
         await using var controller = new FakeController();
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
@@ -289,7 +297,7 @@ public sealed class LeftoverAttemptTests
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect).WaitAsync(Watchdog, Token);
 
         Task closing = adapter.DisposeAsync().AsTask();
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Next)).WaitAsync(Watchdog, Token);
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Next, role: role)).WaitAsync(Watchdog, Token);
         await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect, occurrence: 2).WaitAsync(Watchdog, Token);
 
         await controller.PushAsync(
@@ -302,29 +310,6 @@ public sealed class LeftoverAttemptTests
             HciMessages.HciDisconnectionCompleteEvent(Next, HciCommandStatus.ConnectionTerminatedByLocalHost)
         );
         await closing.WaitAsync(Watchdog, Token);
-    }
-
-    [Fact]
-    public async Task ClosingTheAdapter_GivesUpALateLinkItCannotEndAfterOneMoreTry()
-    {
-        await using var controller = new FakeController();
-        using var staysUp = new ManualResetEventSlim();
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name is "UnownedLinkStaysUp")
-                staysUp.Set();
-        });
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
-        controller.Answer(HciOpCode.HCI_Disconnect, _ =>
-            [FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed)]
-        );
-        await controller.PushAsync(LateLink);
-        staysUp.Wait(Watchdog, Token).ShouldBeTrue();
-        controller.StartRecording();
-
-        await adapter.DisposeAsync().AsTask().WaitAsync(Watchdog, Token);
-
-        controller.Commands.ShouldBe([HciOpCode.HCI_Disconnect]);
     }
 
     [Fact]
@@ -342,24 +327,6 @@ public sealed class LeftoverAttemptTests
 
         await closing.WaitAsync(Watchdog, Token);
         controller.IsClosed.ShouldBeTrue();
-    }
-
-    /// <summary> The caller learns of the loss, so the log does not tell of an attempt the controller may go on with </summary>
-    [Fact]
-    public async Task ATransportLostWhileConnecting_IsNoAttemptThatWasNotTakenBack()
-    {
-        await using var controller = new FakeController();
-        using var logs = new RecordingLoggerFactory();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logs);
-        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(Connect);
-        // Behind the answer to the attempt
-        await controller.PushAsync(HciMessage.CommandCompleteEventToHost("010000"));
-
-        controller.Fail(new IOException("The port is gone"));
-
-        await Should.ThrowAsync<BleConnectException>(connecting.WaitAsync(Watchdog, Token));
-        logs.Entries.ShouldNotContain(entry => entry.EventId.Name == "AttemptNotTakenBack");
     }
 
     [Fact]

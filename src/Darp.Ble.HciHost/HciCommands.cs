@@ -10,7 +10,7 @@ namespace Darp.Ble.HciHost;
 
 /// <summary>
 /// The edge of the drivers, where the outcome of a command becomes an exception the app may see. Connecting has its own
-/// kinds of failure in <see cref="Connections.HciHostCentralDriver"/>, and taking a link down in <see cref="Connections.HciDisconnects"/>
+/// kinds of failure in <see cref="Connections.HciHostCentralDriver"/>, and taking a link down does not fail
 /// </summary>
 internal static class HciCommands
 {

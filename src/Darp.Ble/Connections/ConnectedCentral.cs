@@ -82,9 +82,8 @@ public sealed class ConnectedCentral
     /// </remarks>
     public int MaxNotificationLength => AttPayload.MaxLength(_connection.Mtu);
 
-    /// <summary> Completes once, when the connection ended and its link is down, with why it ended. While the backend cannot take the link down, which <see cref="DisconnectAsync"/> reports, it waits: until the link goes down after all, or is given up as the adapter closes </summary>
+    /// <summary> Completes once, when the connection ended and its link is down, with why it ended </summary>
     /// <remarks>
-    /// After a failed disconnect it may never complete while the adapter is open, so limit the wait.
     /// Handlers that still run then were cancelled and may still be returning; the states are disposed after they returned.
     /// So a handler of this central can await it
     /// </remarks>
@@ -94,19 +93,17 @@ public sealed class ConnectedCentral
     /// <remarks> Does not wait for the handlers, so a handler of this central can await it </remarks>
     /// <param name="cancellationToken"> Stops waiting; the connection still ends </param>
     /// <returns> A task that completes once the connection ended and its link is down </returns>
-    /// <exception cref="BleException"> The backend could not take the link down, which may still be up. The connection ended for this app all the same. Calling it again tries again to take the link down, and closing the adapter does so one last time </exception>
     public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
         _link.DisconnectAsync(cancellationToken);
 
     /// <summary>
-    /// Ends the connection as its adapter closes and waits for its notifications too, so the driver can be released. The
-    /// link gets one last try when it stayed up. Only logs when the backend could not take it down
+    /// Ends the connection as its adapter closes and waits for its notifications too, so the driver can be released
     /// </summary>
     internal async Task CloseAsync()
     {
         try
         {
-            await _link.CloseAsync().ConfigureAwait(false);
+            await _link.DisconnectAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -116,9 +113,6 @@ public sealed class ConnectedCentral
 
     /// <summary> The end of the link </summary>
     internal LinkLifetime Lifetime => _link;
-
-    /// <summary> Whether the link is over and no notification is with the driver any more; handlers may still run </summary>
-    internal bool IsOffDriver => _link.IsOver && _notifications.IsDrained;
 
     /// <summary> Completes once the connection ended, the handlers returned and the states were disposed </summary>
     internal Task Released => _released.Task;

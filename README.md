@@ -162,7 +162,7 @@ await using AdvertisingSet advertising = await adapter.Broadcaster.StartAdvertis
 
 `adapter.Central.ConnectAsync(address)` returns a `ConnectedPeripheral` once the link is up and the MTU is agreed, or throws a `BleConnectException` whose `Kind` says why (`Unreachable`, `TimedOut`, `Rejected`, `Busy`).
 It has no time limit of its own: HciHost and WinRT keep trying until the token is cancelled, so pass one that times out.
-You own the connection: disposing it disconnects. `Disconnected` completes once with the reason when the link is down, also when the peripheral disconnects first. When the backend cannot take the link down, `DisconnectAsync` throws and `Disconnected` stays open: call it again, and limit how long you wait for `Disconnected`. Disposing the connection and an ATT timeout only log that.
+You own the connection: disposing it disconnects. `Disconnected` completes once with the reason when the link is down, also when the peripheral disconnects first. `DisconnectAsync` only throws when its token is cancelled. On HciHost it takes as long as the link's supervision timeout when the peripheral is out of range; when the controller does not report the end after that, [the adapter is lost](https://github.com/rosslight/Darp.Ble/blob/main/docs/hcihost.md#when-the-controller-does-not-answer).
 The adapter's scans pause while it connects and continue afterwards.
 
 ```csharp

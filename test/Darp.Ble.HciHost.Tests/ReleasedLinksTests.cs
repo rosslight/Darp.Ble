@@ -40,54 +40,6 @@ public sealed class ReleasedLinksTests
         await ShouldBeCollectedAsync(connection);
     }
 
-    /// <summary> The link stays up, so its driver goes on to wait for the end </summary>
-    [Fact]
-    public async Task DisconnectsThatFailed_KeepNothingOfTheirCallers()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-        controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
-
-        WeakReference first = await FailToDisconnectAsync(connection);
-        WeakReference second = await FailToDisconnectAsync(connection);
-
-        await ShouldBeCollectedAsync(first);
-        await ShouldBeCollectedAsync(second);
-    }
-
-    /// <summary> The host keeps a link nobody waited for while it stays up, for another try when the adapter closes </summary>
-    [Fact]
-    public async Task ALateLinkThatWentDownAfterItsDisconnectFailed_IsNotKept()
-    {
-        await using var controller = new FakeController();
-        controller.Answer(HciOpCode.HCI_Disconnect, _ => [Refused]);
-        using var stayedUp = new SemaphoreSlim(0);
-        using var logger = new RecordingLoggerFactory(onLog: entry =>
-        {
-            if (entry.EventId.Name is "UnownedLinkStaysUp")
-                stayedUp.Release();
-        });
-        await using var device = new HciDevice(
-            controller,
-            HciAdapter.Address.Value,
-            HciSettings.Default,
-            TimeProvider.System,
-            logger
-        );
-        await device.InitializeAsync(Token);
-        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle));
-        WeakReference link = LinkOf(device);
-        await stayedUp.WaitAsync(Token).WithWatchdog();
-
-        await controller.PushAsync(HciMessages.HciDisconnectionCompleteEvent(Handle));
-
-        await ShouldBeCollectedAsync(link);
-    }
-
-    private static HciMessage Refused =>
-        FakeController.CommandStatus(HciOpCode.HCI_Disconnect, HciCommandStatus.CommandDisallowed);
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<WeakReference> ConnectAndDisconnectAsync(
         BleAdapter adapter,
@@ -106,16 +58,6 @@ public sealed class ReleasedLinksTests
         ConnectedCentral central = adapter.Peripheral.ConnectedCentrals[0];
         await central.DisconnectAsync(Token).WithWatchdog();
         return new WeakReference(central);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<WeakReference> FailToDisconnectAsync(ConnectedPeripheral connection)
-    {
-        var state = new object();
-        // Flows into everything the disconnect starts, and ends with this method for the test
-        CallerState.Value = state;
-        await Should.ThrowAsync<BleException>(connection.DisconnectAsync(Token).WithWatchdog());
-        return new WeakReference(state);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -17,9 +17,6 @@ internal sealed class OperationTracker
         }
     }
 
-    /// <summary> Whether it is closed and every admitted operation exited </summary>
-    public bool IsDrained => _drained.Task.IsCompleted;
-
     /// <summary> Admits an operation; every successful call needs exactly one <see cref="Exit"/> </summary>
     /// <param name="owner"> The type named in the exception when the tracker is closed </param>
     /// <param name="adapter"> The adapter that closed it then </param>

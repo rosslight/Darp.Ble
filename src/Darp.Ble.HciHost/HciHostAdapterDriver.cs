@@ -108,7 +108,7 @@ internal sealed class HciHostAdapterDriver : IBleAdapterDriver
     {
         try
         {
-            await _device.Host.EndUnownedLinksAsync().ConfigureAwait(false);
+            await _device.Host.EndLinksAsync().ConfigureAwait(false);
         }
         finally
         {

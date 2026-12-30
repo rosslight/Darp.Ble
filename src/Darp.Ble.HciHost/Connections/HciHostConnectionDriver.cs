@@ -285,27 +285,24 @@ internal sealed partial class HciHostConnectionDriver : IConnectionDriver
     private void Error(AttOpCode opCode, ushort handle, AttErrorCode code) =>
         _connection.EnqueueGattErrorResponse(opCode, handle, code);
 
-    /// <summary> Takes the link down unless it is down already. A link that stays up still reports its end, so another try learns of it before the handle can go to the next link </summary>
-    /// <exception cref="BleException"> The link stays up </exception>
-    public async Task DisconnectAsync()
+    /// <summary> Takes the link down unless it is down already </summary>
+    public Task DisconnectAsync()
     {
         // At once: disconnecting a peer that is out of range takes as long as its supervision timeout
         Client.End(new BleException("The connection was released"));
-        DisconnectOutcome outcome = await _connection.DisconnectAsync().ConfigureAwait(false);
-        outcome.ThrowIfUp();
+        return _connection.DisconnectAsync();
     }
 
-    /// <summary> Takes down a link the core never got. It has no owner any more, so when it stays up, closing the adapter tries again </summary>
-    public Task<DisconnectOutcome> GiveBackAsync()
+    /// <summary> Takes down a link the core never got </summary>
+    public Task GiveBackAsync()
     {
         _assemblerSubscription.Dispose();
-        _connection.OnEnded = null;
-        Task<DisconnectOutcome> disconnecting = _connection.DisconnectAsync();
+        Task disconnecting = _connection.DisconnectAsync();
         _connection.Logger?.LogUnownedLink(_connection.ConnectionHandle);
         return disconnecting;
     }
 
-    /// <summary> The link is down or given up: nothing it receives is handled any more </summary>
+    /// <summary> The link is down: nothing it receives is handled any more </summary>
     public ValueTask DisposeAsync()
     {
         _assemblerSubscription.Dispose();

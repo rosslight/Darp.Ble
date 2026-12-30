@@ -143,7 +143,7 @@ public sealed class SilentControllerTests
             .ShouldBeAssignableTo<OperationCanceledException>()
             .ShouldNotBeNull();
         cancelled.CancellationToken.ShouldBe(cancel.Token);
-        cancelled.InnerException.ShouldBeOfType<BleException>();
+        cancelled.InnerException.ShouldBeAssignableTo<BleException>();
     }
 
     [Fact]
