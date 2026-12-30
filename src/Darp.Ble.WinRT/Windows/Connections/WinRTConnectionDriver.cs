@@ -195,7 +195,7 @@ internal sealed class WinRTConnectionDriver : IConnectionDriver
             _sink.OnDisconnected(new DisconnectInfo(reason));
     }
 
-    /// <summary> Nothing to wait for: the disposal that follows releases the session, which lets go of the link. A call that is with Windows already ends when Windows answers it </summary>
+    /// <summary> Nothing to wait for: the disposal that follows releases the session, which lets go of the link. A call that is with Windows already ends when Windows answers it, or gives it up 30 s after it was sent, and the link stays up until then </summary>
     public Task DisconnectAsync() => Task.CompletedTask;
 
     /// <summary> Releases this app's part without waiting for the physical link. It runs once, so every step runs, whatever failed before: a session, device or service that is left would keep the link </summary>
