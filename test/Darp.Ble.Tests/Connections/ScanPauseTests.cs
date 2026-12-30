@@ -116,7 +116,7 @@ public sealed class ScanPauseTests
     }
 
     [Fact]
-    public async Task SettingsRefusedAfterAConnect_AreLogged_WhenTheDriverAlsoReportsAFailure()
+    public async Task SettingsRefusedAfterAConnect_AreNotLogged_WhenTheDriverReportedAFailureBefore()
     {
         var loggerFactory = new RecordingLoggerFactory();
         await using BleAdapter adapter = await OpenAsync(loggerFactory);
@@ -137,7 +137,11 @@ public sealed class ScanPauseTests
         await using ConnectedPeripheral connection = await connecting;
 
         (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(reported);
-        loggerFactory.Entries.Count(entry => ReferenceEquals(entry.Exception, _observer.Refusal)).ShouldBe(1);
+        // The next scan gets the refusal, as the settings stay
+        loggerFactory
+            .Entries.Where(entry => entry.EventId.Id == 1103)
+            .Select(entry => entry.Exception)
+            .ShouldBe([reported]);
     }
 
     [Theory]

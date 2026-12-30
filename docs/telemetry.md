@@ -80,6 +80,8 @@ A connection counts until its link is down and its backend released it; its end 
 | 1405 | SlowHandlers | Warning | Handlers of central {Address} still run {Delay} after its connection started ending; its cleanup waits for them |
 | 1406 | WriteCommandsDropped | Warning | Writes without response of central {Address} are dropped while {Capacity} of them wait for their handlers |
 
+The radio scan is shared, so 1103 is written once for each radio scan that fails, however many scans the app runs and whether or not it reads them; each of these scans ends with the error. A new scan whose radio refuses to start throws and is not logged; only a failure the driver reports meanwhile is, e.g. as the controller was lost. 1104 is written once for each scan whose queue overflowed, when the app reads its end.
+
 Advertising events show the adapter's own advertising address, which `IncludeAddresses` does not hide.
 
 ## HCI backend (`Darp.Ble.HciHost`)

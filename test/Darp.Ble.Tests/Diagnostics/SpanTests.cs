@@ -150,6 +150,25 @@ public sealed class SpanTests
     }
 
     [Fact]
+    public async Task AScanWhoseRadioFails_EndsItsSpanWithTheFailure()
+    {
+        using var spans = new RecordedSpans();
+        var observer = new Scanning.TestObserverDriver();
+        var manager = new BleManager(builder =>
+            builder.AddBackend(new Lifecycle.TestBackend(new Lifecycle.TestAdapterDriver { Observer = observer }))
+        );
+        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+        Task<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).FirstAsync(Token).AsTask();
+
+        observer.Fail(new BleException("The radio failed"));
+
+        await Should.ThrowAsync<BleException>(scan);
+        Activity scanSpan = spans.Single("Scan");
+        scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
+        scanSpan.GetTagItem("darp.ble.outcome").ShouldBe("error");
+    }
+
+    [Fact]
     public async Task ACancelledScanWhoseRadioCannotStop_EndsItsSpanWithTheFailure()
     {
         using var spans = new RecordedSpans();
