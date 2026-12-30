@@ -163,11 +163,19 @@ internal sealed class RequestQueue
                 throw e.WithToken(cancellationToken);
             throw;
         }
+        catch (Exception e) when (cancellationToken.IsCancellationRequested)
+        {
+            // The driver failed before the wait saw the caller's token
+            throw new OperationCanceledException("The request was cancelled", e, cancellationToken);
+        }
         catch (Exception e) when (IsClosed)
         {
             // The driver fails what it ran when the link goes; the caller learns why the connection ended
             throw Disconnected(e);
         }
+        // The driver answered before the wait saw the caller's token. It may have stopped halfway, e.g. in a long read, so
+        // its answer may be cut short
+        cancellationToken.ThrowIfCancellationRequested();
         // An answer that completes once the connection ended does not count; the caller sees the same end as Disconnected
         if (IsClosed)
             throw Disconnected(innerException: null);

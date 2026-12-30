@@ -395,6 +395,44 @@ public sealed class GattClientTests
         peripheral.ValueOf(_control).ShouldBe(Counting(512));
     }
 
+    /// <summary> The host sends no Read Blob for a caller that gave up, so it has only the start of the value </summary>
+    [Fact]
+    public async Task ALongReadCancelledBeforeItsFirstAnswer_NeverReturnsPartOfTheValue()
+    {
+        await using var controller = new FakeController();
+        FakePeripheral peripheral = LongValues(controller, Counting(40));
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
+        IReadOnlyList<RemoteGattCharacteristic> characteristics = await (
+            await connection.DiscoverServiceAsync(0x180A, Token)
+        ).DiscoverCharacteristicsAsync(Token);
+        peripheral.HoldAnswers = true;
+        using var cancel = new CancellationTokenSource();
+        // The answer is there before the thread that sent the request goes on to wait for it
+        controller.OnAclSent = () =>
+        {
+            controller.OnAclSent = null;
+            cancel.Cancel();
+            Task.Run(AnswerAsync, Token).Wait(TimeSpan.FromSeconds(10), Token).ShouldBeTrue();
+        };
+
+        OperationCanceledException error = await Should.ThrowAsync<OperationCanceledException>(() =>
+            characteristics[0].ReadAsync(cancel.Token)
+        );
+
+        error.CancellationToken.ShouldBe(cancel.Token);
+        peripheral.HoldAnswers = false;
+        (await characteristics[1].ReadAsync(Token).WithWatchdog()).ShouldBe([1]);
+
+        async Task AnswerAsync()
+        {
+            await peripheral.WaitForReceivedAsync(received =>
+                received.Any(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_REQ)
+            );
+            await peripheral.ReleaseAsync();
+        }
+    }
+
     [Fact]
     public async Task ALongReadCancelledAfterItWasSent_SendsNoFurtherTransaction()
     {

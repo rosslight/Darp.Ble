@@ -80,6 +80,9 @@ internal sealed class FakeController : ITransportLayer
     /// <summary> Whether every ACL packet from the host is reported back as completed at once; turn off to hold the controller's buffers </summary>
     public bool CompletePacketsAutomatically { get; set; } = true;
 
+    /// <summary> Runs after each ACL packet of the host, on the thread that sent it: until it returns, the host does not go on </summary>
+    public Action? OnAclSent { get; set; }
+
     /// <summary> The link of a peer that accepts no data: its packets stay in the controller's buffers </summary>
     public ushort? StalledLink { get; set; }
 
@@ -292,6 +295,7 @@ internal sealed class FakeController : ITransportLayer
             _ = PushAsync(HciMessages.HciNumberOfCompletedPacketsEvent(handle));
         }
         _aclToController.Writer.TryWrite(message);
+        OnAclSent?.Invoke();
     }
 
     ValueTask ITransportLayer.InitializeAsync(
