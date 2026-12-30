@@ -55,8 +55,9 @@ The library reads a connection from its first byte as packets, and the first com
 
 When the process ends abruptly, a dongle does not notice. It may still hold packets for the old session, or wait for the rest of one. Then:
 
-- Opening may fail, also several times. Open again, or replug the dongle. Not every such failure has `IsTransient` set.
+- Opening may fail, also several times. Open again, or replug the dongle. Not every such failure has `IsTransient` set. A device that is no HCI controller can be reported as transient too, so limit the number of tries.
 - Opening may also succeed on an old answer to a reset, while the controller keeps its old state. If a clean start matters, replug the dongle before opening.
+- What the controller sends before it answers the reset is not told apart from the rest: old data, events of links and answers are dropped with a warning (events 2092, 2006 and 2103), and a hardware error of the old session fails the opening. Vendor events and answers that only report room for commands appear in the trace log alone.
 
 A stream of your own has to start clean too, e.g. discard the old input of a serial port before returning it.
 

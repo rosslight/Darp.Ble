@@ -60,7 +60,11 @@ internal static class AclConnectionExtensions
     {
         ArgumentNullException.ThrowIfNull(connection);
         if (connection.DisconnectToken.IsCancellationRequested)
-            return ValueTask.FromException(connection.CreateDisconnectedException($"send {attPdu.OpCode}"));
+        {
+            return ValueTask.FromException(
+                new HciException($"The link 0x{connection.ConnectionHandle:X3} is down: {attPdu.OpCode} was not sent")
+            );
+        }
         (byte[] frame, int length) = Encode(connection, attPdu);
         return connection.AclPacketQueue.SendAsync(
             connection.Link,

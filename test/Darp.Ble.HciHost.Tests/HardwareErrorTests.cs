@@ -122,6 +122,20 @@ public sealed class HardwareErrorTests
         exception.IsTransient.ShouldBeTrue();
     }
 
+    /// <summary> It is not told apart from one of this session: the next attempt finds a clean controller </summary>
+    [Fact]
+    public async Task FromBeforeTheReset_FailsTheOpening_AndIsTransient()
+    {
+        await using var controller = new FakeController();
+        controller.Answer(HciOpCode.HCI_Reset, _ => [HardwareError, HciMessage.CommandCompleteEventToHost("01030C00")]);
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(
+            HciAdapter.OpenAsync(controller).WaitAsync(Watchdog, Token)
+        );
+
+        exception.IsTransient.ShouldBeTrue();
+    }
+
     private static async Task ShouldBeUnreachableAsync(Task connecting)
     {
         BleConnectException exception = await Should.ThrowAsync<BleConnectException>(

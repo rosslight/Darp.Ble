@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using Darp.Ble.Hci.Transport;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -64,6 +65,20 @@ public sealed class StreamTests
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
         exception.IsTransient.ShouldBe(isTransient);
         exception.InnerException.ShouldBeSameAs(failure);
+    }
+
+    /// <summary> A process that ended without closing leaves it behind; nothing but the next try tells that it is gone </summary>
+    [Fact]
+    public async Task TheRestOfAPacketFromAnEarlierSession_FailsTheOpening_AndIsTransient()
+    {
+        var stream = new ControllerStream();
+        stream.Push(0x20, 0x07, 0x00, 0x03);
+        BleAdapterInfo info = await AdapterAsync(_ => ValueTask.FromResult<Stream>(stream));
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => info.OpenAsync(Token));
+
+        exception.InnerException.ShouldNotBeNull().InnerException.ShouldBeOfType<InvalidH4PacketTypeException>();
+        exception.IsTransient.ShouldBeTrue();
     }
 
     [Fact]

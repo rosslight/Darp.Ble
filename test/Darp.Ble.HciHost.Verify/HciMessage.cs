@@ -89,7 +89,7 @@ internal sealed record HciMessage(HciDirection Direction, HciPacketType Type, by
         TParameters parameters,
         byte numPackets = 1
     )
-        where TParameters : ICommandStatusResult, IBinaryWritable
+        where TParameters : IBinaryWritable
     {
         return EventToHost(
             new HciCommandCompleteEvent

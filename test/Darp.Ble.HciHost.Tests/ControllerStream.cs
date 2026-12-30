@@ -19,6 +19,9 @@ internal sealed class ControllerStream(Action<CancellationToken>? onRead = null,
     /// <summary> How often the host closed the stream </summary>
     public int CloseCount { get; private set; }
 
+    /// <summary> The host reads these bytes next, whether they are a packet or not </summary>
+    public void Push(params byte[] bytes) => _toHost.Writer.TryWrite(bytes);
+
     /// <summary> The controller goes away: the host reads the end of the stream </summary>
     public void End() => _toHost.Writer.TryComplete();
 

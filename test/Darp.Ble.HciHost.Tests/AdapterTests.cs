@@ -167,6 +167,20 @@ public sealed class AdapterTests
     }
 
     [Fact]
+    public async Task AnAcceptedCommandWhoseAnswerIsCutShort_FailsOpening()
+    {
+        await using var controller = new FakeController();
+        // The status alone, without the buffer sizes
+        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Buffer_Size_V1, "01022000");
+
+        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() =>
+            HciAdapter.OpenAsync(controller).WaitAsync(TimeSpan.FromSeconds(5), Token)
+        );
+
+        exception.ToString().ShouldContain("could not be read");
+    }
+
+    [Fact]
     public async Task AResetRefusedWithACommandStatus_FailsOpeningAtOnce()
     {
         await using var controller = new FakeController();

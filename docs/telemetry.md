@@ -97,7 +97,6 @@ The HCI layer logs under categories that start with `Darp.Ble.Hci` and traces on
 | 2006 | PacketTransmissionWarning | Warning | {Source} to {Destination}: {PacketName} {Message} |
 | 2007 | AttPacketTransmission | Trace | {Source} to {Destination}: [0x{ConnectionHandle:X3}]: {PacketName} |
 | 2008 | ReceivedUnknownAttPacket | Warning | {Source} to {Destination}: [0x{ConnectionHandle:X3}]: {OpCode} |
-| 2009 | AttPacketTransmissionWarning | Warning | {Source} to {Destination}: [0x{ConnectionHandle:X3}]: {PacketName} {Message} |
 | 2010 | L2CapFrameDropped | Warning | Connection [0x{ConnectionHandle:X3}]: Dropped an L2CAP frame because {Reason}: {AssembledLength} bytes before packet {@Packet} |
 | 2011 | UnsupportedPacketBoundaryFlag | Warning | Connection [0x{ConnectionHandle:X3}]: Got unsupported packet boundary flag for packet {@Packet} |
 | 2012 | SignalingPacketTransmission | Trace | {Source} to {Destination}: [0x{ConnectionHandle:X3}]: {Code} with identifier {Identifier} |

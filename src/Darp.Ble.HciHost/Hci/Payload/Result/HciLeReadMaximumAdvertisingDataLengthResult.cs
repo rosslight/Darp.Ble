@@ -5,9 +5,9 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciLeReadMaximumAdvertisingDataLengthCommand"/> </summary>
 [BinaryObject]
-internal readonly partial record struct HciLeReadMaximumAdvertisingDataLengthResult : ICommandStatusResult
+internal readonly partial record struct HciLeReadMaximumAdvertisingDataLengthResult
 {
-    /// <inheritdoc />
+    /// <summary> Whether the controller accepted the command </summary>
     public required HciCommandStatus Status { get; init; }
 
     /// <summary> Max_Advertising_Data_Length </summary>

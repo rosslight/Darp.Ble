@@ -26,7 +26,7 @@ internal static class HciCommands
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TResult
     >(this HciDevice device, TCommand command, string action, CancellationToken cancellationToken)
         where TCommand : IHciCommand
-        where TResult : unmanaged, ICommandStatusResult, IBinaryReadable<TResult>
+        where TResult : unmanaged, IBinaryReadable<TResult>
     {
         (CommandOutcome outcome, TResult answer) = await device
             .Host.RunCommandAsync<TCommand, TResult>(command, cancellationToken)

@@ -77,7 +77,7 @@ internal sealed class CommandChannel : IDisposable
     /// <summary> Sends a command once it is its turn, and waits for the answer </summary>
     /// <param name="packet"> The command </param>
     /// <param name="link"> The link the command is for; it is not sent once that is down, as the handle may belong to another one </param>
-    /// <param name="read"> Reads the status of a Command Complete; null for a command that is answered with a Command Status </param>
+    /// <param name="read"> Reads the parameters of a Command Complete; null for a command that is answered with a Command Status </param>
     /// <param name="onAnswered">
     /// Called with the answer on the read loop, before anything the controller sent after it is handled. Not called for a
     /// command without an answer. Must not block
@@ -105,8 +105,7 @@ internal sealed class CommandChannel : IDisposable
         }
         try
         {
-            // What may throw runs while only the turn is taken, which goes back below: the encoding and the app's logger
-            _ = packet.ToArrayLittleEndian();
+            // The app's logger may throw. It runs while only the turn is taken, which goes back below
             log(packet);
             while (true)
             {
@@ -152,7 +151,8 @@ internal sealed class CommandChannel : IDisposable
                 Settle();
                 return withdrawn;
             }
-            if (!_hasRoom)
+            // The reset always goes: until then, whatever reports the room is of an earlier session
+            if (!_hasRoom && command.OpCode is not HciOpCode.HCI_Reset)
             {
                 // The time for the room runs from the first look on
                 if (!_isOwed)
@@ -168,6 +168,10 @@ internal sealed class CommandChannel : IDisposable
     }
 
     /// <summary> Hands the command over. A transport that does not take a packet has failed, so nothing has to be put back </summary>
+    /// <remarks>
+    /// The commands of this host fit their encoded size, whatever an app passes. One that does not is a defect, and ends the
+    /// session too. With trace logging on, its log fails first: then it is not handed over, and the session goes on
+    /// </remarks>
     private async Task<CommandOutcome> HandOverAsync<TCommand>(
         HciCommandPacket<TCommand> packet,
         PendingCommand command
@@ -307,8 +311,9 @@ internal sealed class CommandChannel : IDisposable
     public void Dispose() => _timer.Dispose();
 }
 
-/// <summary> Reads the status of a Command Complete; null when its parameters cannot be read </summary>
-internal delegate HciCommandStatus? ReadAnswer(ReadOnlySpan<byte> parameters);
+/// <summary> Reads the parameters of a Command Complete the controller accepted </summary>
+/// <returns> Whether they could be read </returns>
+internal delegate bool ReadAnswer(ReadOnlySpan<byte> parameters);
 
 /// <summary> A command from the moment it takes the controller's room until its answer </summary>
 internal sealed class PendingCommand(HciOpCode opCode, ReadAnswer? read, Action<CommandOutcome>? onAnswered)
@@ -336,7 +341,8 @@ internal sealed class PendingCommand(HciOpCode opCode, ReadAnswer? read, Action<
         {
             if (!isComplete)
                 return true;
-            told = _read(parameters);
+            if (!_read(parameters))
+                return false;
         }
         if (told is not { } answer)
             return false;

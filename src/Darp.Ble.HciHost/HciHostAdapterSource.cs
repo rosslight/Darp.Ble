@@ -82,8 +82,16 @@ internal sealed class HciHostAdapterSource(
         }
     }
 
-    /// <summary> Whether the controller did not answer in time or failed, or its connection had an error, also as the cause of a failed command </summary>
+    /// <summary>
+    /// Whether the controller did not answer in time or failed, or its connection had an error, also as the cause of a failed
+    /// command. Bytes that are no packet count too: they may be the rest of one from an earlier session
+    /// </summary>
     private static bool IsTransient(Exception exception) =>
-        exception is TimeoutException or IOException or UnauthorizedAccessException or HciHardwareErrorException
+        exception
+            is TimeoutException
+                or IOException
+                or UnauthorizedAccessException
+                or HciHardwareErrorException
+                or InvalidH4PacketTypeException
         || (exception.InnerException is { } cause && IsTransient(cause));
 }

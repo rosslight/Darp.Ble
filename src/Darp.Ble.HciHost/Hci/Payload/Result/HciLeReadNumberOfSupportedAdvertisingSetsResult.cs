@@ -5,9 +5,9 @@ namespace Darp.Ble.Hci.Payload.Result;
 
 /// <summary> Response to <see cref="HciLeReadNumberOfSupportedAdvertisingSetsCommand"/> </summary>
 [BinaryObject]
-internal readonly partial record struct HciLeReadNumberOfSupportedAdvertisingSetsResult : ICommandStatusResult
+internal readonly partial record struct HciLeReadNumberOfSupportedAdvertisingSetsResult
 {
-    /// <inheritdoc />
+    /// <summary> Whether the controller accepted the command </summary>
     public required HciCommandStatus Status { get; init; }
 
     /// <summary> Number of advertising sets supported at the same time </summary>
