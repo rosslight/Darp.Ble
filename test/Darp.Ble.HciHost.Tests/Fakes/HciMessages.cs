@@ -86,7 +86,7 @@ internal static class HciMessages
         params AttGroupTypeData[] attributeDataList
     )
     {
-        byte length = attributeDataList.Length > 0 ? checked((byte)attributeDataList[0].GetByteCount()) : (byte)0;
+        byte length = checked((byte)attributeDataList[0].GetByteCount());
         Debug.Assert(attributeDataList.All(x => x.GetByteCount() == length));
 
         return AttToHost(
@@ -100,10 +100,6 @@ internal static class HciMessages
         params AttReadByTypeData[] attributeDataList
     )
     {
-        if (attributeDataList.Length == 0)
-        {
-            return AttToHost(connectionHandle, new AttReadByTypeRsp { Length = 0, AttributeDataList = [] });
-        }
         // Length includes handle (2 bytes) + value length
         byte valueLength = checked((byte)attributeDataList[0].Value.Length);
         Debug.Assert(attributeDataList.All(x => x.Value.Length == valueLength));
@@ -115,28 +111,11 @@ internal static class HciMessages
         );
     }
 
-    public static HciMessage AttNotFoundErrorResponse(
-        ushort connectionHandle,
-        AttOpCode requestOpCode,
-        ushort handle
-    ) => AttErrorResponse(connectionHandle, requestOpCode, handle, AttErrorCode.AttributeNotFoundError);
-
     public static HciMessage AttFindInformationResponse(
         ushort connectionHandle,
         params AttFindInformationData[] informationDataList
     )
     {
-        if (informationDataList.Length == 0)
-        {
-            return AttToHost(
-                connectionHandle,
-                new AttFindInformationRsp
-                {
-                    Format = AttFindInformationFormat.HandleAnd16BitUuid,
-                    InformationData = informationDataList,
-                }
-            );
-        }
         // Determine format based on first UUID length
         int uuidLength = informationDataList[0].Uuid.Length;
         Debug.Assert(informationDataList.All(x => x.Uuid.Length == uuidLength));
