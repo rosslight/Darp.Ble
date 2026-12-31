@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Darp.Ble.Backends;
 using Darp.Ble.Data;
@@ -150,6 +151,7 @@ internal sealed class RequestQueue
             );
             if (isAbandoned)
                 _logger.LogRequestAbandoned(_peer);
+            await LeaveCancellationAsync();
             // The driver may have ended with its hand-off token before the wait saw the caller's
             if (e.LacksTokenOf(cancellationToken))
                 throw e.WithToken(cancellationToken);
@@ -158,11 +160,13 @@ internal sealed class RequestQueue
         catch (Exception e) when (cancellationToken.IsCancellationRequested)
         {
             // The driver failed before the wait saw the caller's token
+            await LeaveCancellationAsync();
             throw new OperationCanceledException("The request was cancelled", e, cancellationToken);
         }
         catch (Exception e) when (IsClosed)
         {
             // The driver fails what it ran when the link goes; the caller learns why the connection ended
+            await LeaveCancellationAsync();
             throw Disconnected(e);
         }
         // The driver answered before the wait saw the caller's token. It may have stopped halfway, e.g. in a long read, so
@@ -290,6 +294,14 @@ internal sealed class RequestQueue
         throw Disconnected(innerException: null);
     }
 
+    /// <summary> Lets the caller of an operation go on outside the cancellation, or the end of the connection, that ended it </summary>
+    /// <remarks>
+    /// A task may complete on the thread that cancels, and what awaits it then goes on there. An app that blocks at that point
+    /// would hold up whoever cancels, e.g. the driver that reports a lost link. Waits for a semaphore do this by themselves
+    /// </remarks>
+    private static ConfiguredTaskAwaitable LeaveCancellationAsync() =>
+        Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
     private async ValueTask QueueCommandAsync(
         Span span,
         IRemoteCharacteristicDriver driver,
@@ -365,9 +377,11 @@ internal sealed class RequestQueue
         }
         _sendOrder.Release();
         EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
+        if (error is null)
+            return;
+        await LeaveCancellationAsync();
         // Keeps the stack of the driver's failure
-        if (error is not null)
-            ExceptionDispatchInfo.Throw(error);
+        ExceptionDispatchInfo.Throw(error);
     }
 
     /// <summary> Waits for the driver's task, then gives up the request's turn and ends its span, before the caller learns the result </summary>
