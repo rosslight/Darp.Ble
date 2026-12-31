@@ -144,7 +144,7 @@ await foreach (IGapAdvertisement advertisement in adapter.Observer.ScanAsync(can
     Console.WriteLine($"{advertisement.Address} {advertisement.Rssi}");
 ```
 
-When `IsDataTruncated` is set, the radio received only the beginning of the data, so a section you look for may be missing; Windows does not tell.
+When `IsDataTruncated` is set, the controller reported that the end of the data is missing, so a section you look for may be missing; Windows does not tell.
 
 A queue holds 10,000 advertisements and drops the oldest when full. `ScanAsync(new QueueOptions(capacity, QueueFullMode.Fail), cancellationToken)` changes it for one scan, `builder.ConfigureQueues(...)` for all of them.
 

@@ -4000,8 +4000,8 @@ Darp.Ble.Gap.GapAdvertisement<TUserData>.Data.get -> Darp.Ble.Gap.AdvertisingDat
 Darp.Ble.Gap.GapAdvertisement<TUserData>.DirectAddress.get -> Darp.Ble.Data.BleAddress!
 Darp.Ble.Gap.GapAdvertisement<TUserData>.Equals(Darp.Ble.Gap.IGapAdvertisement? other) -> bool
 Darp.Ble.Gap.GapAdvertisement<TUserData>.EventType.get -> Darp.Ble.Gap.BleEventType
-Darp.Ble.Gap.GapAdvertisement<TUserData>.IsDataTruncated.get -> bool
 Darp.Ble.Gap.GapAdvertisement<TUserData>.GapAdvertisement(Darp.Ble.Gap.IGapAdvertisement! advertisement, TUserData userData) -> void
+Darp.Ble.Gap.GapAdvertisement<TUserData>.IsDataTruncated.get -> bool
 Darp.Ble.Gap.GapAdvertisement<TUserData>.PeriodicAdvertisingInterval.get -> Darp.Ble.Gap.PeriodicAdvertisingInterval
 Darp.Ble.Gap.GapAdvertisement<TUserData>.PrimaryPhy.get -> Darp.Ble.Data.Physical
 Darp.Ble.Gap.GapAdvertisement<TUserData>.Rssi.get -> Darp.Ble.Data.Rssi
