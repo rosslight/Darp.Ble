@@ -48,7 +48,7 @@ internal sealed class RequestQueue
     private readonly SemaphoreSlim _sendOrder = new(1);
     private readonly SemaphoreSlim _slot = new(1);
 
-    // The link's lock. Guards the field below, and which request still holds the send order
+    // The link's lock. Guards the field below and the phase of each request
     private readonly Lock _lock;
 
     // Why the connection ended, once it did; queued and new operations fail with it
@@ -120,9 +120,9 @@ internal sealed class RequestQueue
             EndOperation(span, Telemetry.OutcomeOf(e), e);
             throw;
         }
-        var request = GattRequest.ForRequest(this, _timeProvider.GetTimestamp(), _closed.Token);
-        // Cancels the hand-off as soon as the caller gives up, also while the driver still runs synchronously
-        CancellationTokenRegistration registration = cancellationToken.Register(() => request.Cancel());
+        // Lives until the driver's task ends
+        var handOff = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closed.Token);
+        var request = new GattRequest(this, _timeProvider.GetTimestamp(), handOff.Token, cancellationToken);
         Task<T> answer;
         try
         {
@@ -133,7 +133,7 @@ internal sealed class RequestQueue
             _handOffs.Exit();
         }
         // Owns the end of the operation, also after the caller gave up: the turn first, then telemetry, then the caller
-        Task<T> finished = FinishAsync(answer, span, request, registration);
+        Task<T> finished = FinishAsync(answer, span, request, handOff);
         T result;
         try
         {
@@ -141,7 +141,6 @@ internal sealed class RequestQueue
         }
         catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
         {
-            bool isAbandoned = request.Cancel();
             // Nobody waits for the result anymore; a failure is in the request's span and metric
             _ = finished.ContinueWith(
                 task => _ = task.Exception,
@@ -149,7 +148,7 @@ internal sealed class RequestQueue
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
-            if (isAbandoned)
+            if (IsSent(request))
                 _logger.LogRequestAbandoned(_peer);
             await LeaveCancellationAsync();
             // The driver may have ended with its hand-off token before the wait saw the caller's
@@ -257,8 +256,14 @@ internal sealed class RequestQueue
     internal void OnTransactionSent(GattRequest request)
     {
         _attTimeout.Start(request);
+        lock (_lock)
+        {
+            if (request.Phase is not GattRequestPhase.Unsent)
+                return;
+            request.Phase = GattRequestPhase.Sent;
+        }
         // The first transaction puts the request on its way; the next operation may follow
-        LeaveSendOrder(request);
+        _sendOrder.Release();
     }
 
     internal void OnTransactionAnswered(GattRequest request) => _attTimeout.Clear(request);
@@ -389,7 +394,7 @@ internal sealed class RequestQueue
         Task<T> answer,
         Span span,
         GattRequest request,
-        CancellationTokenRegistration registration
+        CancellationTokenSource handOff
     )
     {
         Exception? error = null;
@@ -404,19 +409,19 @@ internal sealed class RequestQueue
         }
         finally
         {
+            // Read once: the caller may still give up while this ends
+            bool isAbandoned = EndRequest(request) && request.IsAbandoned;
             string outcome =
                 IsClosed ? Telemetry.Disconnected
-                : request.IsAbandoned || error is OperationCanceledException ? Telemetry.Cancelled
+                : isAbandoned || error is OperationCanceledException ? Telemetry.Cancelled
                 : error is null ? Telemetry.Success
                 : Telemetry.OutcomeOf(error);
-            await registration.DisposeAsync().ConfigureAwait(false);
-            request.Complete();
+            handOff.Dispose();
             OnTransactionAnswered(request);
-            LeaveSendOrder(request);
             _slot.Release();
             try
             {
-                if (request.IsAbandoned && _logger.IsEnabled(LogLevel.Debug))
+                if (isAbandoned && _logger.IsEnabled(LogLevel.Debug))
                     _logger.LogAbandonedRequestCompleted(_peer, _timeProvider.GetElapsedTime(request.StartedAt));
             }
             finally
@@ -464,16 +469,25 @@ internal sealed class RequestQueue
             _ => IsClosed ? Disconnected(exception) : exception,
         };
 
-    /// <summary> The request is on its way, or ended before it was; only the first call counts </summary>
-    private void LeaveSendOrder(GattRequest request)
+    private bool IsSent(GattRequest request)
     {
         lock (_lock)
+            return request.Phase is GattRequestPhase.Sent;
+    }
+
+    /// <summary> The driver's task ended. A request that was never sent still holds the send order and gives it up here </summary>
+    /// <returns> Whether the request was sent </returns>
+    private bool EndRequest(GattRequest request)
+    {
+        bool wasSent;
+        lock (_lock)
         {
-            if (!request.HoldsSendOrder)
-                return;
-            request.HoldsSendOrder = false;
+            wasSent = request.Phase is GattRequestPhase.Sent;
+            request.Phase = GattRequestPhase.Ended;
         }
-        _sendOrder.Release();
+        if (!wasSent)
+            _sendOrder.Release();
+        return wasSent;
     }
 
     private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
