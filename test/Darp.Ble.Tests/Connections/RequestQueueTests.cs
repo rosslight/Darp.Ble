@@ -76,6 +76,32 @@ public sealed class RequestQueueTests
         (await behind.WithWatchdog()).ShouldBe([3]);
     }
 
+    /// <summary> Whoever cancels does not wait for what the app does next, e.g. when it blocks there </summary>
+    [Fact]
+    public async Task ACallerWhoseSentRequestIsCancelled_GoesOnOutsideTheCancellation()
+    {
+        await using TestLink link = await TestLink.OpenAsync();
+        using var cancellation = new CancellationTokenSource();
+        using var isCancelling = new ThreadLocal<bool>();
+        Task<byte[]> read = link.Characteristic.ReadAsync(cancellation.Token);
+        Task<bool> goesOnInside = GoesOnInsideAsync();
+        (await link.Driver.NextRequestAsync()).Send();
+
+        isCancelling.Value = true;
+        // Not CancelAsync, which cancels on another thread
+        cancellation.Cancel();
+        isCancelling.Value = false;
+
+        (await goesOnInside.WithWatchdog()).ShouldBeFalse();
+        read.IsCanceled.ShouldBeTrue();
+
+        async Task<bool> GoesOnInsideAsync()
+        {
+            await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return isCancelling.Value;
+        }
+    }
+
     /// <summary> A long read or a discovery takes several transactions, and may take longer than 30 s in all </summary>
     [Fact]
     public async Task EachTransactionOfARequest_HasItsOwnAttTimeout()
