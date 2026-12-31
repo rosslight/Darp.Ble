@@ -26,7 +26,7 @@ public interface IConnectionDriver : ILinkDriver, IAsyncDisposable
 {
     /// <summary> Agrees on the ATT MTU with the peer </summary>
     /// <param name="clientMtu"> The largest MTU the core can use; the driver may offer less </param>
-    /// <param name="request"> Reports the transaction and carries the caller's cancellation until it is sent </param>
+    /// <param name="request"> Reports the transaction and carries the caller's cancellation, which ends only waits before it is sent </param>
     /// <returns> The agreed MTU, at least 23 </returns>
     Task<int> ExchangeMtuAsync(int clientMtu, GattRequest request);
 

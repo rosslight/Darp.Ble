@@ -15,7 +15,7 @@ The backends add their own sources and event ids when they are ported to v2 (Hci
 
 ## Spans (source `Darp.Ble`)
 
-Span names are message templates; values are only in tags. A cancelled operation has status Unset and outcome `cancelled`; any other failure has status Error.
+Span names are message templates; values are only in tags. A cancelled operation has status Unset and outcome `cancelled`; any other failure has status Error. A request that was sent also counts as cancelled when its caller gives up while the driver is still ending it, whatever the peer answered, unless the connection ended; event 1305 can then come without 1304.
 
 | Span | Kind | From – to | Tags |
 | --- | --- | --- | --- |
