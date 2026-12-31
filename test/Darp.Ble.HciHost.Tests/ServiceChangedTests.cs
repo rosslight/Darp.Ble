@@ -2,13 +2,14 @@ using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.HciHost.Tests.Fakes;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
 
-/// <summary> The GATT service HciHost serves after GAP, as a fake central sees it </summary>
-public sealed class GattServiceTests
+/// <summary> How a central that caches what it discovered learns of a change: Service Changed and the Database Hash </summary>
+public sealed class ServiceChangedTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -66,9 +67,7 @@ public sealed class GattServiceTests
         time.Advance(TimeSpan.FromSeconds(1));
 
         connectedBefore.ShouldBeTrue();
-        (await connected.Disconnected.WaitAsync(TimeSpan.FromSeconds(5), Token)).Reason.ShouldBe(
-            DisconnectReason.AttTimeout
-        );
+        (await connected.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.AttTimeout);
         controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
     }
 

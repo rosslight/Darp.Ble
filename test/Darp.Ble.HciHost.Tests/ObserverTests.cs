@@ -3,6 +3,7 @@ using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.HciHost.Tests.Fakes;
+using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -18,12 +19,6 @@ public sealed class ObserverTests
         "0D0110000115C4911966EE0100FF7FB40000FF0000000000000807FF4C0012020000"
     );
 
-    public enum Loss
-    {
-        PortError,
-        NoAnswer,
-    }
-
     [Fact]
     public async Task AScan_RunsTheControllersScan_AndDeliversItsReports()
     {
@@ -31,17 +26,9 @@ public sealed class ObserverTests
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 10, 23, 12, 0, 0, TimeSpan.Zero));
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
 
-        IGapAdvertisement advertisement;
-        await using (
-            IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token)
-        )
-        {
-            ValueTask<bool> next = scan.MoveNextAsync();
-            await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
-            await controller.PushAsync(Report);
-            (await next).ShouldBeTrue();
-            advertisement = scan.Current;
-        }
+        IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
+        IGapAdvertisement advertisement = scan.Current;
+        await scan.DisposeAsync();
 
         advertisement.Address.ShouldBe(new BleAddress(BleAddressType.Random, (UInt48)0xEE661991C415));
         advertisement.Rssi.ShouldBe((Rssi)(-76));
@@ -50,69 +37,39 @@ public sealed class ObserverTests
         await Verifier.Verify(controller.Messages);
     }
 
-    [Fact]
-    public async Task ScanTimings_AreRoundedToTheControllersUnit()
+    // In units of 0.625 ms, rounded; after the type active, the interval and the window
+    [Theory]
+    [InlineData(1000, 30.2, "4006" + "3000")]
+    [InlineData(2.5, 2.5, "0400" + "0400")]
+    [InlineData(40959.375, 40959.375, "FFFF" + "FFFF")]
+    public async Task ScanTimings_AreSentInTheControllersUnit(double interval, double window, string sent)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await adapter.Observer.ConfigureAsync(
-            new BleScanParameters
-            {
-                ScanType = ScanType.Active,
-                ScanInterval = TimeSpan.FromSeconds(1),
-                ScanWindow = TimeSpan.FromMilliseconds(30.2),
-            },
-            Token
-        );
+        await adapter.Observer.ConfigureAsync(Timings(interval, window), Token);
 
-        await using (
-            IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token)
-        )
-        {
-            ValueTask<bool> next = scan.MoveNextAsync();
-            await controller.PushAsync(Report);
-            await next;
-        }
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
 
-        // Interval 1600 and window 48 units of 0.625 ms, active
-        controller.Messages[0].PduBytes.ShouldBe(Convert.FromHexString("4120080100010140063000"));
-    }
-
-    [Fact]
-    public async Task AScanIntervalTheControllerCannotDo_IsRejected()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
-            adapter.Observer.ConfigureAsync(
-                new BleScanParameters { ScanInterval = TimeSpan.FromSeconds(41), ScanWindow = TimeSpan.FromSeconds(1) },
-                Token
-            )
-        );
+        Convert.ToHexString(controller.Messages[0].PduBytes).ShouldBe("412008" + "010001" + "01" + sent);
     }
 
     [Theory]
-    [InlineData(2.5, "0400")]
-    [InlineData(40959.375, "FFFF")]
-    public async Task TheShortestAndTheLongestScanTimings_AreSent(double milliseconds, string sent)
+    [InlineData(100, 2.4)]
+    [InlineData(40960, 100)]
+    public async Task ScanTimingsTheControllerCannotDo_AreRejected_AndTheScanGoesOn(double interval, double window)
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        TimeSpan timing = TimeSpan.FromMilliseconds(milliseconds);
-        await adapter.Observer.ConfigureAsync(
-            new BleScanParameters { ScanInterval = timing, ScanWindow = timing },
-            Token
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
+        controller.StartRecording();
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            adapter.Observer.ConfigureAsync(Timings(interval, window), Token)
         );
-
-        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        ValueTask<bool> next = scan.MoveNextAsync();
         await controller.PushAsync(Report);
-        await next;
 
-        controller.Messages[0].PduBytes.ShouldBe(Convert.FromHexString($"41200801000100{sent}{sent}"));
+        (await scan.MoveNextAsync().AsTask().WithWatchdog()).ShouldBeTrue();
+        controller.Commands.ShouldBeEmpty();
     }
 
     [Fact]
@@ -120,16 +77,11 @@ public sealed class ObserverTests
     {
         await using var controller = new FakeController();
         await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        ValueTask<bool> next = scan.MoveNextAsync();
-        await controller.PushAsync(Report);
-        (await next).ShouldBeTrue();
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
 
         controller.Fail(new IOException("The serial port is gone"));
 
-        BleException exception = await Should.ThrowAsync<BleException>(() => scan.MoveNextAsync().AsTask());
+        BleException exception = await Should.ThrowAsync<BleException>(scan.MoveNextAsync().AsTask().WithWatchdog());
         exception.InnerException.ShouldBeOfType<IOException>();
     }
 
@@ -144,12 +96,7 @@ public sealed class ObserverTests
     ];
 
     /// <summary> One extended report from a random address, with advertising SID 1 </summary>
-    private static HciMessage ExtendedReport(
-        ushort eventType,
-        ulong address,
-        ReadOnlySpan<byte> data,
-        sbyte txPower = 0x7F
-    )
+    private static HciMessage ExtendedReport(ushort eventType, ulong address, ReadOnlySpan<byte> data)
     {
         byte[] parameters = new byte[2 + 24 + data.Length];
         parameters[0] = 0x0D;
@@ -161,7 +108,7 @@ public sealed class ObserverTests
         report[9] = 0x01;
         report[10] = 0x02;
         report[11] = 0x01;
-        report[12] = (byte)txPower;
+        report[12] = 0x7F;
         report[13] = 0xB4;
         report[16] = 0xFF;
         report[23] = (byte)data.Length;
@@ -169,72 +116,28 @@ public sealed class ObserverTests
         return HciMessage.LeEventToHost(parameters);
     }
 
-    private static async Task<List<IGapAdvertisement>> ScanAsync(int count, params HciMessage[] events)
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        var heard = new List<IGapAdvertisement>();
-        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        ValueTask<bool> first = scan.MoveNextAsync();
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
-        foreach (HciMessage message in events)
-            await controller.PushAsync(message);
-        (await first).ShouldBeTrue();
-        heard.Add(scan.Current);
-        while (heard.Count < count)
-        {
-            (await scan.MoveNextAsync()).ShouldBeTrue();
-            heard.Add(scan.Current);
-        }
-        return heard;
-    }
-
     [Fact]
-    public async Task AnAdvertisementInSeveralReports_ArrivesAsOne()
+    public async Task AnAdvertisementInSeveralReports_ArrivesAsOne_ApartFromWhatIsReportedInBetween()
     {
-        List<IGapAdvertisement> heard = await ScanAsync(
-            1,
-            ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 200)),
-            ExtendedReport(0, 0xC0FFEE, LongData.AsSpan(200))
-        );
-
-        IGapAdvertisement advertisement = heard.ShouldHaveSingleItem();
-        advertisement.Data.ToByteArray().ShouldBe(LongData);
-        advertisement.Data.Count.ShouldBe(10);
-        advertisement.EventType.ShouldBe(BleEventType.None);
-    }
-
-    [Fact]
-    public async Task ReportsOfAnotherAdvertiser_InBetween_StayApart()
-    {
-        List<IGapAdvertisement> heard = await ScanAsync(
-            2,
+        IReadOnlyList<IGapAdvertisement> heard = await HearAsync(
+            3,
             ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 200)),
             ExtendedReport(0, 0xBEEF, [0x02, 0x01, 0x06]),
+            ExtendedReport(ScanResponse, 0xC0FFEE, [0x02, 0x01, 0x05]),
             ExtendedReport(0, 0xC0FFEE, LongData.AsSpan(200))
         );
 
-        heard[0].Address.Value.ShouldBe((UInt48)0xBEEF);
+        heard
+            .Select(advertisement => ((ulong)advertisement.Address.Value, advertisement.EventType))
+            .ShouldBe([
+                (0xBEEF, BleEventType.None),
+                (0xC0FFEE, BleEventType.ScanResponse),
+                (0xC0FFEE, BleEventType.None),
+            ]);
         heard[0].Data.ToByteArray().ShouldBe([0x02, 0x01, 0x06]);
-        heard[1].Address.Value.ShouldBe((UInt48)0xC0FFEE);
-        heard[1].Data.ToByteArray().ShouldBe(LongData);
-    }
-
-    [Fact]
-    public async Task AScanResponse_IsNotJoinedWithTheAdvertisement()
-    {
-        List<IGapAdvertisement> heard = await ScanAsync(
-            2,
-            ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 200)),
-            ExtendedReport(ScanResponse, 0xC0FFEE, [0x02, 0x01, 0x06]),
-            ExtendedReport(0, 0xC0FFEE, LongData.AsSpan(200))
-        );
-
-        heard[0].EventType.ShouldBe(BleEventType.ScanResponse);
-        heard[0].Data.ToByteArray().ShouldBe([0x02, 0x01, 0x06]);
-        heard[1].Data.ToByteArray().ShouldBe(LongData);
+        heard[1].Data.ToByteArray().ShouldBe([0x02, 0x01, 0x05]);
+        heard[2].Data.ToByteArray().ShouldBe(LongData);
+        heard[2].Data.Count.ShouldBe(10);
     }
 
     [Fact]
@@ -246,8 +149,47 @@ public sealed class ObserverTests
             ExtendedReport(0, 0xC0FFEE, [0x02, 0x01, 0x06]),
         ];
 
-        List<IGapAdvertisement> heard = await ScanAsync(1, [.. tooLong, ExtendedReport(0, 0xBEEF, [0x02, 0x01, 0x06])]);
+        IReadOnlyList<IGapAdvertisement> heard = await HearAsync(
+            1,
+            [.. tooLong, ExtendedReport(0, 0xBEEF, [0x02, 0x01, 0x06])]
+        );
 
-        heard.ShouldHaveSingleItem().Address.Value.ShouldBe((UInt48)0xBEEF);
+        heard[0].Address.Value.ShouldBe((UInt48)0xBEEF);
+    }
+
+    private static BleScanParameters Timings(double interval, double window) =>
+        new()
+        {
+            ScanType = ScanType.Active,
+            ScanInterval = TimeSpan.FromMilliseconds(interval),
+            ScanWindow = TimeSpan.FromMilliseconds(window),
+        };
+
+    /// <summary> Starts a scan, which heard one report </summary>
+    private static async Task<IAsyncEnumerator<IGapAdvertisement>> ScanAsync(
+        FakeController controller,
+        BleAdapter adapter
+    )
+    {
+        IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
+        ValueTask<bool> next = scan.MoveNextAsync();
+        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Enable);
+        await controller.PushAsync(Report);
+        (await next.AsTask().WithWatchdog()).ShouldBeTrue();
+        return scan;
+    }
+
+    /// <summary> The first advertisements a scan delivers of the reports </summary>
+    private static async Task<IReadOnlyList<IGapAdvertisement>> HearAsync(int count, params HciMessage[] reports)
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        await using IAsyncEnumerator<IGapAdvertisement> scan = await ScanAsync(controller, adapter);
+        foreach (HciMessage report in reports)
+            await controller.PushAsync(report);
+        List<IGapAdvertisement> heard = [];
+        while (heard.Count < count && await scan.MoveNextAsync().AsTask().WithWatchdog())
+            heard.Add(scan.Current);
+        return heard;
     }
 }

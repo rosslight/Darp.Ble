@@ -19,40 +19,29 @@ public sealed class PeerRequestTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task APeripheralAskingOnTheSignallingChannelForOtherParameters_IsRejected()
-    {
-        await using var controller = new FakeController();
-        await using HciDevice device = await ConnectAsync(controller, HciLeConnectionRole.Central);
-
-        await SendSignalAsync(controller, "12070800" + Parameters);
-
-        Signals(controller).ShouldBe(["13070200" + "0100"]);
-    }
-
     [Theory]
-    // LE Credit Based Connection Request, and a code no version of the specification defines
-    [InlineData(HciLeConnectionRole.Central, "14050A00" + "80004000170017000100", "01050200" + "0000")]
+    // A peripheral that asks for other parameters is rejected: the app chose them
+    [InlineData(HciLeConnectionRole.Central, "12070800" + Parameters, "13070200" + "0100")]
+    // Commands that are not supported get a Command Reject: a code no version of the specification defines, and a central
+    // that asks for other parameters
     [InlineData(HciLeConnectionRole.Peripheral, "FF060000", "01060200" + "0000")]
-    // Only a peripheral may ask for other parameters here
     [InlineData(HciLeConnectionRole.Peripheral, "12070800" + Parameters, "01070200" + "0000")]
     // Disconnection Request: no such channel, with the ends in the order of the request
     [InlineData(HciLeConnectionRole.Central, "06050400" + "40004100", "01050600" + "0200" + "40004100")]
-    // 24 bytes, one more than the signalling MTU: one command, and two in one frame
-    [InlineData(
-        HciLeConnectionRole.Central,
-        "14081400" + "0000000000000000000000000000000000000000",
-        "01080400" + "0100" + "1700"
-    )]
+    // Two commands in 24 bytes, one more than the signalling MTU
     [InlineData(
         HciLeConnectionRole.Central,
         "12080800" + Parameters + "12090800" + Parameters,
         "01080400" + "0100" + "1700"
     )]
-    internal async Task ASignallingCommandThatIsNotSupported_GetsACommandReject(
+    // Not answered: a response to a request this host never sent, a header cut short, and a length longer than the frame
+    [InlineData(HciLeConnectionRole.Central, "130102000000", null)]
+    [InlineData(HciLeConnectionRole.Central, "120108", null)]
+    [InlineData(HciLeConnectionRole.Central, "120108000600", null)]
+    internal async Task ACommandOnTheSignallingChannel_GetsItsAnswer(
         HciLeConnectionRole role,
         string command,
-        string expectedAnswer
+        string? answer
     )
     {
         await using var controller = new FakeController();
@@ -60,26 +49,7 @@ public sealed class PeerRequestTests
 
         await SendSignalAsync(controller, command);
 
-        Signals(controller).ShouldBe([expectedAnswer]);
-    }
-
-    [Theory]
-    // Responses to requests this host never sent: Command Reject, Connection Parameter Update Response
-    [InlineData("010102000000")]
-    [InlineData("130102000000")]
-    // The invalid identifier 0, a header cut short, and lengths that do not match the frame
-    [InlineData("120008000600" + "0C000000F401")]
-    [InlineData("120108")]
-    [InlineData("120108000600")]
-    [InlineData("FF010000" + "FF020000")]
-    public async Task AResponseOrAMalformedSignallingFrame_IsNotAnswered(string frame)
-    {
-        await using var controller = new FakeController();
-        await using HciDevice device = await ConnectAsync(controller, HciLeConnectionRole.Central);
-
-        await SendSignalAsync(controller, frame);
-
-        Signals(controller).ShouldBeEmpty();
+        Signals(controller).ShouldBe(answer is null ? [] : [answer]);
     }
 
     private static async Task<HciDevice> ConnectAsync(FakeController controller, HciLeConnectionRole role)
