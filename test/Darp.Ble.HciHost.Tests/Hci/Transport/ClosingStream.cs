@@ -1,4 +1,4 @@
-namespace Darp.Ble.Hci.Tests.Transport;
+namespace Darp.Ble.HciHost.Tests.Hci.Transport;
 
 /// <summary> Runs an action when it is closed, which may take as long as the test wants </summary>
 internal sealed class ClosingStream(Stream stream, Action onClose) : MemoryStream

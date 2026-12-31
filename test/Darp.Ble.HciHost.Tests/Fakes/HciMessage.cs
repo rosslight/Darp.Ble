@@ -4,7 +4,7 @@ using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 
-namespace Darp.Ble.HciHost.Verify;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> Represents a recorded HCI Communication </summary>
 /// <param name="Direction"> The direction the message was sent </param>

@@ -2,9 +2,10 @@ using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Package;
+using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -255,7 +256,7 @@ public sealed class PeripheralTests
         await connected.DisconnectAsync(Token);
 
         (await connected.Disconnected).Reason.ShouldBe(DisconnectReason.LocalRequest);
-        controller.Commands.ShouldContain(Hci.Package.HciOpCode.HCI_Disconnect);
+        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
     }
 
     [Fact]

@@ -4,6 +4,9 @@
     <OutputType>Exe</OutputType>
     <IsTestProject>true</IsTestProject>
     <LangVersion>13</LangVersion>
+    <!-- For the source generated calls of the pseudo terminal -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);DARPBLE0001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.MTP">
@@ -21,12 +24,12 @@
   <ItemGroup>
     <Compile Include="..\Shared\UnobservedExceptions.cs" Link="UnobservedExceptions.cs" />
     <Compile Include="..\Shared\Watchdog.cs" Link="Watchdog.cs" />
+    <Compile Include="..\Shared\MockHost.cs" Link="MockHost.cs" />
     <Compile Include="..\Shared\FakeTimeExtensions.cs" Link="FakeTimeExtensions.cs" />
     <Compile Include="..\Shared\RecordingLoggerFactory.cs" Link="RecordingLoggerFactory.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Darp.Ble.HciHost\Darp.Ble.HciHost.csproj" />
     <ProjectReference Include="..\..\src\Darp.Ble.Mock\Darp.Ble.Mock.csproj" />
-    <ProjectReference Include="..\Darp.Ble.HciHost.Verify\Darp.Ble.HciHost.Verify.csproj" />
   </ItemGroup>
 </Project>

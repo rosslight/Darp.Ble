@@ -16,8 +16,6 @@
     <PackageReference Include="System.IO.Ports" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Darp.Ble.Hci.Tests" />
     <InternalsVisibleTo Include="Darp.Ble.HciHost.Tests" />
-    <InternalsVisibleTo Include="Darp.Ble.HciHost.Verify" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 
 namespace Darp.Ble.HciHost.Tests;
 

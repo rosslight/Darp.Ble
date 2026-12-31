@@ -1,7 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Darp.BinaryObjects;
 
-namespace Darp.Ble.Hci.Tests;
+namespace Darp.Ble.HciHost.Tests.Hci;
 
 public static class Extensions
 {

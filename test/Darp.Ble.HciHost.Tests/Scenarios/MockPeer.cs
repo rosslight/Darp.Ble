@@ -1,8 +1,6 @@
 using System.Threading.Channels;
 using Darp.Ble.Connections;
-using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Mock;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 
@@ -11,80 +9,47 @@ namespace Darp.Ble.HciHost.Tests.Scenarios;
 /// <summary> The peripheral as a simulated peripheral of the Mock backend </summary>
 internal sealed class MockPeer : IScenarioPeer
 {
-    private readonly BleAdapter _adapter;
+    private readonly MockHost _mock;
     private readonly State _state;
 
     private MockPeer(
-        BleAdapter adapter,
+        MockHost mock,
         State state,
-        FakeTimeProvider time,
         ConnectedPeripheral connection,
         RemoteGattCharacteristic characteristic
     )
     {
-        _adapter = adapter;
+        _mock = mock;
         _state = state;
-        Time = time;
         Connection = connection;
         Characteristic = characteristic;
     }
 
     public static async Task<IScenarioPeer> ConnectAsync()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        var time = new FakeTimeProvider();
         var state = new State();
-        var advertising = new TaskCompletionSource<AdvertisingSet>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var manager = new BleManager(
-            builder =>
-                builder.AddMock(options =>
-                    options.AddPeripheral(
-                        async (peripheral, _) =>
-                        {
-                            state.Peripheral = peripheral;
-                            var service = new LocalGattServiceBuilder(0x180F);
-                            state.Hosted = service.AddCharacteristic(
-                                0xFF01,
-                                GattProperty.Read | GattProperty.Write | GattProperty.Notify,
-                                onRead: async (_, cancellationToken) =>
-                                {
-                                    await state.OnRequestAsync("read", cancellationToken);
-                                    return state.Value;
-                                },
-                                onWrite: async (_, value, cancellationToken) =>
-                                {
-                                    await state.OnRequestAsync(
-                                        $"write {Convert.ToHexString(value.Span)}",
-                                        cancellationToken
-                                    );
-                                    return GattProtocolStatus.Success;
-                                }
-                            );
-                            await peripheral.Peripheral.AddServiceAsync(service);
-                            advertising.SetResult(
-                                await peripheral.Broadcaster.StartAdvertisingAsync(
-                                    AdvertisingData.Empty,
-                                    TimeSpan.FromMilliseconds(100)
-                                )
-                            );
-                        }
-                    )
-                ),
-            timeProvider: time
+        MockHost mock = await MockHost.OpenAsync(service =>
+            state.Hosted = service.AddCharacteristic(
+                0xFF01,
+                GattProperty.Read | GattProperty.Write | GattProperty.Notify,
+                onRead: async (_, cancellationToken) =>
+                {
+                    await state.OnRequestAsync("read", cancellationToken);
+                    return state.Value;
+                },
+                onWrite: async (_, value, cancellationToken) =>
+                {
+                    await state.OnRequestAsync($"write {Convert.ToHexString(value.Span)}", cancellationToken);
+                    return GattProtocolStatus.Success;
+                }
+            )
         );
-        BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(token))[0].OpenAsync(token);
-        AdvertisingSet set = await advertising.Task;
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            set.RandomAddress,
-            cancellationToken: token
-        );
-        RemoteGattCharacteristic characteristic = (
-            await (await connection.DiscoverServiceAsync(0x180F, token)).DiscoverCharacteristicsAsync(token)
-        )[0];
-        return new MockPeer(adapter, state, time, connection, characteristic);
+        ConnectedPeripheral connection = await mock.ConnectAsync();
+        RemoteGattCharacteristic characteristic = (await MockHost.DiscoverAsync(connection))[0];
+        return new MockPeer(mock, state, connection, characteristic);
     }
 
-    public FakeTimeProvider Time { get; }
+    public FakeTimeProvider Time => _mock.Time;
 
     public ConnectedPeripheral Connection { get; }
 
@@ -138,24 +103,22 @@ internal sealed class MockPeer : IScenarioPeer
 
     public async Task NotifyAsync(byte[] value)
     {
-        if (_state is { Peripheral: { } peripheral, Hosted: { } hosted })
+        if (_state.Hosted is { } hosted)
         {
-            ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.Single();
+            ConnectedCentral central = _mock.Host.Peripheral.ConnectedCentrals.Single();
             await hosted.NotifyAsync(central, value, TestContext.Current.CancellationToken);
         }
     }
 
     public Task DisconnectAsync() =>
-        _state.Peripheral?.Peripheral.ConnectedCentrals.Single().DisconnectAsync(TestContext.Current.CancellationToken)
-        ?? Task.CompletedTask;
+        _mock.Host.Peripheral.ConnectedCentrals.Single().DisconnectAsync(TestContext.Current.CancellationToken);
 
-    public ValueTask DisposeAsync() => _adapter.DisposeAsync();
+    public ValueTask DisposeAsync() => _mock.DisposeAsync();
 
     private const string Answer = "answer";
 
     private sealed class State
     {
-        public BleAdapter? Peripheral { get; set; }
         public LocalGattCharacteristic? Hosted { get; set; }
         public bool Hold { get; set; }
         public byte[] Value { get; set; } = [0];

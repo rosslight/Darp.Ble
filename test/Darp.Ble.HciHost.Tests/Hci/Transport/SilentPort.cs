@@ -1,6 +1,6 @@
 using System.Threading.Tasks.Sources;
 
-namespace Darp.Ble.Hci.Tests.Transport;
+namespace Darp.Ble.HciHost.Tests.Hci.Transport;
 
 /// <summary> A port from which nothing arrives. Its reads and writes stay pending until it breaks, whatever their token does </summary>
 internal sealed class SilentPort : MemoryStream

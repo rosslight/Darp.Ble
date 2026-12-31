@@ -6,7 +6,7 @@ using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 
-namespace Darp.Ble.HciHost.Verify;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 internal static class HciMessages
 {

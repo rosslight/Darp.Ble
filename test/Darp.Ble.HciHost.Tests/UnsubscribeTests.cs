@@ -1,6 +1,6 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;

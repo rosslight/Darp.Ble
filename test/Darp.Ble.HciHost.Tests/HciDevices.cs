@@ -4,7 +4,7 @@ using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.Hci.Transport;
-using Darp.Ble.HciHost.Verify;
+using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Utils.Messaging;
 using Microsoft.Extensions.Logging;
 

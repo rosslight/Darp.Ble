@@ -1,8 +1,9 @@
+using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Utils.Messaging;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests;
+namespace Darp.Ble.HciHost.Tests.Hci;
 
 /// <summary> Reassembling frames from ACL packets a peer may have malformed </summary>
 public sealed class L2CapAssemblerTests

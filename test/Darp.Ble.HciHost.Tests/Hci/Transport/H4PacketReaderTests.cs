@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using Darp.Ble.Hci.Transport;
 using Shouldly;
 
-namespace Darp.Ble.Hci.Tests.Transport;
+namespace Darp.Ble.HciHost.Tests.Hci.Transport;
 
 /// <summary> Finding the packets in the bytes of a controller, however the reads cut them </summary>
 public sealed class H4PacketReaderTests
