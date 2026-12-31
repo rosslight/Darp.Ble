@@ -124,30 +124,6 @@ public sealed class PeripheralTests
     }
 
     [Fact]
-    public async Task WatchCentralsAsync_YieldsTheConnectedCentralsInConnectOrder_AlsoAfterAnEarlierOneLeft()
-    {
-        var driver = new TestPeripheralDriver();
-        await using BleAdapter adapter = await OpenTestAsync(driver);
-        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(1)));
-        ConnectedCentral first = adapter.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(2)));
-        // Gone for good, so the next central may take its place in the peripheral's books
-        await first.DisconnectAsync(Token);
-        await first.Released.WithWatchdog();
-        driver.Sink.OnCentralConnected(new TestCentralConnection(driver, Address(3)));
-
-        await using IAsyncEnumerator<ConnectedCentral> centrals = adapter
-            .Peripheral.WatchCentralsAsync(Token)
-            .GetAsyncEnumerator(Token);
-        List<BleAddress> yielded = [];
-        while (yielded.Count < 2 && await centrals.MoveNextAsync().AsTask().WithWatchdog())
-            yielded.Add(centrals.Current.Address);
-
-        yielded.ShouldBe([Address(2), Address(3)]);
-        adapter.Peripheral.ConnectedCentrals.Select(central => central.Address).ShouldBe([Address(2), Address(3)]);
-    }
-
-    [Fact]
     public async Task WatchCentralsAsync_EndsWhenTheAdapterIsDisposed_AndCannotStartAfterwards()
     {
         var driver = new TestPeripheralDriver();

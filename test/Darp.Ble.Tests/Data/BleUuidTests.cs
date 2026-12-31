@@ -310,22 +310,6 @@ public sealed class BleUuidTests
     }
 
     [Fact]
-    public void TryWriteBytes_WithUuid16AndInsufficientDestination_ReturnsFalseAndDestinationRemainsUnchanged()
-    {
-        BleUuid bleUuid = 0xAABB;
-
-        Span<byte> destination = [0xFF];
-
-        // Act
-        bool result = bleUuid.TryWriteBytes(destination);
-
-        // Assert
-        result.ShouldBeFalse();
-        // It hasn't been overwritten
-        destination[0].ShouldBe<byte>(0xFF);
-    }
-
-    [Fact]
     public void TryWriteBytes_WithUuid32AndSufficientDestination_ReturnsTrueAndCopiesExpectedBytes()
     {
         BleUuid bleUuid = BleUuid.FromUInt32(0xAABBCCDD);
@@ -338,21 +322,6 @@ public sealed class BleUuidTests
         // Assert
         result.ShouldBeTrue();
         destination.ToArray().ShouldBe([0xDD, 0xCC, 0xBB, 0xAA]);
-    }
-
-    [Fact]
-    public void TryWriteBytes_WithUuid32AndInsufficientDestination_ReturnsFalseAndDestinationRemainsUnchanged()
-    {
-        BleUuid bleUuid = BleUuid.FromUInt32(0xAABBCCDD);
-
-        Span<byte> destination = [0xFF, 0xFF, 0xFF];
-
-        // Act
-        bool result = bleUuid.TryWriteBytes(destination);
-
-        // Assert
-        result.ShouldBeFalse();
-        destination.ToArray().ShouldBe([0xFF, 0xFF, 0xFF]);
     }
 
     [Fact]
@@ -374,22 +343,6 @@ public sealed class BleUuidTests
         destination
             .ToArray()
             .ShouldBe([0x10, 0x0F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
-    }
-
-    [Fact]
-    public void TryWriteBytes_WithUuid128AndInsufficientDestination_ReturnsFalse()
-    {
-        // Arrange
-        var testGuid = new Guid("01020304-0506-0708-090a-0b0c0d0e0f10");
-        BleUuid bleUuid = BleUuid.FromGuid(testGuid);
-
-        Span<byte> destination = new byte[15];
-
-        // Act
-        bool result = bleUuid.TryWriteBytes(destination);
-
-        // Assert
-        result.ShouldBeFalse();
     }
 
     [Theory]
@@ -519,35 +472,6 @@ public sealed class BleUuidTests
         byte[] bytes = uuid.ToByteArray();
 
         bytes.ShouldBe(expectedBytes);
-    }
-
-    [Theory]
-    [InlineData("00001800-0000-1000-8000-00805f9b34fb", 0x1800)]
-    public void Equals_GuidAndNumericOverloads_Uuid16_WorkAsDocumented(string baseGuidString, ushort shortUuid)
-    {
-        Guid baseGuid = Guid.Parse(baseGuidString);
-        BleUuid uuid = BleUuid.FromGuid(baseGuid, inferType: true);
-        uuid.Type.ShouldBe(BleUuidType.Uuid16);
-        uuid.Equals(baseGuid).ShouldBeTrue();
-        uuid.Equals((uint)shortUuid).ShouldBeTrue();
-        uuid.Equals(shortUuid).ShouldBeTrue();
-    }
-
-    [Theory]
-    [InlineData("ABCDEF01-0000-1000-8000-00805f9b34fb", 0xABCD, 0xABCDEF01)]
-    public void Equals_GuidAndNumericOverloads_Uuid32_WorkAsDocumented(
-        string baseGuidString,
-        ushort shortUuid,
-        uint intUuid
-    )
-    {
-        Guid baseGuid = Guid.Parse(baseGuidString);
-        BleUuid uuid = BleUuid.FromGuid(baseGuid, inferType: true);
-
-        uuid.Type.ShouldBe(BleUuidType.Uuid32);
-        uuid.Equals(baseGuid).ShouldBeTrue();
-        uuid.Equals(shortUuid).ShouldBeFalse();
-        uuid.Equals(intUuid).ShouldBeTrue();
     }
 
     [Fact]

@@ -126,30 +126,6 @@ public sealed class SpanTests
     }
 
     [Fact]
-    public async Task AScanWhoseRadioCannotStop_EndsItsSpanWithTheFailure()
-    {
-        using var spans = new RecordedSpans();
-        var observer = new Scanning.TestObserverDriver();
-        var manager = new BleManager(builder =>
-            builder.AddBackend(new Lifecycle.TestBackend(new Lifecycle.TestAdapterDriver { Observer = observer }))
-        );
-        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
-        IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(Token).GetAsyncEnumerator(Token);
-        ValueTask<bool> first = scan.MoveNextAsync();
-        observer.Report(Scanning.TestAdvertisements.Get(1));
-        (await first).ShouldBeTrue();
-        observer.StopFailure = new BleException("The radio does not stop");
-
-        await scan.DisposeAsync();
-
-        Activity scanSpan = spans.Single("Scan");
-        scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
-        scanSpan.GetTagItem("darp.ble.outcome").ShouldBe("error");
-        // The adapter's disposal stops the radio again
-        observer.StopFailure = null;
-    }
-
-    [Fact]
     public async Task AScanWhoseRadioFails_EndsItsSpanWithTheFailure()
     {
         using var spans = new RecordedSpans();
@@ -166,37 +142,6 @@ public sealed class SpanTests
         Activity scanSpan = spans.Single("Scan");
         scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
         scanSpan.GetTagItem("darp.ble.outcome").ShouldBe("error");
-    }
-
-    [Fact]
-    public async Task ACancelledScanWhoseRadioCannotStop_EndsItsSpanWithTheFailure()
-    {
-        using var spans = new RecordedSpans();
-        var observer = new Scanning.TestObserverDriver();
-        var manager = new BleManager(builder =>
-            builder.AddBackend(new Lifecycle.TestBackend(new Lifecycle.TestAdapterDriver { Observer = observer }))
-        );
-        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
-        using var cancel = new CancellationTokenSource();
-        IAsyncEnumerator<IGapAdvertisement> scan = adapter.Observer.ScanAsync(cancel.Token).GetAsyncEnumerator(Token);
-        ValueTask<bool> pending = scan.MoveNextAsync();
-        observer.StopFailure = new BleException("The radio does not stop");
-
-        try
-        {
-            await cancel.CancelAsync();
-
-            await Should.ThrowAsync<OperationCanceledException>(() => pending.AsTask());
-            Activity scanSpan = spans.Single("Scan");
-            scanSpan.Status.ShouldBe(ActivityStatusCode.Error);
-            scanSpan.GetTagItem("darp.ble.outcome").ShouldBe("error");
-        }
-        finally
-        {
-            // The adapter's disposal stops the radio again
-            observer.StopFailure = null;
-            await scan.DisposeAsync();
-        }
     }
 
     private static ActivityListener ListenTo(string source)

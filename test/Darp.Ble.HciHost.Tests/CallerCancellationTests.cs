@@ -2,7 +2,6 @@ using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Command;
 using Darp.Ble.Hci.Payload.Result;
 using Darp.Ble.HciHost.Verify;

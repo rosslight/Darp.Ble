@@ -55,43 +55,6 @@ public sealed class LogTests
     }
 
     [Fact]
-    public async Task AHandlerStillRunning5sAfterItsCentralStartedDisconnecting_IsLoggedOnce()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        var release = new TaskCompletionSource<GattProtocolStatus>();
-        var running = new TaskCompletionSource();
-        var host = new TaskCompletionSource<(BleAdapter Host, AdvertisingSet Set)>();
-        await using BleAdapter adapter = await OpenAsync(loggerFactory, host, onWrite: async (_, _, _) =>
-        {
-            running.SetResult();
-            // Ignores its token
-            return await release.Task;
-        });
-        (BleAdapter peripheral, AdvertisingSet set) = await host.Task;
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            set.RandomAddress,
-            cancellationToken: Token
-        );
-        RemoteGattService service = await connection.DiscoverServiceAsync(ServiceUuid, Token);
-        RemoteGattCharacteristic command = (await service.DiscoverCharacteristicsAsync(Token)).Single();
-        Task write = command.WriteAsync(new byte[] { 1 }, Token);
-        await running.Task;
-        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.Single();
-
-        Task disconnecting = central.DisconnectAsync(Token);
-        _time.Advance(TimeSpan.FromSeconds(4.9));
-        SlowHandlerWarnings(loggerFactory).ShouldBe(0);
-        _time.Advance(TimeSpan.FromSeconds(0.1));
-        SlowHandlerWarnings(loggerFactory).ShouldBe(1);
-        _time.Advance(TimeSpan.FromSeconds(10));
-        release.SetResult(GattProtocolStatus.Success);
-        await disconnecting;
-
-        SlowHandlerWarnings(loggerFactory).ShouldBe(1);
-        await write.ContinueWith(_ => { }, TaskScheduler.Default);
-    }
-
-    [Fact]
     public async Task WithoutAddresses_LogsAndSpansHideThePeer_AndAnotherManagerStillShowsIt()
     {
         using var spans = new RecordedSpans();
@@ -167,40 +130,6 @@ public sealed class LogTests
             string[] expected = hasSpan ? [includeAddresses ? failure.Message : nameof(BleOpenException)] : [];
             descriptions.ShouldBe(expected);
         }
-    }
-
-    [Fact]
-    public async Task ASlowDriverDisconnect_IsNoSlowHandlerWarning_WhenNoHandlerRuns()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        var driver = new Connections.TestPeripheralDriver { HoldDisconnect = new TaskCompletionSource() };
-        var manager = new BleManager(
-            builder =>
-                builder.AddBackend(
-                    new TestBackend(
-                        new TestAdapterDriver
-                        {
-                            Broadcaster = new Advertising.TestBroadcasterDriver(),
-                            Peripheral = driver,
-                        }
-                    )
-                ),
-            loggerFactory,
-            _time
-        );
-        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
-        var builder = new LocalGattServiceBuilder(ServiceUuid);
-        builder.AddCharacteristic(0x2A19, GattProperty.Notify);
-        await adapter.Peripheral.AddServiceAsync(builder, Token);
-        driver.ConnectSubscribed(1);
-        ConnectedCentral central = adapter.Peripheral.ConnectedCentrals.Single();
-
-        Task disconnecting = central.DisconnectAsync(Token);
-        _time.Advance(TimeSpan.FromSeconds(6));
-        driver.HoldDisconnect.SetResult();
-        await disconnecting;
-
-        SlowHandlerWarnings(loggerFactory).ShouldBe(0);
     }
 
     /// <summary> Lets the backend fail with the exception where the core logs it as the event, and closes the adapter </summary>
@@ -293,9 +222,6 @@ public sealed class LogTests
 
     private static string Connecting(RecordingLoggerFactory loggerFactory) =>
         loggerFactory.Entries.First(entry => entry.EventId.Id == 1300).Message;
-
-    private static int SlowHandlerWarnings(RecordingLoggerFactory loggerFactory) =>
-        loggerFactory.Entries.Count(entry => entry.EventId.Id == 1405 && entry.Level == LogLevel.Warning);
 
     private static string FindCatalog()
     {

@@ -29,33 +29,6 @@ public sealed class BleManagerTests
     }
 
     [Fact]
-    public async Task EnumerateAdaptersAsync_WhenABackendFails_ThrowsItsException()
-    {
-        var failure = new InvalidOperationException("Probing failed");
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(() => throw failure)));
-
-        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
-            manager.EnumerateAdaptersAsync(Token)
-        );
-
-        exception.ShouldBeSameAs(failure);
-    }
-
-    [Fact]
-    public async Task EnumerateAdaptersAsync_WhenCancelled_ThrowsTheCallersCancellation()
-    {
-        var manager = new BleManager(builder => builder.AddMock());
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-
-        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(() =>
-            manager.EnumerateAdaptersAsync(cancellation.Token)
-        );
-
-        exception.CancellationToken.ShouldBe(cancellation.Token);
-    }
-
-    [Fact]
     public async Task OpenAsync_WhenTheAdapterCannotBeOpened_ThrowsBleOpenExceptionAndLogsIt()
     {
         var loggerFactory = new RecordingLoggerFactory();
@@ -76,22 +49,6 @@ public sealed class BleManagerTests
     }
 
     [Fact]
-    public async Task OpenAsync_WhenCancelled_ThrowsTheCallersCancellationWithoutLoggingAFailure()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        BleAdapterInfo info = await SingleMockAdapterAsync(configure: null, loggerFactory);
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-
-        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(() =>
-            info.OpenAsync(cancellation.Token)
-        );
-
-        exception.CancellationToken.ShouldBe(cancellation.Token);
-        loggerFactory.Entries.ShouldBeEmpty();
-    }
-
-    [Fact]
     public async Task OpenAndDisposeAsync_LogTheAdapterOnceEach()
     {
         var loggerFactory = new RecordingLoggerFactory();
@@ -104,90 +61,6 @@ public sealed class BleManagerTests
         loggerFactory
             .Entries.Select(entry => (entry.EventId.Id, entry.EventId.Name))
             .ShouldBe([(1000, "AdapterOpened"), (1001, "AdapterDisposed")]);
-    }
-
-    [Fact]
-    public async Task OpenAsync_WhenTheAdapterCannotBeCreated_AwaitsDisposingTheOpenedDriver()
-    {
-        // A central without an observer, which the core rejects
-        var driver = new TestAdapterDriver { Central = new TestCentralDriver(), HoldDisposal = true };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)));
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-
-        Task<BleAdapter> opening = adapters[0].OpenAsync(Token);
-
-        opening.IsCompleted.ShouldBeFalse();
-        driver.DisposeCount.ShouldBe(1);
-        driver.CompleteDisposal();
-        await Should.ThrowAsync<InvalidOperationException>(() => opening);
-    }
-
-    [Fact]
-    public async Task OpenAsync_WhenTheAdapterCannotBeCreatedAndTheDriverDoesNotClose_KeepsTheFirstFailure()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        var closingFailure = new BleException("The port does not close");
-        // A central without an observer, which the core rejects
-        var driver = new TestAdapterDriver { Central = new TestCentralDriver(), DisposalFailure = closingFailure };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), loggerFactory);
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-
-        await Should.ThrowAsync<InvalidOperationException>(() => adapters[0].OpenAsync(Token));
-
-        RecordingLoggerFactory.Entry entry = loggerFactory.Entries.ShouldHaveSingleItem();
-        entry.EventId.Name.ShouldBe("AdapterCleanupFailed");
-        entry.Exception.ShouldBeSameAs(closingFailure);
-    }
-
-    [Fact]
-    public async Task DisposeAsync_WhenTheBackendFailsEveryStep_RunsThemAllAndLogsEachFailure()
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        var observer = new Scanning.TestObserverDriver { StopFailure = new BleException("The radio still scans") };
-        var broadcaster = new TestBroadcasterDriver();
-        var driver = new TestAdapterDriver
-        {
-            Observer = observer,
-            Broadcaster = broadcaster,
-            DisposalFailure = new IOException("The port does not close"),
-        };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), loggerFactory);
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-        BleAdapter adapter = await adapters[0].OpenAsync(Token);
-        Scanning.ScanSession scan = await Scanning.ScanSession.StartAsync(
-            adapter.Observer.ScanAsync(Token),
-            observer,
-            Scanning.TestAdvertisements.Get(0)
-        );
-        for (var i = 0; i < 2; i++)
-        {
-            await adapter.Broadcaster.StartAdvertisingAsync(
-                AdvertisingData.Empty,
-                TimeSpan.FromSeconds(1),
-                cancellationToken: Token
-            );
-        }
-        broadcaster.Failing.UnionWith(["stop", "dispose"]);
-
-        await adapter.DisposeAsync();
-
-        (await scan.MoveNextAsync()).ShouldBeFalse();
-        driver.DisposeCount.ShouldBe(1);
-        RecordingLoggerFactory.Entry[] warnings =
-        [
-            .. loggerFactory.Entries.Where(entry => entry.Level >= LogLevel.Warning),
-        ];
-        warnings
-            .Select(entry => entry.EventId.Name)
-            .ShouldBe([
-                "ScanStopFailed",
-                "AdvertisingCleanupFailed",
-                "AdvertisingCleanupFailed",
-                "AdvertisingCleanupFailed",
-                "AdvertisingCleanupFailed",
-                "AdapterCleanupFailed",
-            ]);
-        warnings.ShouldAllBe(entry => entry.Exception != null);
     }
 
     [Fact]

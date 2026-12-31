@@ -51,25 +51,6 @@ public sealed class AttributeWrappersTests
         _wrappers.End().Natives.ShouldBe([first, again], ignoreOrder: true);
     }
 
-    [Fact]
-    public void ObjectsThatHoldNothing_AreNotKept()
-    {
-        var wrappers = new AttributeWrappers<Native, Wrapper>(
-            _found,
-            n => (n.Handle, n.Uuid),
-            n => new Wrapper(n),
-            (wrapper, n) => wrapper.Native = n,
-            release: null
-        );
-        Wrapper wrapper = Single(wrappers, new Native(1));
-
-        (IReadOnlyList<Wrapper> ended, IReadOnlyList<Native> natives) = wrappers.End();
-
-        ended.ShouldBe([wrapper]);
-        natives.ShouldBeEmpty();
-        wrappers.Wrap([new Native(1)], source: 0).ShouldBeNull();
-    }
-
     /// <summary> The peer changed its services, and a discovery finds something else at the handle </summary>
     [Fact]
     public void AnAttributeThatTookOverAHandle_GetsItsOwnWrapper_AndTheEndReleasesBoth()

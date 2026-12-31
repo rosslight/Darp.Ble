@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -57,13 +56,6 @@ internal sealed class FakeAdvertisingSets
     {
         lock (_lock)
             return _sets.GetValueOrDefault(handle)?.OnAir;
-    }
-
-    /// <summary> Refuses this command from now on </summary>
-    public void Refuse(HciOpCode opCode, HciCommandStatus status)
-    {
-        lock (_lock)
-            _refusals[opCode] = (byte)status;
     }
 
     /// <summary> Refuses nothing any more but what a controller refuses </summary>

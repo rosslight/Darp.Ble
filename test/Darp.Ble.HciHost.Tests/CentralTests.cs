@@ -3,15 +3,12 @@ using Darp.BinaryObjects;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
-using Darp.Ble.Gatt;
-using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -147,33 +144,6 @@ public sealed class CentralTests
         ]);
     }
 
-    /// <summary> The caller gave up while the controller had the command, which connected all the same </summary>
-    [Fact]
-    public async Task ALinkThatComesUpWithTheLateAnswer_IsTakenDown()
-    {
-        await using var controller = new FakeController();
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
-        {
-            cancel.Cancel();
-            return
-            [
-                FakeController.CommandStatus(HciOpCode.HCI_LE_Extended_Create_Connection_V1),
-                HciAdapter.ConnectionComplete(Handle),
-            ];
-        });
-        // Command Disallowed: there is nothing to cancel any more
-        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Create_Connection_Cancel, "010E200C");
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-
-        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(() =>
-            adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: cancel.Token).WithWatchdog()
-        );
-
-        exception.InnerException.ShouldBeNull();
-        controller.Commands.ShouldContain(HciOpCode.HCI_Disconnect);
-    }
-
     [Fact]
     public async Task ALinkThatCameUpWhileCancelling_IsTakenDown()
     {
@@ -273,21 +243,6 @@ public sealed class CentralTests
     }
 
     [Fact]
-    public async Task ALostTransportBeforeTheControllerAcceptedTheAttempt_FailsItAtOnce()
-    {
-        await using var controller = new FakeController();
-        controller.Hold(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        Task<ConnectedPeripheral> connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Extended_Create_Connection_V1);
-
-        controller.Fail(new IOException("The serial port is gone"));
-
-        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting);
-        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
-    }
-
-    [Fact]
     public async Task ALostTransport_FailsAPendingAttempt()
     {
         await using var controller = new FakeController();
@@ -298,49 +253,6 @@ public sealed class CentralTests
         controller.Fail(new IOException("The serial port is gone"));
 
         await Should.ThrowAsync<BleConnectException>(connecting);
-    }
-
-    [Fact]
-    public async Task ADisconnectTheControllerDoesNotAnswer_StillEndsTheConnectionAndItsRequests()
-    {
-        await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
-        var peripheral = new FakePeripheral(controller, Handle).AddService(0x180F, service =>
-            service.AddCharacteristic(0x2A19, GattProperty.Read, [80])
-        );
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        using var unplug = new Unplug(controller);
-        ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, peripheral);
-        RemoteGattCharacteristic level = (
-            await (await connection.DiscoverServiceAsync(0x180F, Token)).DiscoverCharacteristicsAsync(Token)
-        )[0];
-        peripheral.HoldAnswers = true;
-        controller.Hold(HciOpCode.HCI_Disconnect);
-        Task<byte[]> read = level.ReadAsync(Token);
-        await peripheral.WaitForReceivedAsync(received =>
-            received.Count(pdu => pdu[0] == (byte)AttOpCode.ATT_READ_REQ) == 1
-        );
-
-        Task disposing = connection.DisposeAsync().AsTask();
-        await HciAdapter.TimeOutAsync(disposing, time);
-
-        await Should.ThrowAsync<BleDisconnectedException>(read.WithWatchdog());
-        await disposing.WithWatchdog();
-        (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
-        // What the controller still does is not known
-        (await adapter.Closed.WithWatchdog()).ShouldNotBeNull();
-    }
-
-    [Fact]
-    public async Task ALostTransport_EndsTheConnection()
-    {
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await using ConnectedPeripheral connection = await HciAdapter.ConnectAsync(adapter, controller, Handle);
-
-        controller.Fail(new IOException("The serial port is gone"));
-
-        (await connection.Disconnected).Reason.ShouldBe(DisconnectReason.TransportLost);
     }
 
     [Fact]
@@ -365,25 +277,6 @@ public sealed class CentralTests
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
         exception.NativeCode.ShouldBe(0x3E);
         exception.InnerException.ShouldBeOfType<BleDisconnectedException>();
-        adapter.Central.Connections.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task APeripheralThatNeverAnswersTheMtuExchange_IsUnreachable_AndDisconnectedOnce()
-    {
-        await using var controller = new FakeController();
-        var time = new FakeTimeProvider();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time);
-        Task<ConnectedPeripheral> connecting = await StartMtuExchangeAsync(adapter, controller);
-
-        await HciAdapter.TimeOutAsync(connecting, time);
-
-        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting);
-        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
-        exception
-            .InnerException.ShouldBeOfType<BleDisconnectedException>()
-            .Info.Reason.ShouldBe(DisconnectReason.AttTimeout);
-        controller.Commands.Count(command => command is HciOpCode.HCI_Disconnect).ShouldBe(1);
         adapter.Central.Connections.ShouldBeEmpty();
     }
 

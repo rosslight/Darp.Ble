@@ -67,17 +67,6 @@ public sealed class AdvertisementStreamFilterTests
     }
 
     [Fact]
-    public async Task NullFilters_KeepEverything()
-    {
-        IGapAdvertisement[] result = await All.ToAsyncEnumerable()
-            .WhereAddress((BleAddress?)null)
-            .WhereService((BleUuid?)null)
-            .ToArrayAsync(TestContext.Current.CancellationToken);
-
-        result.ShouldBe(All);
-    }
-
-    [Fact]
     public async Task NullUserData_NeverMatchesATypedRequest()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

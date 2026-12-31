@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Threading.Channels;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
 
 namespace Darp.Ble.HciHost.Tests;

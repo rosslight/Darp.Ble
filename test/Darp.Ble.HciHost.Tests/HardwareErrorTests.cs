@@ -1,5 +1,4 @@
 using Darp.Ble.Connections;
-using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;

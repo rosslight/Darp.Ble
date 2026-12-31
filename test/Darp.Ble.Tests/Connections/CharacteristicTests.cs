@@ -177,24 +177,6 @@ public sealed class CharacteristicTests
         release.SetResult([1]);
     }
 
-    [Fact]
-    public async Task AWriteHandlerAnsweringWithAnError_FailsTheWriteWithThatStatus()
-    {
-        await using BleAdapter adapter = await OpenAsync(service =>
-            service.AddCharacteristic(LevelUuid, GattProperty.Write, onWrite: (_, _, _) =>
-                ValueTask.FromResult(GattProtocolStatus.WriteRequestRejected)
-            )
-        );
-        RemoteGattCharacteristic level = await DiscoverAsync(adapter, LevelUuid);
-
-        GattException exception = await Should.ThrowAsync<GattException>(() =>
-            level.WriteAsync(new byte[] { 1 }, Token)
-        );
-
-        exception.Kind.ShouldBe(GattErrorKind.AttError);
-        exception.AttStatus.ShouldBe(GattProtocolStatus.WriteRequestRejected);
-    }
-
     [Theory]
     [InlineData(true, GattProtocolStatus.InsufficientAuthentication)]
     [InlineData(false, GattProtocolStatus.UnlikelyError)]

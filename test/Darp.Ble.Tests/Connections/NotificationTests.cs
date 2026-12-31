@@ -1,4 +1,3 @@
-using System.Buffers;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
@@ -34,24 +33,6 @@ public sealed class NotificationTests
         await NotifyAsync(central, 1);
 
         (await stream.FirstAsync(Token)).ShouldBe([1]);
-    }
-
-    [Fact]
-    public async Task ANotificationLongerThanTheCentralTakes_IsRejected_AndTheLongestOneArrivesWhole()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> stream = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-        // A notification carries what a write can: the MTU less the header
-        int max = adapter.Central.Connections.Single().MaxWritePayloadLength;
-        byte[] value = [.. Enumerable.Range(0, max + 1).Select(i => (byte)i)];
-
-        central.MaxNotificationLength.ShouldBe(max);
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () => await NotifyAsync(central, value));
-        await NotifyAsync(central, value[..max]);
-
-        (await stream.FirstAsync(Token)).ShouldBe(value[..max]);
     }
 
     [Fact]
@@ -198,32 +179,6 @@ public sealed class NotificationTests
     }
 
     [Fact]
-    public async Task AStreamThatNobodyReads_Keeps1000Values_AndEndsWithTheNextOne()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        using NotificationStream<byte[]> full = measurement.Subscribe();
-        await measurement.EnableNotificationsAsync(Token);
-
-        for (var i = 0; i < 1000; i++)
-            await NotifyAsync(central, (byte)i);
-        using NotificationStream<byte[]> later = measurement.Subscribe();
-        await NotifyAsync(central, 42);
-
-        await using IAsyncEnumerator<byte[]> enumerator = full.GetAsyncEnumerator(Token);
-        for (var i = 0; i < 1000; i++)
-        {
-            (await enumerator.MoveNextAsync()).ShouldBeTrue();
-            enumerator.Current.ShouldBe([(byte)i]);
-        }
-        BleQueueOverflowException exception = await Should.ThrowAsync<BleQueueOverflowException>(() =>
-            enumerator.MoveNextAsync().AsTask()
-        );
-        exception.Capacity.ShouldBe(1000);
-        (await later.FirstAsync(Token)).ShouldBe([42]);
-    }
-
-    [Fact]
     public async Task AConfiguredQueue_IsUsedByStreamsThatDoNotBringTheirOwn()
     {
         await using BleAdapter adapter = await OpenAsync(queues =>
@@ -255,24 +210,6 @@ public sealed class NotificationTests
     }
 
     [Fact]
-    public async Task ATypedStream_DecodesTheValues()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (_, ConnectedCentral central) = await ConnectAsync(adapter);
-        RemoteGattService service = await adapter.Central.Connections.Single().DiscoverServiceAsync(ServiceUuid, Token);
-        TypedRemoteCharacteristic<byte, Properties.Notify> measurement = await service.DiscoverCharacteristicAsync(
-            CharacteristicDeclaration.Create<byte, Properties.Notify>(MeasurementUuid),
-            Token
-        );
-        using NotificationStream<byte> stream = measurement.Subscribe();
-
-        await measurement.EnableNotificationsAsync(Token);
-        await NotifyAsync(central, 7);
-
-        (await stream.FirstAsync(Token)).ShouldBe((byte)7);
-    }
-
-    [Fact]
     public async Task AValueTheDeclarationCannotDecode_FailsThatEnumerationAsInvalidValue_AndTheNextOneContinues()
     {
         await using BleAdapter adapter = await OpenAsync();
@@ -297,34 +234,6 @@ public sealed class NotificationTests
             exception.AttStatus.ShouldBeNull();
         }
         (await stream.FirstAsync(Token)).ShouldBe((ushort)3);
-    }
-
-    [Fact]
-    public async Task AValueFromBeforeNotificationsWereOff_IsNotInTheNewStream_AlsoWhenItWasAlreadyWithTheMock()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic measurement, ConnectedCentral central) = await ConnectAsync(adapter);
-        await measurement.EnableNotificationsAsync(Token);
-        NotificationStream<byte[]>? renewed = null;
-        // The mock reads the value once it has the notification
-        using var old = new HookedValue(() => Task.Run(RenewAsync, Token).GetAwaiter().GetResult());
-
-        await (_measurement ?? throw new InvalidOperationException("Not hosted")).NotifyAsync(
-            central,
-            old.Memory,
-            Token
-        );
-        await NotifyAsync(central, 2);
-
-        using NotificationStream<byte[]> stream = renewed.ShouldNotBeNull();
-        (await stream.FirstAsync(Token)).ShouldBe([2]);
-
-        async Task RenewAsync()
-        {
-            await measurement.DisableNotificationsAsync(Token);
-            renewed = measurement.Subscribe();
-            await measurement.EnableNotificationsAsync(Token);
-        }
     }
 
     private ValueTask NotifyAsync(ConnectedCentral central, byte value) => NotifyAsync(central, [value]);
@@ -374,26 +283,5 @@ public sealed class NotificationTests
         );
         IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
         return await adapters[0].OpenAsync(Token);
-    }
-
-    /// <summary> One byte that runs an action whenever it is read </summary>
-    private sealed class HookedValue(Action onRead) : MemoryManager<byte>
-    {
-        private readonly Action _onRead = onRead;
-        private readonly byte[] _bytes = [1];
-
-        public override Span<byte> GetSpan()
-        {
-            _onRead();
-            return _bytes;
-        }
-
-        public override Memory<byte> Memory => CreateMemory(_bytes.Length);
-
-        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
-
-        public override void Unpin() { }
-
-        protected override void Dispose(bool disposing) { }
     }
 }

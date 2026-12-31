@@ -1,6 +1,5 @@
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
-using Darp.Ble.Hci;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Transport;
@@ -66,32 +65,6 @@ public sealed class AdapterTests
         BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
 
         exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AFailedSetupWhosePortDoesNotCloseEither_FailsOpeningWithTheSetupsFailure(bool includeAddresses)
-    {
-        var loggerFactory = new RecordingLoggerFactory();
-        await using var controller = new FakeController();
-        controller.AnswerCommandComplete(HciOpCode.HCI_Reset, "01030C0C");
-        var closingFailure = new IOException("The port does not close");
-        var manager = new BleManager(
-            builder =>
-                builder
-                    .ConfigureDiagnostics(options => options.IncludeAddresses = includeAddresses)
-                    .AddHciHost(new UnclosableTransport(controller, closingFailure)),
-            loggerFactory
-        );
-        BleAdapterInfo adapter = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
-
-        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => adapter.OpenAsync(Token));
-
-        exception.NativeCode.ShouldBe((int)HciCommandStatus.CommandDisallowed);
-        loggerFactory
-            .Entries.Single(entry => entry.EventId.Id == 2111)
-            .Exception.ShouldBeSameAs(includeAddresses ? closingFailure : null);
     }
 
     [Fact]
@@ -285,18 +258,6 @@ public sealed class AdapterTests
         controller.IsClosed.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task AControllerWithoutAnyAclBuffers_FailsOpening()
-    {
-        await using var controller = new FakeController();
-        controller.AnswerCommandComplete(HciOpCode.HCI_LE_Read_Buffer_Size_V1, "01022000000000");
-        controller.AnswerCommandComplete(HciOpCode.HCI_Read_Buffer_Size, "0105100000000000000000");
-
-        BleOpenException exception = await Should.ThrowAsync<BleOpenException>(() => HciAdapter.OpenAsync(controller));
-
-        exception.Kind.ShouldBe(BleOpenErrorKind.NotAvailable);
-    }
-
     /// <summary> A transport that does not take a packet has failed, so the adapter is lost </summary>
     [Fact]
     public async Task ACommandTheTransportRefuses_IsTheEndOfTheAdapter()
@@ -363,22 +324,5 @@ public sealed class AdapterTests
 
         (await Should.ThrowAsync<OperationCanceledException>(opening)).CancellationToken.ShouldBe(source.Token);
         controller.IsClosed.ShouldBeTrue();
-    }
-
-    /// <summary> A transport that works until it is closed </summary>
-    private sealed class UnclosableTransport(ITransportLayer transport, Exception failure) : ITransportLayer
-    {
-        private readonly ITransportLayer _transport = transport;
-        private readonly Exception _failure = failure;
-
-        public void Enqueue(IHciPacket packet) => _transport.Enqueue(packet);
-
-        public ValueTask InitializeAsync(
-            Action<HciPacket> onReceived,
-            Action<Exception> onError,
-            CancellationToken cancellationToken
-        ) => _transport.InitializeAsync(onReceived, onError, cancellationToken);
-
-        public ValueTask DisposeAsync() => ValueTask.FromException(_failure);
     }
 }

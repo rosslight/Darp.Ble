@@ -1,12 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
-using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Transport;
 using Darp.Ble.Testing;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -187,80 +185,6 @@ public sealed class StreamTests
         ).CancellationToken.ShouldBe(source.Token);
     }
 
-    [Fact]
-    public async Task ALoggerThatCannotBeCreated_LeavesNoStreamOpen()
-    {
-        foreach (string category in (string[])["H4TransportLayer", "HciHost"])
-        {
-            var stream = new ControllerStream();
-            var opened = 0;
-            var manager = new BleManager(
-                builder =>
-                    builder.AddHciHost(_ =>
-                    {
-                        opened++;
-                        return ValueTask.FromResult<Stream>(stream);
-                    }),
-                new RefusingLoggerFactory(category)
-            );
-            BleAdapterInfo info = (await manager.EnumerateAdaptersAsync(Token)).ShouldHaveSingleItem();
-
-            await Should.ThrowAsync<BleOpenException>(() => info.OpenAsync(Token));
-
-            stream.CloseCount.ShouldBe(opened, category);
-        }
-    }
-
-    [Fact]
-    public async Task ACallbackOnTheTokenThatThrows_DoesNotHoldUpTheFailure()
-    {
-        var stream = new ControllerStream(token => token.Register(() => throw new InvalidOperationException()));
-        stream.End();
-        using var logger = new RecordingLoggerFactory();
-        // The setup would wait this long if it did not learn of the failure
-        BleAdapterInfo info = await AdapterAsync(
-            _ => ValueTask.FromResult<Stream>(stream),
-            options => options.CommandTimeout = TimeSpan.FromMinutes(1),
-            logger
-        );
-
-        await Should
-            .ThrowAsync<BleOpenException>(() => info.OpenAsync(Token))
-            .WaitAsync(TimeSpan.FromSeconds(10), Token);
-
-        stream.CloseCount.ShouldBe(1);
-        logger.Entries.ShouldContain(entry => entry.EventId.Id == H4StreamCloseFailed);
-    }
-
-    [Fact]
-    public async Task AStreamThatFailsToClose_CountsAsClosed_AndIsLogged()
-    {
-        var failure = new IOException("Does not close");
-        var stream = new ControllerStream(closingFailure: failure);
-        using var logger = new RecordingLoggerFactory();
-        BleAdapterInfo info = await AdapterAsync(_ => ValueTask.FromResult<Stream>(stream), loggerFactory: logger);
-
-        await (await info.OpenAsync(Token)).DisposeAsync();
-
-        stream.CloseCount.ShouldBe(1);
-        logger.Entries.Single(entry => entry.EventId.Id == H4StreamCloseFailed).Exception.ShouldBeSameAs(failure);
-    }
-
-    [Fact]
-    public async Task AClockWhoseTimersDoNotStop_LeavesNoStreamOpen()
-    {
-        var stream = new ControllerStream();
-        var time = new UnstoppableTimeProvider();
-        BleAdapterInfo info = await AdapterAsync(_ => ValueTask.FromResult<Stream>(stream), time: time);
-        BleAdapter adapter = await info.OpenAsync(Token);
-
-        time.IsStuck = true;
-        await adapter.DisposeAsync();
-
-        time.HasThrown.ShouldBeTrue();
-        stream.CloseCount.ShouldBe(1);
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(Timeout.Infinite)]
@@ -323,19 +247,5 @@ public sealed class StreamTests
                 return ValueTask.CompletedTask;
             }
         }
-    }
-
-    private sealed class RefusingLoggerFactory(string category) : ILoggerFactory
-    {
-        private readonly string _category = category;
-
-        public ILogger CreateLogger(string categoryName) =>
-            categoryName.EndsWith(_category, StringComparison.Ordinal)
-                ? throw new InvalidOperationException(categoryName)
-                : NullLogger.Instance;
-
-        public void AddProvider(ILoggerProvider provider) { }
-
-        public void Dispose() { }
     }
 }

@@ -1,7 +1,5 @@
-using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Ble.HciHost.Verify;
 using Microsoft.Extensions.Time.Testing;

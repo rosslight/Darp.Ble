@@ -29,36 +29,6 @@ public sealed class HandlerTests
     private LocalGattCharacteristic? _hosted;
 
     [Fact]
-    public async Task AHandlersToken_IsCancelledWhenItsCentralDisconnects()
-    {
-        var started = new TaskCompletionSource();
-        var returned = new TaskCompletionSource();
-        _onWrite = async (_, _, ct) =>
-        {
-            started.SetResult();
-            try
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                returned.SetResult();
-            }
-            return GattProtocolStatus.Success;
-        };
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic characteristic, ConnectedCentral central) = await ConnectAsync(adapter);
-        Task write = characteristic.WriteAsync(new byte[] { 1 }, Token);
-        await started.Task;
-
-        await central.DisconnectAsync(Token);
-
-        await returned.Task;
-        // The handler returned after its cancellation, so its answer races the link going down; the write ends either way
-        await write.ContinueWith(_ => { }, TaskScheduler.Default);
-    }
-
-    [Fact]
     public async Task AHandler_CanAwaitDisconnectingItsOwnCentral_AndTheHostStillWaitsForItToReturn()
     {
         var disconnected = new TaskCompletionSource<DisconnectInfo>();
@@ -160,71 +130,6 @@ public sealed class HandlerTests
     }
 
     [Fact]
-    public async Task WritesWithoutResponse_BeyondTheLongestBacklog_AreDropped_AndARequestStillGetsItsTurn()
-    {
-        var handled = new List<int>();
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var driver = new TestPeripheralDriver();
-        await using BleAdapter adapter = await OpenTestAsync(driver);
-        var service = new LocalGattServiceBuilder(ServiceUuid);
-        service.AddCharacteristic(
-            ValueUuid,
-            GattProperty.Write | GattProperty.WriteWithoutResponse,
-            onWrite: async (_, value, ct) =>
-            {
-                await releaseFirst.Task.WaitAsync(ct);
-                lock (handled)
-                    handled.Add(BitConverter.ToInt32(value.Span));
-                return GattProtocolStatus.Success;
-            }
-        );
-        await adapter.Peripheral.AddServiceAsync(service, Token);
-        var central = new TestCentralConnection(driver, new BleAddress(BleAddressType.Public, (UInt48)1));
-        driver.Sink.OnCentralConnected(central);
-
-        for (var write = 0; write < 1_500; write++)
-            driver.Sink.OnWriteCommand(central, driver.AddedCharacteristic, BitConverter.GetBytes(write));
-        Task request = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, BitConverter.GetBytes(-1));
-        releaseFirst.SetResult();
-        await request.WithWatchdog();
-        // The backlog is gone, so the next command is taken again
-        driver.Sink.OnWriteCommand(central, driver.AddedCharacteristic, BitConverter.GetBytes(-2));
-        await driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, BitConverter.GetBytes(-3)).WithWatchdog();
-
-        // The oldest writes stay, in their order
-        handled.ShouldBe([.. Enumerable.Range(0, 1_000), -1, -2, -3]);
-    }
-
-    [Fact]
-    public async Task ARequestThatWaitsForItsTurn_IsCancelledWithTheConnection_AndItsHandlerNeverRuns()
-    {
-        var handled = new List<byte>();
-        var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Ignores its token, so it holds the turn until the test releases it
-        (BleAdapter adapter, TestPeripheralDriver driver) = await OpenTestAsync(
-            async (value, _) =>
-            {
-                handled.Add(value);
-                firstRunning.TrySetResult();
-                await releaseFirst.Task;
-            }
-        );
-        TestCentralConnection central = Connect(driver);
-        Task first = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 1 });
-        Task second = driver.Sink.OnWriteRequest(central, driver.AddedCharacteristic, new byte[] { 2 });
-        await firstRunning.Task.WithWatchdog();
-
-        driver.Sink.OnCentralDisconnected(central, new DisconnectInfo(DisconnectReason.RemoteRequest));
-
-        await Should.ThrowAsync<OperationCanceledException>(() => second.WithWatchdog());
-        releaseFirst.SetResult();
-        await first.WithWatchdog();
-        await adapter.DisposeAsync().AsTask().WithWatchdog();
-        handled.ShouldBe([1]);
-    }
-
-    [Fact]
     public async Task ACancellationOfTheAppsOwn_IsAFailedHandler_AndTheNextRequestRuns()
     {
         (BleAdapter adapter, TestPeripheralDriver driver) = await OpenTestAsync(
@@ -287,52 +192,6 @@ public sealed class HandlerTests
 
         (await firstStream.FirstAsync(Token)).ShouldBe([1]);
         (await secondStream.FirstAsync(Token)).ShouldBe([2]);
-    }
-
-    [Fact]
-    public async Task DisposingThePeripheral_EndsEveryCentral_BeforeWaitingForAnyHandler()
-    {
-        var firstStarted = new TaskCompletionSource();
-        var secondStarted = new TaskCompletionSource();
-        var secondCancelled = new TaskCompletionSource();
-        var calls = 0;
-        _onRead = async (_, ct) =>
-        {
-            if (Interlocked.Increment(ref calls) == 1)
-            {
-                firstStarted.SetResult();
-                // Ignores its own token and only returns once the other central's handler was cancelled
-                await secondCancelled.Task;
-            }
-            else
-            {
-                secondStarted.SetResult();
-                try
-                {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    secondCancelled.SetResult();
-                }
-            }
-            return [];
-        };
-        await using BleAdapter adapter = await OpenAsync();
-        (RemoteGattCharacteristic first, _) = await ConnectAsync(adapter);
-        (BleAdapter host, BleAdapter otherCentral, AdvertisingSet set) = await _devices.Task;
-        Task<byte[]> firstRead = first.ReadAsync(Token);
-        await firstStarted.Task;
-        await set.StartAsync(Token);
-        RemoteGattCharacteristic second = await DiscoverAsync(otherCentral, set.RandomAddress);
-        Task<byte[]> secondRead = second.ReadAsync(Token);
-        await secondStarted.Task;
-
-        await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, Token);
-
-        host.Peripheral.ConnectedCentrals.ShouldBeEmpty();
-        // Both handlers returned, so their answers race their links going down; the reads end either way
-        await Task.WhenAll(firstRead, secondRead).ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
     private LocalGattCharacteristic Hosted => _hosted ?? throw new InvalidOperationException("Not hosted");

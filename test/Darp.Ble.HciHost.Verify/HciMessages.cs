@@ -5,69 +5,11 @@ using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
 using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.Hci.Payload.Event;
-using Darp.Ble.Hci.Payload.Result;
 
 namespace Darp.Ble.HciHost.Verify;
 
 internal static class HciMessages
 {
-    public static HciMessage HciLeReadNumberOfSupportedAdvertisingSetsEvent(
-        HciCommandStatus status = HciCommandStatus.Success,
-        byte numSupportedAdvertisingSets = 1
-    ) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_Read_Number_Of_Supported_Advertising_Sets,
-            new HciLeReadNumberOfSupportedAdvertisingSetsResult
-            {
-                Status = status,
-                NumSupportedAdvertisingSets = numSupportedAdvertisingSets,
-            }
-        );
-
-    public static HciMessage HciLeSetExtendedAdvertisingParametersEvent(
-        HciCommandStatus status = HciCommandStatus.Success,
-        sbyte selectedTxPower = 0
-    ) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_PARAMETERS_V1,
-            new HciLeSetExtendedAdvertisingParametersResult { Status = status, SelectedTxPower = selectedTxPower }
-        );
-
-    public static HciMessage HciLeSetAdvertisingSetRandomAddressEvent(
-        HciCommandStatus status = HciCommandStatus.Success
-    ) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_SET_ADVERTISING_SET_RANDOM_ADDRESS,
-            new HciStatusResult { Status = status }
-        );
-
-    public static HciMessage HciLeSetExtendedAdvertisingEnableEvent(
-        HciCommandStatus status = HciCommandStatus.Success
-    ) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_SET_EXTENDED_ADVERTISING_ENABLE,
-            new HciStatusResult { Status = status }
-        );
-
-    public static HciMessage HciLeRemoveAdvertisingSetEvent(HciCommandStatus status = HciCommandStatus.Success) =>
-        HciMessage.CommandCompleteEventToHost(
-            HciOpCode.HCI_LE_Remove_Advertising_Set,
-            new HciStatusResult { Status = status }
-        );
-
-    public static HciMessage HciLeExtendedCreateConnectionCommandStatusEvent(
-        HciCommandStatus status = HciCommandStatus.Success,
-        byte numHciCommandPackets = 1
-    ) =>
-        HciMessage.EventToHost(
-            new HciCommandStatusEvent
-            {
-                Status = status,
-                NumHciCommandPackets = numHciCommandPackets,
-                CommandOpCode = HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-            }
-        );
-
     public static HciMessage HciLeEnhancedConnectionCompleteEvent(
         ushort connectionHandle,
         HciLeConnectionRole role,

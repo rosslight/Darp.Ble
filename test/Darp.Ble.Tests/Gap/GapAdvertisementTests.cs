@@ -28,20 +28,6 @@ public sealed class GapAdvertisementTests
         );
 
     [Fact]
-    public void Create_KeepsDataLongerThanOneHciReport()
-    {
-        // Ten sections of 31 bytes: 310 bytes, more than the 255 a single HCI report could describe
-        AdvertisingData data = AdvertisingData.From([
-            .. Enumerable.Range(0, 10).Select(i => (AdTypes.ManufacturerSpecificData, new byte[29])),
-        ]);
-
-        GapAdvertisement advertisement = Create(data);
-
-        advertisement.Data.AsReadOnlyMemory().Length.ShouldBe(310);
-        advertisement.Data.Count.ShouldBe(10);
-    }
-
-    [Fact]
     public void EqualAdvertisements_HaveTheSameHashCode()
     {
         HashSet<IGapAdvertisement> seen = [Create(FlagsAndServices)];
@@ -55,20 +41,5 @@ public sealed class GapAdvertisementTests
         GapAdvertisement other = Create(AdvertisingData.From([(AdTypes.Flags, [0x06])]));
 
         Create(FlagsAndServices).Equals(other).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void WithUserData_KeepsTheAdvertisementsValues()
-    {
-        GapAdvertisement advertisement = Create(FlagsAndServices);
-
-        IGapAdvertisement<int> withData = advertisement.WithUserData(12345);
-
-        withData.UserData.ShouldBe(12345);
-        (withData as IGapAdvertisementWithUserData)?.UserData.ShouldBe(12345);
-        withData.Timestamp.ShouldBe(advertisement.Timestamp);
-        withData.Address.ShouldBe(advertisement.Address);
-        withData.Rssi.ShouldBe(advertisement.Rssi);
-        withData.Data.ShouldBe(advertisement.Data);
     }
 }

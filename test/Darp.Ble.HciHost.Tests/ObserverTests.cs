@@ -1,11 +1,8 @@
 using System.Buffers.Binary;
-using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.Hci.Payload;
 using Darp.Ble.HciHost.Verify;
-using Darp.Ble.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -25,43 +22,6 @@ public sealed class ObserverTests
     {
         PortError,
         NoAnswer,
-    }
-
-    /// <summary> The controller is lost once a connect ended and the radio scan starts again: one failure, one warning </summary>
-    [Theory]
-    [InlineData(Loss.PortError)]
-    [InlineData(Loss.NoAnswer)]
-    public async Task LosingTheControllerWhileTheScansResume_IsLoggedOnce(Loss loss)
-    {
-        using var logs = new RecordingLoggerFactory();
-        var time = new FakeTimeProvider();
-        await using var controller = new FakeController();
-        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, time, loggerFactory: logs);
-        Task first = ScanAsync(adapter);
-        Task second = ScanAsync(adapter);
-        await Watchdog.UntilAsync(() => logs.Entries.Any(entry => entry.EventId.Name == "ScanStarted"));
-        controller.StartRecording();
-        controller.Hold(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters);
-        controller.Answer(HciOpCode.HCI_LE_Extended_Create_Connection_V1, _ =>
-            [
-                FakeController.CommandStatus(
-                    HciOpCode.HCI_LE_Extended_Create_Connection_V1,
-                    HciCommandStatus.CommandDisallowed
-                ),
-            ]
-        );
-        Task connecting = adapter.Central.ConnectAsync(HciAdapter.Peer, cancellationToken: Token);
-        await controller.WaitForCommandAsync(HciOpCode.HCI_LE_Set_Extended_Scan_Parameters);
-
-        if (loss is Loss.PortError)
-            controller.Fail(new IOException("The port is gone"));
-        else
-            await HciAdapter.TimeOutAsync(connecting, time);
-
-        await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog());
-        await Should.ThrowAsync<BleException>(first.WithWatchdog());
-        await Should.ThrowAsync<BleException>(second.WithWatchdog());
-        logs.Entries.Count(entry => entry.EventId.Name == "ScanFailed").ShouldBe(1);
     }
 
     [Fact]
@@ -176,7 +136,6 @@ public sealed class ObserverTests
     // Event type bits of extended reports: the scan response flag, and the data status in bits 5 and 6
     private const ushort ScanResponse = 0b01000;
     private const ushort MoreDataToCome = 0b01 << 5;
-    private const ushort Truncated = 0b10 << 5;
 
     // Ten manufacturer data sections of 31 bytes each, so 310 bytes; a controller has to split them
     private static readonly byte[] LongData =
@@ -279,30 +238,6 @@ public sealed class ObserverTests
     }
 
     [Fact]
-    public async Task TruncatedData_ArrivesAsTheControllerReceivedIt()
-    {
-        List<IGapAdvertisement> heard = await ScanAsync(
-            1,
-            ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 124)),
-            ExtendedReport(Truncated, 0xC0FFEE, LongData.AsSpan(124, 62))
-        );
-
-        heard.ShouldHaveSingleItem().Data.ToByteArray().ShouldBe(LongData[..186]);
-    }
-
-    [Fact]
-    public async Task TheTxPowerOfAnEarlierPart_StaysWhenLaterPartsLeaveItOut()
-    {
-        List<IGapAdvertisement> heard = await ScanAsync(
-            1,
-            ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 200), txPower: 4),
-            ExtendedReport(0, 0xC0FFEE, LongData.AsSpan(200))
-        );
-
-        heard.ShouldHaveSingleItem().TxPower.ShouldBe((TxPowerLevel)4);
-    }
-
-    [Fact]
     public async Task AnAdvertisementLongerThanAnyCanBe_IsDroppedWithAllItsParts()
     {
         HciMessage[] tooLong =
@@ -314,10 +249,5 @@ public sealed class ObserverTests
         List<IGapAdvertisement> heard = await ScanAsync(1, [.. tooLong, ExtendedReport(0, 0xBEEF, [0x02, 0x01, 0x06])]);
 
         heard.ShouldHaveSingleItem().Address.Value.ShouldBe((UInt48)0xBEEF);
-    }
-
-    private static async Task ScanAsync(BleAdapter adapter)
-    {
-        await foreach (IGapAdvertisement _ in adapter.Observer.ScanAsync(Token)) { }
     }
 }

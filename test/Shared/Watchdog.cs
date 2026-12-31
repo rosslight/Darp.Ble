@@ -78,19 +78,6 @@ internal static class Watchdog
         }
     }
 
-    /// <summary> Waits without a pause, for a callback that has to notice the end of the task at once </summary>
-    /// <returns> False when the task did not complete in time. A callback that throws may not fail the test, so it has to look </returns>
-    public static bool SpinWithWatchdog(this Task task)
-    {
-        long started = TimeProvider.System.GetTimestamp();
-        while (!task.IsCompleted)
-        {
-            if (TimeProvider.System.GetElapsedTime(started) > Limit)
-                return false;
-        }
-        return true;
-    }
-
     private static TimeoutException Expired(string awaited, Exception? innerException) =>
         new($"Waited {Limit.TotalSeconds:0} s for {awaited}", innerException);
 }

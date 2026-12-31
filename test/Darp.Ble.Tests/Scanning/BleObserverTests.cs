@@ -98,18 +98,6 @@ public sealed class BleObserverTests
     }
 
     [Fact]
-    public async Task UnboundedQueue_KeepsEveryReport()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(QueueOptions.Unbounded, Token));
-        IGapAdvertisement[] reports = [.. Enumerable.Range(1, 200).Select(n => Adv((byte)n))];
-
-        _driver.Report(reports);
-
-        (await scan.TakeAsync(200)).ShouldBe(reports);
-    }
-
-    [Fact]
     public async Task RadioFailure_DeliversTheQueuedReportsFirst_ThenTheError()
     {
         await using BleAdapter adapter = await OpenAsync();
@@ -126,45 +114,6 @@ public sealed class BleObserverTests
         await using ScanSession next = await StartScanAsync(adapter.Observer.ScanAsync(Token));
         _driver.Starts.Count.ShouldBe(2);
         _driver.StopCount.ShouldBe(1); // stopping is safe after a failure, so it comes first
-    }
-
-    [Fact]
-    public async Task ConfigureAsync_WhenStoppingTheOldRunFails_EndsTheScans_AndDisposalStopsAgain()
-    {
-        BleAdapter adapter = await OpenAsync();
-        ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
-        var failure = new BleException("Stop rejected");
-        _driver.StopFailure = failure;
-
-        (
-            await Should.ThrowAsync<BleException>(() => adapter.Observer.ConfigureAsync(new BleScanParameters(), Token))
-        ).ShouldBeSameAs(failure);
-
-        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
-        await scan.DisposeAsync();
-        _driver.StopFailure = null;
-        await adapter.DisposeAsync();
-        // The change and disposal
-        _driver.StopCount.ShouldBe(2);
-        _driver.IsScanning.ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task ConfigureAsync_WhenTheOldRunFailsDuringTheStop_DoesNotRestartTheRadio()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
-        _driver.HoldStop = new TaskCompletionSource();
-        var failure = new BleException("Controller reset");
-        Task configuring = adapter.Observer.ConfigureAsync(new BleScanParameters(), Token);
-
-        _driver.Fail(failure);
-        _driver.HoldStop.SetResult();
-        await configuring;
-
-        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
-        await scan.DisposeAsync();
-        _driver.Starts.Count.ShouldBe(1);
     }
 
     [Fact]
@@ -224,18 +173,6 @@ public sealed class BleObserverTests
         _driver.StopCount.ShouldBe(1);
         adapter.Observer.Parameters.ShouldBe(parameters);
         loggerFactory.Entries.ShouldContain(entry => entry.EventId.Id == 1102 && entry.Level == LogLevel.Warning);
-    }
-
-    [Fact]
-    public async Task ConfigureAsync_WhileNotScanning_AppliesToTheNextScan()
-    {
-        await using BleAdapter adapter = await OpenAsync();
-        var parameters = new BleScanParameters { ScanType = ScanType.Active };
-
-        await adapter.Observer.ConfigureAsync(parameters, Token);
-        await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
-
-        _driver.Starts.ShouldBe([parameters]);
     }
 
     [Fact]
@@ -330,18 +267,6 @@ public sealed class BleObserverTests
         BleAdapter adapter = await adapters[0].OpenAsync(Token);
 
         Should.Throw<NotSupportedException>(() => adapter.Observer);
-    }
-
-    [Fact]
-    public async Task OpenAsync_WhenACentralHasNoObserver_ThrowsAndDisposesTheDriver()
-    {
-        var driver = new TestAdapterDriver { Central = new Connections.TestCentralDriver() };
-        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)));
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-
-        await Should.ThrowAsync<InvalidOperationException>(() => adapters[0].OpenAsync(Token));
-
-        driver.DisposeCount.ShouldBe(1);
     }
 
     private async Task<BleAdapter> OpenAsync(

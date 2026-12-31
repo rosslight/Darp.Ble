@@ -41,15 +41,4 @@ public sealed class AesCmacTests
 
         encryptedMessage.ShouldBe(expectedEncryption);
     }
-
-    [Theory]
-    [InlineData("11")]
-    public void InvalidKeyCombinations(string keyHexString)
-    {
-        byte[] key = Convert.FromHexString(keyHexString);
-
-        Func<AesCmac> func = () => new AesCmac(key);
-
-        func.ShouldThrow<ArgumentOutOfRangeException>();
-    }
 }

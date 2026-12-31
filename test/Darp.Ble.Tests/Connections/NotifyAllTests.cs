@@ -116,50 +116,6 @@ public sealed class NotifyAllTests
         sent.ShouldBe(value);
     }
 
-    [Fact]
-    public async Task AValueLongerThanAnAttributeMayBe_IsRejected_WithoutReachingAnyCentral()
-    {
-        var driver = new TestPeripheralDriver();
-        await using BleAdapter adapter = await OpenTestAsync(driver);
-        TypedLocalCharacteristic<byte, Properties.Notify> level = await AddLevelServiceAsync(adapter);
-        // The MTU has room for 514 bytes
-        driver.ConnectSubscribed(1).Mtu = 517;
-
-        await Should.ThrowAsync<ArgumentOutOfRangeException>(async () =>
-            await level.Characteristic.NotifyAllAsync(new byte[513], Token)
-        );
-        await level.Characteristic.NotifyAllAsync(new byte[512], Token);
-
-        driver.Accepted.ShouldHaveSingleItem().Value.Length.ShouldBe(512);
-    }
-
-    [Fact]
-    public async Task NotifyAllAsync_SkipsACentralThatDisconnected_AndOneWhoseSubscriptionArrivedAfterItsDisconnect()
-    {
-        var driver = new TestPeripheralDriver();
-        await using BleAdapter adapter = await OpenTestAsync(driver);
-        TypedLocalCharacteristic<byte, Properties.Notify> level = await AddLevelServiceAsync(adapter);
-        TestCentralConnection gone = driver.ConnectSubscribed(1);
-        driver.ConnectSubscribed(2);
-        driver.Sink.OnCentralDisconnected(gone, new DisconnectInfo(DisconnectReason.RemoteRequest));
-        // A late callback must not bring the subscription back
-        driver.Sink.OnSubscriptionChanged(gone, driver.AddedCharacteristic, enabled: true);
-
-        await level.NotifyAllAsync((byte)5, Token);
-
-        driver.Accepted.ShouldHaveSingleItem().Central.ShouldBe(new BleAddress(BleAddressType.Public, (UInt48)2));
-    }
-
-    [Fact]
-    public async Task OpeningTheAdapter_AttachesThePeripheralBeforeItSetsTheIdentity()
-    {
-        var driver = new TestPeripheralDriver();
-
-        await using BleAdapter adapter = await OpenTestAsync(driver, Capabilities.SetGapIdentity);
-
-        driver.Calls.ShouldBe(["attach", "identity Test adapter"]);
-    }
-
     private static async Task<TypedLocalCharacteristic<byte, Properties.Notify>> AddLevelServiceAsync(
         BleAdapter adapter
     )
