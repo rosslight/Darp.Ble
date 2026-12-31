@@ -18,61 +18,20 @@ internal sealed class MockRemoteCharacteristic(MockLink link, GattCharacteristic
 
     public bool NotificationsMayBeOff => false;
 
-    public async Task<byte[]> ReadAsync(GattRequest request)
-    {
-        // At the peripheral before later operations may go, so they reach its handlers after this one
-        Task<byte[]> reading = _link.ReadAsync(_definition);
-        request.OnTransactionSent();
-        try
-        {
-            return await reading.ConfigureAwait(false);
-        }
-        finally
-        {
-            request.OnTransactionAnswered();
-        }
-    }
+    public Task<byte[]> ReadAsync(GattRequest request) => _link.ReadAsync(_definition, request);
 
-    public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
-    {
-        // At the peripheral before later operations may go, so they reach its handlers after this one
-        Task writing = _link.WriteAsync(_definition, value);
-        request.OnTransactionSent();
-        try
-        {
-            await writing.ConfigureAwait(false);
-        }
-        finally
-        {
-            request.OnTransactionAnswered();
-        }
-    }
+    public Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request) =>
+        _link.WriteAsync(_definition, value, request);
 
-    public Task SetNotificationsAsync(bool enabled, GattRequest request)
-    {
-        request.OnTransactionSent();
-        try
-        {
-            _link.SetSubscribed(_definition, enabled);
-        }
-        finally
-        {
-            request.OnTransactionAnswered();
-        }
-        return Task.CompletedTask;
-    }
+    public Task SetNotificationsAsync(bool enabled, GattRequest request) =>
+        _link.SetSubscribedAsync(_definition, enabled, request);
 
-    /// <summary> Accepted at once; the peripheral's handler runs without the central waiting for it </summary>
+    /// <summary> Accepted once the peripheral has it, usually at once; its handler runs without the central waiting for it </summary>
     public ValueTask WriteWithoutResponseAsync(
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken,
         CancellationToken connectionClosed
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        _link.WriteWithoutResponse(_definition, value);
-        return ValueTask.CompletedTask;
-    }
+    ) => _link.WriteWithoutResponseAsync(_definition, value, cancellationToken, connectionClosed);
 
     public Task<IReadOnlyList<IRemoteDescriptorDriver>> DiscoverDescriptorsAsync(GattRequest request) =>
         Task.FromResult<IReadOnlyList<IRemoteDescriptorDriver>>([

@@ -12,33 +12,8 @@ internal sealed class MockRemoteDescriptor(MockLink link, GattDescriptorDefiniti
 
     public BleUuid Uuid => _definition.Uuid;
 
-    public async Task<byte[]> ReadAsync(GattRequest request)
-    {
-        // At the peripheral before later operations may go, so they reach its handlers after this one
-        Task<byte[]> reading = _link.ReadAsync(_definition);
-        request.OnTransactionSent();
-        try
-        {
-            return await reading.ConfigureAwait(false);
-        }
-        finally
-        {
-            request.OnTransactionAnswered();
-        }
-    }
+    public Task<byte[]> ReadAsync(GattRequest request) => _link.ReadAsync(_definition, request);
 
-    public async Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request)
-    {
-        // At the peripheral before later operations may go, so they reach its handlers after this one
-        Task writing = _link.WriteAsync(_definition, value);
-        request.OnTransactionSent();
-        try
-        {
-            await writing.ConfigureAwait(false);
-        }
-        finally
-        {
-            request.OnTransactionAnswered();
-        }
-    }
+    public Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request) =>
+        _link.WriteAsync(_definition, value, request);
 }
