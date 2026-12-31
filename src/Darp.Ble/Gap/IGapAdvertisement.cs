@@ -39,6 +39,10 @@ public interface IGapAdvertisement : IEquatable<IGapAdvertisement>
 
     /// <summary> The data sections of the whole advertisement; an HCI controller may report it in several parts, which the backend joins </summary>
     AdvertisingData Data { get; }
+
+    /// <summary> Whether the radio received only the beginning of the data. <see cref="Data"/> then has the sections that arrived whole </summary>
+    /// <remarks> False when the backend is not told, as on Windows </remarks>
+    bool IsDataTruncated { get; }
 }
 
 /// <summary> An advertisement with attached user data </summary>

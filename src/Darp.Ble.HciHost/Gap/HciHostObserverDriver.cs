@@ -119,12 +119,12 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
         DateTimeOffset timestamp = _device.TimeProvider.GetUtcNow();
         foreach (HciLeExtendedAdvertisingReport report in reportEvent.Reports)
         {
-            if (!_assembler.TryEnd(report, out ReadOnlyMemory<byte> data, out sbyte txPower))
+            if (!_assembler.TryEnd(report, out ReadOnlyMemory<byte> data, out sbyte txPower, out bool isTruncated))
                 continue;
             sink.OnReport(
                 GapAdvertisement.Create(
                     timestamp,
-                    // Without the data status in bits 5 and 6: the advertisement is whole
+                    // Without the data status in bits 5 and 6, which IsDataTruncated tells
                     (BleEventType)(report.EventType & 0b11111),
                     new BleAddress((BleAddressType)report.AddressType, (Data.UInt48)report.Address.ToUInt64()),
                     (Physical)report.PrimaryPhy,
@@ -137,7 +137,8 @@ internal sealed partial class HciHostObserverDriver : IObserverDriver, IDisposab
                         (BleAddressType)report.DirectAddressType,
                         (Data.UInt48)report.DirectAddress.ToUInt64()
                     ),
-                    AdvertisingData.From(data)
+                    AdvertisingData.From(data),
+                    isTruncated
                 )
             );
         }

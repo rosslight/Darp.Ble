@@ -6,26 +6,42 @@ namespace Darp.Ble.HciHost.Gap;
 /// Joins the reports of one advertisement. A controller splits data that does not fit one report: every report but
 /// the last says more data is to come. Reports of other advertisers and scan responses may come in between
 /// </summary>
-/// <remarks> Only the transport's read loop uses it </remarks>
+/// <remarks>
+/// Assumes that the controller ends every advertisement it began, also one it has to cut off, so nothing here waits for a
+/// timeout. Only the transport's read loop uses it
+/// </remarks>
 internal sealed class AdvertisingReportAssembler
 {
     // The most data an advertisement can carry
     private const int MaxDataLength = 1650;
+
+    // More than a controller receives at once; bounds what one that does not end its advertisements leaves behind
+    private const int MaxPending = 64;
     private const int ScanResponse = 0b01000;
     private const int MoreDataToCome = 0b01;
+    private const int Truncated = 0b10;
     private const sbyte TxPowerNotAvailable = 0x7F;
 
-    private readonly Dictionary<Sender, Pending> _pending = [];
+    // The one that waits longest for its next part comes first
+    private readonly OrderedDictionary<Sender, Pending> _pending = [];
 
     /// <summary> The data of the whole advertisement, once a report ends it </summary>
     /// <param name="report"> The next report </param>
     /// <param name="data"> The data of the advertisement this report ends </param>
     /// <param name="txPower"> Its TX power: later reports may leave out the one an earlier report gave </param>
+    /// <param name="isTruncated"> Whether the controller cut it off, so the end of the data is missing </param>
     /// <returns> False while more data is to come, or when an advertisement is longer than any can be </returns>
-    public bool TryEnd(HciLeExtendedAdvertisingReport report, out ReadOnlyMemory<byte> data, out sbyte txPower)
+    public bool TryEnd(
+        HciLeExtendedAdvertisingReport report,
+        out ReadOnlyMemory<byte> data,
+        out sbyte txPower,
+        out bool isTruncated
+    )
     {
         // Bits 5 and 6 of the event type: complete, more data to come, or truncated
-        bool moreToCome = ((report.EventType >> 5) & 0b11) == MoreDataToCome;
+        int dataStatus = (report.EventType >> 5) & 0b11;
+        bool moreToCome = dataStatus == MoreDataToCome;
+        isTruncated = dataStatus == Truncated;
         var sender = new Sender(
             report.AddressType,
             report.Address.ToUInt64(),
@@ -46,7 +62,9 @@ internal sealed class AdvertisingReportAssembler
             joined = null;
         if (moreToCome)
         {
-            _pending[sender] = new Pending(joined, txPower);
+            if (_pending.Count == MaxPending)
+                _pending.RemoveAt(0);
+            _pending.Add(sender, new Pending(joined, txPower));
             return false;
         }
         if (joined is null)
