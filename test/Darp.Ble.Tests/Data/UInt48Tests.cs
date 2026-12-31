@@ -33,6 +33,7 @@ public sealed class UInt48Tests
     [InlineData(0x010101010000, 0x010101020000)]
     [InlineData(0x010101010100, 0x010101010200)]
     [InlineData(0x010101010101, 0x010101010102)]
+    [InlineData(0x0000000000FF, 0x000000000100)]
     public void CompareTo_Returns_Correct_Ordering(ulong first, ulong second)
     {
         var value1 = (UInt48)first;
