@@ -3986,6 +3986,7 @@ Darp.Ble.Gap.GapAdvertisement.Data.get -> Darp.Ble.Gap.AdvertisingData!
 Darp.Ble.Gap.GapAdvertisement.DirectAddress.get -> Darp.Ble.Data.BleAddress!
 Darp.Ble.Gap.GapAdvertisement.Equals(Darp.Ble.Gap.IGapAdvertisement? other) -> bool
 Darp.Ble.Gap.GapAdvertisement.EventType.get -> Darp.Ble.Gap.BleEventType
+Darp.Ble.Gap.GapAdvertisement.IsDataTruncated.get -> bool
 Darp.Ble.Gap.GapAdvertisement.PeriodicAdvertisingInterval.get -> Darp.Ble.Gap.PeriodicAdvertisingInterval
 Darp.Ble.Gap.GapAdvertisement.PrimaryPhy.get -> Darp.Ble.Data.Physical
 Darp.Ble.Gap.GapAdvertisement.Rssi.get -> Darp.Ble.Data.Rssi
@@ -4000,6 +4001,7 @@ Darp.Ble.Gap.GapAdvertisement<TUserData>.DirectAddress.get -> Darp.Ble.Data.BleA
 Darp.Ble.Gap.GapAdvertisement<TUserData>.Equals(Darp.Ble.Gap.IGapAdvertisement? other) -> bool
 Darp.Ble.Gap.GapAdvertisement<TUserData>.EventType.get -> Darp.Ble.Gap.BleEventType
 Darp.Ble.Gap.GapAdvertisement<TUserData>.GapAdvertisement(Darp.Ble.Gap.IGapAdvertisement! advertisement, TUserData userData) -> void
+Darp.Ble.Gap.GapAdvertisement<TUserData>.IsDataTruncated.get -> bool
 Darp.Ble.Gap.GapAdvertisement<TUserData>.PeriodicAdvertisingInterval.get -> Darp.Ble.Gap.PeriodicAdvertisingInterval
 Darp.Ble.Gap.GapAdvertisement<TUserData>.PrimaryPhy.get -> Darp.Ble.Data.Physical
 Darp.Ble.Gap.GapAdvertisement<TUserData>.Rssi.get -> Darp.Ble.Data.Rssi
@@ -4013,6 +4015,7 @@ Darp.Ble.Gap.IGapAdvertisement.AdvertisingSId.get -> Darp.Ble.Gap.AdvertisingSId
 Darp.Ble.Gap.IGapAdvertisement.Data.get -> Darp.Ble.Gap.AdvertisingData!
 Darp.Ble.Gap.IGapAdvertisement.DirectAddress.get -> Darp.Ble.Data.BleAddress!
 Darp.Ble.Gap.IGapAdvertisement.EventType.get -> Darp.Ble.Gap.BleEventType
+Darp.Ble.Gap.IGapAdvertisement.IsDataTruncated.get -> bool
 Darp.Ble.Gap.IGapAdvertisement.PeriodicAdvertisingInterval.get -> Darp.Ble.Gap.PeriodicAdvertisingInterval
 Darp.Ble.Gap.IGapAdvertisement.PrimaryPhy.get -> Darp.Ble.Data.Physical
 Darp.Ble.Gap.IGapAdvertisement.Rssi.get -> Darp.Ble.Data.Rssi
@@ -4480,7 +4483,7 @@ Darp.Ble.QueueOptions.QueueOptions(int capacity, Darp.Ble.QueueFullMode fullMode
 [DARPBLE0001]Darp.Ble.Gatt.AesCmac.AesCmac(System.ReadOnlySpan<byte> key) -> void
 [DARPBLE0001]Darp.Ble.Gatt.AesCmac.Dispose() -> void
 [DARPBLE0001]Darp.Ble.Gatt.AesCmac.Encrypt(System.ReadOnlySpan<byte> message) -> byte[]!
-[DARPBLE0001]static Darp.Ble.Gap.GapAdvertisement.Create(System.DateTimeOffset timestamp, Darp.Ble.Gap.BleEventType eventType, Darp.Ble.Data.BleAddress! address, Darp.Ble.Data.Physical primaryPhy, Darp.Ble.Data.Physical secondaryPhy, Darp.Ble.Gap.AdvertisingSId advertisingSId, Darp.Ble.Data.TxPowerLevel txPower, Darp.Ble.Data.Rssi rssi, Darp.Ble.Gap.PeriodicAdvertisingInterval periodicAdvertisingInterval, Darp.Ble.Data.BleAddress! directAddress, Darp.Ble.Gap.AdvertisingData! data) -> Darp.Ble.Gap.GapAdvertisement!
+[DARPBLE0001]static Darp.Ble.Gap.GapAdvertisement.Create(System.DateTimeOffset timestamp, Darp.Ble.Gap.BleEventType eventType, Darp.Ble.Data.BleAddress! address, Darp.Ble.Data.Physical primaryPhy, Darp.Ble.Data.Physical secondaryPhy, Darp.Ble.Gap.AdvertisingSId advertisingSId, Darp.Ble.Data.TxPowerLevel txPower, Darp.Ble.Data.Rssi rssi, Darp.Ble.Gap.PeriodicAdvertisingInterval periodicAdvertisingInterval, Darp.Ble.Data.BleAddress! directAddress, Darp.Ble.Gap.AdvertisingData! data, bool isDataTruncated = false) -> Darp.Ble.Gap.GapAdvertisement!
 const Darp.Ble.BleBackends.Android = "Darp.Ble.Android" -> string!
 const Darp.Ble.BleBackends.HciHost = "Darp.Ble.HciHost" -> string!
 const Darp.Ble.BleBackends.Mock = "Darp.Ble.Mock" -> string!

@@ -18,7 +18,8 @@ public sealed class GapAdvertisement : IGapAdvertisement
         Rssi rssi,
         PeriodicAdvertisingInterval periodicAdvertisingInterval,
         BleAddress directAddress,
-        AdvertisingData data
+        AdvertisingData data,
+        bool isDataTruncated
     )
     {
         Timestamp = timestamp;
@@ -32,6 +33,7 @@ public sealed class GapAdvertisement : IGapAdvertisement
         PeriodicAdvertisingInterval = periodicAdvertisingInterval;
         DirectAddress = directAddress;
         Data = data;
+        IsDataTruncated = isDataTruncated;
     }
 
     /// <inheritdoc />
@@ -67,6 +69,9 @@ public sealed class GapAdvertisement : IGapAdvertisement
     /// <inheritdoc />
     public AdvertisingData Data { get; }
 
+    /// <inheritdoc />
+    public bool IsDataTruncated { get; }
+
     /// <summary> Create an advertisement; backends report what they received with it </summary>
     /// <param name="timestamp"> The time the advertisement was received </param>
     /// <param name="eventType"> The type of the advertising event </param>
@@ -79,6 +84,7 @@ public sealed class GapAdvertisement : IGapAdvertisement
     /// <param name="periodicAdvertisingInterval"> The interval of periodic advertisements </param>
     /// <param name="directAddress"> The address of the device the advertisement is directed to </param>
     /// <param name="data"> The data sections of the whole advertisement </param>
+    /// <param name="isDataTruncated"> Whether the end of the data is missing; false for a backend that is not told </param>
     /// <returns> The advertisement </returns>
     [Experimental(Experiments.Backends)]
     public static GapAdvertisement Create(
@@ -92,7 +98,8 @@ public sealed class GapAdvertisement : IGapAdvertisement
         Rssi rssi,
         PeriodicAdvertisingInterval periodicAdvertisingInterval,
         BleAddress directAddress,
-        AdvertisingData data
+        AdvertisingData data,
+        bool isDataTruncated = false
     )
     {
         ArgumentNullException.ThrowIfNull(address);
@@ -109,7 +116,8 @@ public sealed class GapAdvertisement : IGapAdvertisement
             rssi,
             periodicAdvertisingInterval,
             directAddress,
-            data
+            data,
+            isDataTruncated
         );
     }
 
@@ -124,7 +132,8 @@ public sealed class GapAdvertisement : IGapAdvertisement
         && Rssi == other.Rssi
         && PeriodicAdvertisingInterval == other.PeriodicAdvertisingInterval
         && DirectAddress.Equals(other.DirectAddress)
-        && Data.AsReadOnlyMemory().Span.SequenceEqual(other.Data.AsReadOnlyMemory().Span);
+        && Data.AsReadOnlyMemory().Span.SequenceEqual(other.Data.AsReadOnlyMemory().Span)
+        && IsDataTruncated == other.IsDataTruncated;
 
     /// <inheritdoc />
     public bool Equals(IGapAdvertisement? other) =>
@@ -193,6 +202,9 @@ public sealed class GapAdvertisement<TUserData> : IGapAdvertisement<TUserData>
 
     /// <inheritdoc />
     public AdvertisingData Data => _advertisement.Data;
+
+    /// <inheritdoc />
+    public bool IsDataTruncated => _advertisement.IsDataTruncated;
 
     /// <inheritdoc />
     public TUserData UserData { get; }

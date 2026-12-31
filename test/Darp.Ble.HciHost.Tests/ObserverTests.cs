@@ -75,6 +75,7 @@ public sealed class ObserverTests
     // Event type bits of extended reports: the scan response flag, and the data status in bits 5 and 6
     private const ushort ScanResponse = 0b01000;
     private const ushort MoreDataToCome = 0b01 << 5;
+    private const ushort Truncated = 0b10 << 5;
 
     // Ten manufacturer data sections of 31 bytes each, so 310 bytes; a controller has to split them
     private static readonly byte[] LongData =
@@ -125,6 +126,24 @@ public sealed class ObserverTests
         heard[1].Data.ToByteArray().ShouldBe([0x02, 0x01, 0x05]);
         heard[2].Data.ToByteArray().ShouldBe(LongData);
         heard[2].Data.Count.ShouldBe(10);
+    }
+
+    [Fact]
+    public async Task AnAdvertisementTheControllerCutOff_ArrivesMarked_WithTheSectionsThatAreWhole()
+    {
+        IReadOnlyList<IGapAdvertisement> heard = await HearAsync(
+            2,
+            ExtendedReport(MoreDataToCome, 0xC0FFEE, LongData.AsSpan(0, 200)),
+            ExtendedReport(Truncated, 0xC0FFEE, LongData.AsSpan(200, 20)),
+            ExtendedReport(0, 0xC0FFEE, [0x02, 0x01, 0x06])
+        );
+
+        heard[0].IsDataTruncated.ShouldBeTrue();
+        heard[0].EventType.ShouldBe(BleEventType.None);
+        heard[0].Data.Count.ShouldBe(7);
+        heard[0].Data.ToByteArray().ShouldBe(LongData[..220]);
+        heard[1].IsDataTruncated.ShouldBeFalse();
+        heard[1].Data.ToByteArray().ShouldBe([0x02, 0x01, 0x06]);
     }
 
     [Fact]
