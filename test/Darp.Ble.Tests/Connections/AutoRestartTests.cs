@@ -248,8 +248,10 @@ public sealed class AutoRestartTests : IAsyncLifetime
         private void OnStarting()
         {
             OnRestarting?.Invoke();
+            // Read first: a test that sees the new count may change it at once
+            bool isRefused = IsRefused;
             Interlocked.Increment(ref _restarts);
-            if (IsRefused)
+            if (isRefused)
                 throw new BleException("The controller refused");
         }
     }
