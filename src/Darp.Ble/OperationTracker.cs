@@ -65,10 +65,13 @@ internal sealed class OperationTracker
         }
     }
 
+    /// <summary> Completes once it is closed and every admitted operation exited </summary>
+    public Task Drained => _drained.Task;
+
     /// <summary> Closes and waits until every admitted operation exited </summary>
     public Task CloseAndWaitAsync()
     {
         Close();
-        return _drained.Task;
+        return Drained;
     }
 }

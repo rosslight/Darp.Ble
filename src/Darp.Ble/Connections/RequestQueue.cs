@@ -38,8 +38,11 @@ internal sealed class RequestQueue
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _closed = new();
     private readonly ITimer _timer;
-    private readonly TaskCompletionSource _handOffsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Operations admitted whose span has not ended yet, and calls into the driver in progress. Two lifetimes: the driver is
+    // released once nothing calls it, while its tasks may still run; draining waits for the operations. Closed together
+    private readonly OperationTracker _operations = new();
+    private readonly OperationTracker _handOffs = new();
 
     // The send order, which every operation takes in call order, and the one ATT slot, which a request takes while it holds
     // the send order. So nothing overtakes a request that waits for the slot.
@@ -50,10 +53,6 @@ internal sealed class RequestQueue
 
     // The link's lock. Guards the fields below: callers, the driver's callbacks and the ATT timer all move operations along
     private readonly Lock _lock;
-
-    // Driver calls in progress, and operations admitted whose span has not ended yet
-    private int _invoking;
-    private int _unfinished;
 
     // Why the connection ended, once it did; queued and new operations fail with it
     private DisconnectInfo? _closedInfo;
@@ -95,8 +94,11 @@ internal sealed class RequestQueue
         );
     }
 
-    /// <summary> Completes once every operation admitted before <see cref="CloseAdmission"/> reached the driver; then the driver may be released </summary>
-    public Task WhenHandOffsEnded => _handOffsEnded.Task;
+    /// <summary>
+    /// Completes once the connection ended and no call into the driver is in progress; none follows, so the driver may be
+    /// released. Operations that still wait for their turn never reach it
+    /// </summary>
+    public Task WhenHandOffsEnded => _handOffs.Drained;
 
     private bool IsClosed
     {
@@ -120,7 +122,7 @@ internal sealed class RequestQueue
     {
         // From enqueue to the end of the operation; the driver's own spans nest inside
         var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
-        if (!TryEnter(isInvoking: false))
+        if (!_operations.TryEnter())
             throw Refuse(span);
         try
         {
@@ -141,7 +143,7 @@ internal sealed class RequestQueue
         }
         finally
         {
-            EndInvocation();
+            _handOffs.Exit();
         }
         // Owns the end of the operation, also after the caller gave up: the turn first, then telemetry, then the caller
         Task<T> finished = FinishAsync(answer, span, request, registration);
@@ -221,16 +223,16 @@ internal sealed class RequestQueue
         CancellationToken cancellationToken
     )
     {
-        bool isNext = !cancellationToken.IsCancellationRequested && _sendOrder.Wait(0, CancellationToken.None);
-        if (TryEnter(isInvoking: isNext))
-        {
-            return isNext
-                ? InvokeCommand(span, driver, value, cancellationToken)
-                : QueueCommandAsync(span, driver, value, cancellationToken);
-        }
-        if (isNext)
-            _sendOrder.Release();
-        return ValueTask.FromException(Refuse(span));
+        if (!_operations.TryEnter())
+            return ValueTask.FromException(Refuse(span));
+        if (cancellationToken.IsCancellationRequested || !_sendOrder.Wait(0, CancellationToken.None))
+            return QueueCommandAsync(span, driver, value, cancellationToken);
+        if (_handOffs.TryEnter())
+            return InvokeCommand(span, driver, value, cancellationToken);
+        _sendOrder.Release();
+        BleDisconnectedException disconnected = Disconnected(innerException: null);
+        EndOperation(span, Telemetry.Disconnected, disconnected);
+        return ValueTask.FromException(disconnected);
     }
 
     /// <summary> New operations fail with the end of the connection from now on. Called once, before <see cref="Close"/> </summary>
@@ -240,10 +242,8 @@ internal sealed class RequestQueue
         {
             _closedInfo = info;
             _transaction = null;
-            if (_invoking == 0)
-                _handOffsEnded.TrySetResult();
-            if (_unfinished == 0)
-                _drained.TrySetResult();
+            _operations.Close();
+            _handOffs.Close();
         }
     }
 
@@ -260,7 +260,7 @@ internal sealed class RequestQueue
     /// <summary> Waits until every operation ended, then releases the timer. Call after <see cref="Close"/> and once the driver ended its tasks </summary>
     public async Task DrainAsync()
     {
-        await _drained.Task.ConfigureAwait(false);
+        await _operations.Drained.ConfigureAwait(false);
         await _timer.DisposeAsync().ConfigureAwait(false);
         _closed.Dispose();
     }
@@ -290,21 +290,6 @@ internal sealed class RequestQueue
         }
     }
 
-    /// <summary> Counts an operation in, so disposal waits for it, unless the connection ended </summary>
-    /// <param name="isInvoking"> Whether it goes to the driver at once </param>
-    private bool TryEnter(bool isInvoking)
-    {
-        lock (_lock)
-        {
-            if (_closedInfo is not null)
-                return false;
-            _unfinished++;
-            if (isInvoking)
-                _invoking++;
-            return true;
-        }
-    }
-
     private BleDisconnectedException Refuse(Span span)
     {
         BleDisconnectedException disconnected = Disconnected(innerException: null);
@@ -326,15 +311,9 @@ internal sealed class RequestQueue
             _sendOrder.Release();
             throw;
         }
-        lock (_lock)
-        {
-            // Teardown waits for admitted hand-offs, so the driver is not released before it got the operation
-            if (_closedInfo is null && !cancellationToken.IsCancellationRequested)
-            {
-                _invoking++;
-                return;
-            }
-        }
+        // Teardown waits for admitted hand-offs, so the driver is not released before it got the operation
+        if (!cancellationToken.IsCancellationRequested && _handOffs.TryEnter())
+            return;
         if (isRequest)
             _slot.Release();
         _sendOrder.Release();
@@ -383,7 +362,7 @@ internal sealed class RequestQueue
         }
         finally
         {
-            EndInvocation();
+            _handOffs.Exit();
         }
         if (!accepted.IsCompletedSuccessfully)
             return AwaitCommandAsync(span, accepted, cancellationToken);
@@ -464,7 +443,7 @@ internal sealed class RequestQueue
         }
     }
 
-    /// <summary> Ends the span of an operation that was admitted, then counts it as ended: disposal waits for this, and nothing is reported after it </summary>
+    /// <summary> Ends the span of an operation that was admitted, then counts it as ended: disposal waits for this, so no admitted operation is reported after it </summary>
     private void EndOperation(Span span, string outcome, Exception? exception)
     {
         try
@@ -473,12 +452,7 @@ internal sealed class RequestQueue
         }
         finally
         {
-            lock (_lock)
-            {
-                _unfinished--;
-                if (_closedInfo is not null && _unfinished == 0)
-                    _drained.TrySetResult();
-            }
+            _operations.Exit();
         }
     }
 
@@ -517,16 +491,6 @@ internal sealed class RequestQueue
             request.HoldsSendOrder = false;
         }
         _sendOrder.Release();
-    }
-
-    private void EndInvocation()
-    {
-        lock (_lock)
-        {
-            _invoking--;
-            if (_invoking == 0 && _closedInfo is not null)
-                _handOffsEnded.TrySetResult();
-        }
     }
 
     private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
