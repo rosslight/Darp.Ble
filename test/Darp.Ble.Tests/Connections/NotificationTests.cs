@@ -59,6 +59,21 @@ public sealed class NotificationTests
     }
 
     [Fact]
+    public async Task AStreamThatNobodyReads_Keeps1000Values_AndEndsWithTheNextOne()
+    {
+        await using NotifyingHost host = await NotifyingHost.OpenAsync();
+        using NotificationStream<byte[]> full = host.Level.Subscribe();
+        await host.Level.EnableNotificationsAsync(Token);
+
+        for (var i = 0; i < 1001; i++)
+            await host.NotifyAsync((byte)i);
+
+        (byte[] values, Exception? end) = await ReadToEndAsync(full);
+        values.ShouldBe(Enumerable.Range(0, 1000).Select(i => (byte)i));
+        end.ShouldBeOfType<BleQueueOverflowException>().Capacity.ShouldBe(1000);
+    }
+
+    [Fact]
     public async Task DisablingNotifications_EndsTheStreamsAfterTheirQueuedValues_AndEnablingAgainDoesNotReviveThem()
     {
         await using NotifyingHost host = await NotifyingHost.OpenAsync();

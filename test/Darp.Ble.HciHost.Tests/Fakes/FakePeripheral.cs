@@ -15,7 +15,6 @@ internal sealed class FakePeripheral
     private readonly FakeController _controller;
     private readonly List<Attribute> _attributes = [];
     private readonly Queue<HciMessage> _held = new();
-    private readonly Dictionary<ushort, AttErrorCode> _errors = [];
     private readonly Lock _lock = new();
     private TaskCompletionSource _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -85,9 +84,6 @@ internal sealed class FakePeripheral
 
     /// <summary> The value of an attribute, e.g. after the host wrote it </summary>
     public byte[] ValueOf(ushort attributeHandle) => _attributes[attributeHandle - 1].Value;
-
-    /// <summary> Answers every request for the attribute with the given error </summary>
-    public void Fail(ushort attributeHandle, AttErrorCode error) => _errors[attributeHandle] = error;
 
     /// <summary> Sends the oldest held answer </summary>
     public Task ReleaseAsync()
@@ -203,8 +199,6 @@ internal sealed class FakePeripheral
     private HciMessage? Access(AttOpCode opCode, ushort attributeHandle, ReadOnlySpan<byte> parameters)
     {
         bool isCommand = opCode is AttOpCode.ATT_WRITE_CMD;
-        if (!isCommand && _errors.TryGetValue(attributeHandle, out AttErrorCode error))
-            return Error(opCode, attributeHandle, error);
         if (attributeHandle == 0 || attributeHandle > _attributes.Count)
             return isCommand ? null : Error(opCode, attributeHandle, AttErrorCode.InvalidHandle);
         Attribute attribute = _attributes[attributeHandle - 1];

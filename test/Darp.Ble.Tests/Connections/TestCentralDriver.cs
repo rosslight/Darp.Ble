@@ -4,7 +4,7 @@ using Darp.Ble.Data;
 
 namespace Darp.Ble.Tests.Connections;
 
-/// <summary> Connects at once to every address; the test drives the connection through <see cref="Connection"/> </summary>
+/// <summary> Connects to every address, at once unless the test holds it; the test drives the connection through <see cref="Connection"/> </summary>
 internal sealed class TestCentralDriver : ICentralDriver
 {
     private readonly TaskCompletionSource<TestConnectionDriver> _connected = new(

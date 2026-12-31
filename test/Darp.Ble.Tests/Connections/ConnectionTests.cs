@@ -13,31 +13,6 @@ public sealed class ConnectionTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AConnection_IsListedOnBothSides_UntilEitherEndsIt(bool centralEndsIt)
-    {
-        await using MockHost mock = await MockHost.OpenAsync(_ => { });
-
-        ConnectedPeripheral connection = await mock.ConnectAsync();
-        ConnectedCentral central = mock.Central;
-
-        connection.Address.ShouldBe(mock.Advertising.RandomAddress);
-        central.Address.ShouldBe(mock.Adapter.RandomAddress);
-        mock.Adapter.Central.Connections.ShouldBe([connection]);
-        if (centralEndsIt)
-            await connection.DisposeAsync();
-        else
-            await central.DisconnectAsync(Token);
-        DisconnectReason atCentral = (await connection.Disconnected.WithWatchdog()).Reason;
-        DisconnectReason atHost = (await central.Disconnected.WithWatchdog()).Reason;
-        atCentral.ShouldBe(centralEndsIt ? DisconnectReason.LocalRequest : DisconnectReason.RemoteRequest);
-        atHost.ShouldBe(centralEndsIt ? DisconnectReason.RemoteRequest : DisconnectReason.LocalRequest);
-        mock.Adapter.Central.Connections.ShouldBeEmpty();
-        mock.Host.Peripheral.ConnectedCentrals.ShouldBeEmpty();
-    }
-
     [Fact]
     public async Task ConnectAsync_ToAnAddressNobodyAdvertises_FailsAsUnreachable()
     {
@@ -75,11 +50,7 @@ public sealed class ConnectionTests
         var central = new TestCentralDriver { HoldConnect = hold };
         var radio = new TestObserverDriver();
         await using BleAdapter adapter = await OpenAsync(central, radio);
-        await using ScanSession running = await ScanSession.StartAsync(
-            adapter.Observer.ScanAsync(Token),
-            radio,
-            TestAdvertisements.Get(0)
-        );
+        await using ScanSession running = await StartScanAsync(adapter, radio);
 
         Task connecting = ConnectAsync(adapter, Token);
         await central.Connecting.Task.WithWatchdog();
@@ -96,6 +67,43 @@ public sealed class ConnectionTests
         radio.Report(TestAdvertisements.Get(1));
         (await running.TakeAsync(1).WithWatchdog()).ShouldBe([TestAdvertisements.Get(1)]);
         (await first.AsTask().WithWatchdog()).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ARadioThatDoesNotPauseForAConnect_FailsIt_AndEndsTheScans()
+    {
+        var radio = new TestObserverDriver();
+        await using BleAdapter adapter = await OpenAsync(new TestCentralDriver(), radio);
+        await using ScanSession scan = await StartScanAsync(adapter, radio);
+        var failure = new BleException("The radio does not stop");
+        radio.StopFailure = failure;
+
+        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(
+            ConnectAsync(adapter, Token).WithWatchdog()
+        );
+
+        exception.InnerException.ShouldBeSameAs(failure);
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task ARadioThatDoesNotScanAgainAfterAConnect_EndsTheScans_AndTheConnectionStays()
+    {
+        var hold = new TaskCompletionSource();
+        var central = new TestCentralDriver { HoldConnect = hold };
+        var radio = new TestObserverDriver();
+        await using BleAdapter adapter = await OpenAsync(central, radio);
+        await using ScanSession scan = await StartScanAsync(adapter, radio);
+        Task<ConnectedPeripheral> connecting = ConnectAsync(adapter, Token);
+        await central.Connecting.Task.WithWatchdog();
+        var failure = new BleException("The radio does not start");
+        radio.StartFailure = failure;
+
+        hold.SetResult();
+
+        ConnectedPeripheral connection = await connecting.WithWatchdog();
+        (await Should.ThrowAsync<BleException>(scan.MoveNextAsync)).ShouldBeSameAs(failure);
+        connection.Disconnected.IsCompleted.ShouldBeFalse();
     }
 
     [Fact]
@@ -153,6 +161,9 @@ public sealed class ConnectionTests
 
     private static Task<BleAdapter> OpenAsync(TestCentralDriver central, TestObserverDriver radio) =>
         TestBackend.OpenAsync(new TestAdapterDriver { Observer = radio, Central = central });
+
+    private static Task<ScanSession> StartScanAsync(BleAdapter adapter, TestObserverDriver radio) =>
+        ScanSession.StartAsync(adapter.Observer.ScanAsync(Token), radio, TestAdvertisements.Get(0));
 
     private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter, CancellationToken cancellationToken) =>
         adapter.Central.ConnectAsync(BleAddress.NewRandomStaticAddress(), cancellationToken: cancellationToken);

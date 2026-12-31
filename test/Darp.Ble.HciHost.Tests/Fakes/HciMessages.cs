@@ -18,7 +18,6 @@ internal static class HciMessages
         ushort connectionInterval,
         ushort peripheralLatency,
         ushort supervisionTimeout,
-        byte centralClockAccuracy = 0,
         HciCommandStatus status = HciCommandStatus.Success
     )
     {
@@ -35,7 +34,7 @@ internal static class HciMessages
             ConnectionInterval = connectionInterval,
             PeripheralLatency = peripheralLatency,
             SupervisionTimeout = supervisionTimeout,
-            CentralClockAccuracy = centralClockAccuracy,
+            CentralClockAccuracy = 0,
         };
         return HciMessage.LeEventToHost(evt);
     }

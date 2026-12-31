@@ -2,7 +2,7 @@ using Darp.Ble.Hci;
 using Darp.Ble.Hci.Payload.Event;
 using Darp.Utils.Messaging;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> Helps with the device below an adapter, for what the public API does not show </summary>
 internal static class HciDevices

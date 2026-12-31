@@ -148,7 +148,7 @@ public sealed class LostControllerTests
         BleAdapter adapter = await HciAdapter.OpenAsync(controller);
         controller.LoseAt(Connect, Loss.HardwareError);
 
-        await ConnectThenCloseAsync();
+        await ConnectThenCloseAsync().WithWatchdog();
 
         controller.IsClosed.ShouldBeTrue();
 

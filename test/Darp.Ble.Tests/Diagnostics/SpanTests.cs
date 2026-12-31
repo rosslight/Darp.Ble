@@ -1,9 +1,6 @@
 using System.Diagnostics;
-using Darp.Ble.Connections;
-using Darp.Ble.Data;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
-using Darp.Ble.Testing;
 using Darp.Ble.Tests.Lifecycle;
 using Darp.Ble.Tests.Scanning;
 using Shouldly;

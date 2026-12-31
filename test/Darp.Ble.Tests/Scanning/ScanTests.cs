@@ -232,7 +232,7 @@ public sealed class ScanTests
         BleAdapter adapter = await OpenAsync();
         await using ScanSession scan = await StartScanAsync(adapter.Observer.ScanAsync(Token));
 
-        await adapter.DisposeAsync();
+        await adapter.DisposeAsync().AsTask().WithWatchdog();
 
         (await scan.MoveNextAsync()).ShouldBeFalse();
         _driver.StopCount.ShouldBe(1);

@@ -1,9 +1,12 @@
 using System.Net.Sockets;
 using Darp.Ble.Data;
+using Darp.Ble.Gatt;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.Hci.Payload;
+using Darp.Ble.Hci.Payload.Att;
 using Darp.Ble.HciHost.Tests.Fakes;
 using Darp.Ble.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
@@ -208,6 +211,66 @@ public sealed class OpeningTests
         await third.DisposeAsync();
 
         new[] { closed, lost, refusing, last }.ShouldAllBe(stream => stream.CloseCount == 1);
+    }
+
+    /// <summary> The controller may still have a link and an answer of the session before, until its reset </summary>
+    [Fact]
+    public async Task WhatComesBeforeTheAnswerToTheReset_IsLoggedAndIgnored()
+    {
+        const ushort handle = 0x0001;
+        await using var controller = new FakeController();
+        using var logger = new RecordingLoggerFactory();
+        controller.Answer(Reset, _ =>
+            [
+                HciAdapter.ConnectionComplete(handle),
+                HciMessages.AttToHost(handle, new AttExchangeMtuReq { ClientRxMtu = 100 }),
+                // LE Set Random Address, and no room for a command
+                HciMessage.CommandCompleteEventToHost("00052000"),
+                HciMessage.CommandCompleteEventToHost("01030C00"),
+            ]
+        );
+
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller, loggerFactory: logger);
+
+        adapter.Peripheral.ConnectedCentrals.ShouldBeEmpty();
+        controller.AclPackets.ShouldBeEmpty();
+        logger
+            .Entries.Where(entry => entry.Level >= LogLevel.Warning)
+            .Select(entry => entry.EventId.Name)
+            .ShouldBe(["PacketTransmissionWarning", "AclPacketWithoutConnection", "UnexpectedCommandAnswer"]);
+    }
+
+    [Fact]
+    public async Task TheOptionsOfTheApp_ReachTheAdapter()
+    {
+        var time = new FakeTimeProvider();
+        var controller = new ControllerStream();
+        var manager = new BleManager(
+            builder =>
+                builder.AddHciHost(
+                    _ => ValueTask.FromResult<Stream>(controller),
+                    options =>
+                    {
+                        options.CommandTimeout = TimeSpan.FromSeconds(1);
+                        options.IncludeGattService = false;
+                    }
+                ),
+            timeProvider: time
+        );
+        await using BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(Token))[0].OpenAsync(Token);
+
+        // The app hosts the Generic Attribute service itself, which is refused while the library does
+        await adapter.Peripheral.AddServiceAsync(new LocalGattServiceBuilder(0x1801), Token);
+        controller.IsSilent = true;
+        Task unanswered = adapter.SetRandomAddressAsync(BleAddress.NewRandomStaticAddress(), Token);
+        await Watchdog.UntilAsync(
+            () => adapter.Closed.IsCompleted,
+            step: () => time.Advance(TimeSpan.FromMilliseconds(100))
+        );
+
+        await Should.ThrowAsync<BleException>(unanswered.WithWatchdog());
+        BleException lost = (await adapter.Closed).ShouldNotBeNull();
+        lost.GetBaseException().Message.ShouldContain($"timeout {TimeSpan.FromSeconds(1)}");
     }
 
     private static async Task<BleAdapterInfo> AdapterAsync(Func<CancellationToken, ValueTask<Stream>> openStream)

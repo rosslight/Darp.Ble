@@ -1,4 +1,3 @@
-using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Data.AssignedNumbers;
 using Darp.Ble.Gatt;
@@ -191,6 +190,8 @@ public abstract class GattScenarios(Backend backend)
         (await StatusOfAsync(descriptors[0].WriteAsync(new byte[] { 1 }, Token))).ShouldBe(
             GattProtocolStatus.WriteNotPermitted
         );
+        int max = link.Connection.MaxWritePayloadLength;
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => descriptors[1].WriteAsync(new byte[max + 1], Token));
     }
 
     [Fact]

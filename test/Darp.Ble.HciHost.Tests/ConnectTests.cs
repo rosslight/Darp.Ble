@@ -230,6 +230,24 @@ public sealed class ConnectTests
         exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
     }
 
+    /// <summary> The controller is no longer connecting, so waiting on would never end </summary>
+    [Fact]
+    public async Task ALinkToAnotherPeer_IsTakenDown_AndEndsTheAttempt()
+    {
+        await using var controller = new FakeController();
+        await using BleAdapter adapter = await HciAdapter.OpenAsync(controller);
+        using var unplug = new Unplug(controller);
+        Task connecting = await HciAdapter.StartConnectingAsync(adapter, controller);
+
+        // A public and a random address with the same value are different peers
+        BleAddress other = HciAdapter.Peer with { Type = BleAddressType.Public };
+        await controller.PushAsync(HciAdapter.ConnectionComplete(Handle, peer: other));
+
+        BleConnectException exception = await Should.ThrowAsync<BleConnectException>(connecting.WithWatchdog());
+        exception.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
+        await controller.WaitForCommandAsync(HciOpCode.HCI_Disconnect);
+    }
+
     [Fact]
     public async Task ALostTransport_FailsAPendingAttempt()
     {

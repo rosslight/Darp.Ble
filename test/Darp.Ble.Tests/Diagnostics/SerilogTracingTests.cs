@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using Darp.Ble.Connections;
 using Darp.Ble.Gatt;
 using Darp.Ble.SerilogTracing;
-using Darp.Ble.Testing;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;

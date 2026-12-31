@@ -1,9 +1,8 @@
 using System.Buffers.Binary;
 using System.Threading.Channels;
 using Darp.Ble.Hci.Package;
-using Darp.Ble.HciHost.Tests.Fakes;
 
-namespace Darp.Ble.HciHost.Tests;
+namespace Darp.Ble.HciHost.Tests.Fakes;
 
 /// <summary> The bytes of a controller that answers the setup, seen from the host </summary>
 internal sealed class ControllerStream : MemoryStream
@@ -15,6 +14,9 @@ internal sealed class ControllerStream : MemoryStream
 
     /// <summary> What closing the stream waits for once it is closed, and fails with </summary>
     public Task Closing { get; init; } = Task.CompletedTask;
+
+    /// <summary> Whether the controller leaves commands without an answer </summary>
+    public bool IsSilent { get; set; }
 
     /// <summary> How often the host closed the stream </summary>
     public int CloseCount { get; private set; }
@@ -30,7 +32,7 @@ internal sealed class ControllerStream : MemoryStream
 
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        if ((HciPacketType)buffer.Span[0] is not HciPacketType.HciCommand)
+        if (IsSilent || (HciPacketType)buffer.Span[0] is not HciPacketType.HciCommand)
             return ValueTask.CompletedTask;
         var opCode = (HciOpCode)BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[1..]);
         string parameters = FakeController.DefaultCommandCompletes.Single(answer => answer.OpCode == opCode).Parameters;

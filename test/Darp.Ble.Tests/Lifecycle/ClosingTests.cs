@@ -15,7 +15,7 @@ public sealed class ClosingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary> The adapter is closed for the app either way, so what the backend fails to end is only logged </summary>
+    /// <summary> The adapter is closed for the app either way, whatever the backend fails to end </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -60,6 +60,7 @@ public sealed class ClosingTests
         (await connection.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
         await Should.ThrowAsync<BleDisconnectedException>(request.WithWatchdog());
         (await central.Disconnected.WithWatchdog()).Reason.ShouldBe(DisconnectReason.LocalRequest);
+        (await scan.MoveNextAsync()).ShouldBeFalse();
         await Should.ThrowAsync<ObjectDisposedException>(set.StartAsync(Token).WithWatchdog());
         driver.DisposeCount.ShouldBe(1);
     }

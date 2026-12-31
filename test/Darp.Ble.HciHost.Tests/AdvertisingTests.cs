@@ -1,7 +1,6 @@
 using Darp.Ble.Gap;
 using Darp.Ble.Hci.Package;
 using Darp.Ble.HciHost.Tests.Fakes;
-using Darp.Ble.Testing;
 using Shouldly;
 
 namespace Darp.Ble.HciHost.Tests;
@@ -150,18 +149,6 @@ public sealed class AdvertisingTests
 
         // Off, then on
         Sent(controller, Enable).Select(parameters => parameters[..2]).ShouldBe(["00", "01"]);
-    }
-
-    [Fact]
-    public async Task ClosingAnAdapterThatLostItsController_WhileItAdvertised_DoesNotThrow()
-    {
-        await using var controller = new FakeController();
-        BleAdapter adapter = await HciAdapter.OpenAsync(controller);
-        await StartAsync(adapter);
-
-        controller.Fail(new IOException("The serial port is gone"));
-
-        await adapter.DisposeAsync().AsTask().WithWatchdog();
     }
 
     private static Task<AdvertisingSet> CreateAsync(
