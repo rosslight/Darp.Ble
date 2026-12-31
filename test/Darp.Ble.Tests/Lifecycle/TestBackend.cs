@@ -12,6 +12,14 @@ internal sealed class TestBackend(Func<IReadOnlyList<IBleAdapterSource>> enumera
 
     public string Name => "Test";
 
+    /// <summary> Opens an adapter on the driver </summary>
+    public static async Task<BleAdapter> OpenAsync(IBleAdapterDriver driver, TimeProvider? time = null)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var manager = new BleManager(builder => builder.AddBackend(new TestBackend(driver)), timeProvider: time);
+        return await (await manager.EnumerateAdaptersAsync(token))[0].OpenAsync(token);
+    }
+
     public Task<IReadOnlyList<IBleAdapterSource>> EnumerateAdaptersAsync(
         BleBackendContext context,
         CancellationToken cancellationToken

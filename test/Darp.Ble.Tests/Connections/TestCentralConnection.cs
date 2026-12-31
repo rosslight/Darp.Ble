@@ -15,7 +15,7 @@ internal sealed class TestCentralConnection(TestPeripheralDriver driver, BleAddr
         GattCharacteristicDefinition characteristic,
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken
-    ) => _driver.NotifyAsync(this, characteristic, value, cancellationToken);
+    ) => _driver.NotifyAsync(this, value, cancellationToken);
 
     public Task DisconnectAsync() => _driver.DisconnectAsync(this);
 }

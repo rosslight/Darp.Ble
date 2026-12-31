@@ -1,181 +1,253 @@
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
 using Darp.Ble.Gap;
-using Darp.Ble.Mock;
 using Darp.Ble.Testing;
-using Microsoft.Extensions.Logging;
+using Darp.Ble.Tests.Advertising;
+using Darp.Ble.Tests.Lifecycle;
 using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 
 namespace Darp.Ble.Tests.Connections;
 
-/// <summary> A connection stops the advertising set it came through; autoRestart starts it again afterwards </summary>
-public sealed class AutoRestartTests
+/// <summary>
+/// A connection stops the advertising set it came through. With autoRestart the set starts again once no central is
+/// connected any more, unless the app stopped or closed it or the backend reported an error
+/// </summary>
+/// <remarks>
+/// A restart runs on its own, so a set that must not start is compared with a witness: a second set in the same state,
+/// created later, whose restart the test can wait for
+/// </remarks>
+public sealed class AutoRestartTests : IAsyncLifetime
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
-
-    private static readonly AdvertisingData SensorData = AdvertisingData.Empty.WithCompleteLocalName("Sensor");
-
     private readonly FakeTimeProvider _time = new();
+    private readonly TestBroadcasterDriver _broadcaster = new();
+    private readonly TestPeripheralDriver _peripheral = new();
+    private BleAdapter? _adapter;
 
-    [Fact]
-    public async Task ACentralTheHostDisconnects_RestartsTheSet_AlsoWhenTheBackendReportsNothing()
-    {
-        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        await using ConnectedPeripheral connection = await ConnectAsync(adapter, set);
-        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        await central.DisconnectAsync(Token).WithWatchdog();
-        await connection.Disconnected.WithWatchdog();
-        (await NextAdvertisementAsync(adapter)).Address.ShouldBe(set.RandomAddress);
-    }
+    private BleAdapter Adapter => _adapter ?? throw new InvalidOperationException("Not opened");
 
-    [Fact]
-    public async Task WithAutoRestart_TheSetAdvertisesAgain_AfterTheCentralDisconnected()
-    {
-        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await adapter.Central.ConnectAsync(
-            set.RandomAddress,
-            cancellationToken: Token
+    public async ValueTask InitializeAsync() =>
+        _adapter = await TestBackend.OpenAsync(
+            new TestAdapterDriver { Broadcaster = _broadcaster, Peripheral = _peripheral },
+            _time
         );
-        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
 
-        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
-            BleConnectErrorKind.Unreachable
-        );
-        await connection.DisposeAsync();
-        await central.Disconnected.WithWatchdog();
+    /// <summary> Ends the sets too, and fails when a restart never ends </summary>
+    public async ValueTask DisposeAsync() => await Adapter.DisposeAsync().AsTask().WithWatchdog();
 
-        IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
-        advertisement.Address.ShouldBe(set.RandomAddress);
-    }
-
-    [Fact]
-    public async Task ChangingTheParameters_WhileACentralIsConnected_KeepsTheRestart()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASet_IsHeardAgain_AfterEitherSideEndedTheConnection_WithWhatChangedMeanwhile(bool centralEndsIt)
     {
-        (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
-
-        await set.SetAdvertisingParametersAndRestartAsync(set.Parameters, Token);
-
-        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
-            BleConnectErrorKind.Unreachable
-        );
-        await connection.DisposeAsync();
-        IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
-        advertisement.Address.ShouldBe(set.RandomAddress);
-    }
-
-    [Fact]
-    public async Task ChangingTheAddress_WhileACentralIsConnected_AppliesToTheRestart()
-    {
-        (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+        await using MockHost mock = await MockHost.OpenAsync(_ => { }, autoRestart: true);
+        ConnectedPeripheral connection = await mock.ConnectAsync();
         BleAddress address = BleAddress.NewRandomStaticAddress();
 
-        await set.SetRandomAddressAsync(address, Token);
+        // The set waits for the central, so neither change starts it
+        await mock.Advertising.SetRandomAddressAsync(address, Token);
+        await mock.Advertising.SetAdvertisingParametersAndRestartAsync(mock.Advertising.Parameters, Token);
+        BleConnectException off = await Should.ThrowAsync<BleConnectException>(() => mock.ConnectAsync());
+        off.Kind.ShouldBe(BleConnectErrorKind.Unreachable);
+        await (centralEndsIt ? connection.DisconnectAsync(Token) : mock.Central.DisconnectAsync(Token));
 
-        await connection.DisposeAsync();
-        IGapAdvertisement advertisement = await NextAdvertisementAsync(adapter);
-        advertisement.Address.ShouldBe(address);
+        Task<IGapAdvertisement> heard = mock.Adapter.Observer.ScanAsync(Token).FirstAsync(Token).AsTask();
+        await Watchdog.UntilAsync(
+            () => heard.IsCompleted,
+            step: () => mock.Time.Advance(TimeSpan.FromMilliseconds(100))
+        );
+        (await heard).Address.ShouldBe(address);
     }
 
     [Fact]
-    public async Task StoppingTheSet_WhileACentralIsConnected_CancelsTheRestart()
+    public async Task ASet_StartsAgain_OnlyOnceNoCentralIsConnected()
     {
-        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
-        ConnectedCentral central = peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
+        RestartingSet set = await StartAsync();
+        TestCentralConnection first = Connect(set);
+        TestCentralConnection second = _peripheral.Connect(2);
+        int? connectedAtRestart = null;
+        set.OnRestarting = () => connectedAtRestart ??= Adapter.Peripheral.ConnectedCentrals.Count;
+        // The witness is on another adapter, where no central stays
+        await using var other = new AutoRestartTests();
+        await other.InitializeAsync();
+        RestartingSet witness = await other.StartAsync();
+        TestCentralConnection only = other.Connect(witness);
 
-        await set.StopAsync(Token);
+        _peripheral.Leave(first);
+        other._peripheral.Leave(only);
+        await Watchdog.UntilAsync(() => witness.Restarts is 1);
+        set.Restarts.ShouldBe(0);
+        _peripheral.Leave(second);
 
-        await connection.DisposeAsync();
-        await central.Disconnected.WithWatchdog();
-        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
-            BleConnectErrorKind.Unreachable
-        );
+        await Watchdog.UntilAsync(() => set.Restarts is 1);
+        connectedAtRestart.ShouldBe(0);
     }
 
     [Fact]
-    public async Task WithoutAutoRestart_TheSetStaysStopped_UntilItIsStartedAgain()
+    public async Task ASetWithoutAutoRestart_StaysOff_UntilTheAppStartsIt()
     {
-        (BleAdapter adapter, _, AdvertisingSet set) = await OpenAsync(autoRestart: false);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
-        await connection.DisposeAsync();
+        RestartingSet set = await StartAsync(autoRestart: false);
+        RestartingSet witness = await StartAsync();
 
-        await set.StartAsync(Token);
+        _peripheral.Leave(Connect(set, witness));
 
-        await using ConnectedPeripheral again = await ConnectAsync(adapter, set);
+        await Watchdog.UntilAsync(() => witness.Restarts is 1);
+        set.Restarts.ShouldBe(0);
+        await set.Set.StartAsync(Token);
+        set.Restarts.ShouldBe(1);
+    }
+
+    /// <summary> Both while a central is connected and while a restart that was refused waits for its next try </summary>
+    [Theory]
+    [InlineData("stop", false)]
+    [InlineData("stop", true)]
+    [InlineData("refused stop", false)]
+    [InlineData("error", false)]
+    [InlineData("error", true)]
+    [InlineData("disposal", false)]
+    [InlineData("disposal", true)]
+    public async Task ASetThatWaitsForItsRestart_StaysOff_AfterAStopAnErrorOrItsDisposal(string end, bool wasRefused)
+    {
+        RestartingSet set = await StartAsync();
+        RestartingSet witness = await StartAsync();
+        TestCentralConnection central = Connect(set, witness);
+        if (wasRefused)
+        {
+            set.IsRefused = witness.IsRefused = true;
+            _peripheral.Leave(central);
+            await Watchdog.UntilAsync(() => set.Restarts is 1 && witness.Restarts is 1);
+        }
+
+        switch (end)
+        {
+            case "stop":
+                await set.Set.StopAsync(Token);
+                break;
+            case "refused stop":
+                _broadcaster.Failing.Add("stop");
+                await Should.ThrowAsync<InvalidOperationException>(() => set.Set.StopAsync(Token));
+                _broadcaster.Failing.Remove("stop");
+                break;
+            case "error":
+                set.Driver.Sink.OnFailed(new BleException("The radio is off"));
+                break;
+            default:
+                await set.Set.DisposeAsync();
+                break;
+        }
+        int before = set.Restarts;
+        int next = witness.Restarts + 1;
+        if (!wasRefused)
+            _peripheral.Leave(central);
+
+        await Watchdog.UntilAsync(() => witness.Restarts == next, step: () => _time.Advance(TimeSpan.FromSeconds(1)));
+        set.Restarts.ShouldBe(before);
     }
 
     [Fact]
-    public async Task DisposingTheSet_WhileItWaitsForTheCentral_EndsTheWaitForTheRestart()
+    public async Task ClosingTheAdapter_DisconnectsTheCentral_WithoutStartingTheSetAgain()
     {
-        (BleAdapter adapter, BleAdapter peripheral, AdvertisingSet set) = await OpenAsync(autoRestart: true);
-        await using BleAdapter owned = adapter;
-        ConnectedPeripheral connection = await ConnectAsync(adapter, set);
+        RestartingSet set = await StartAsync();
+        Connect(set);
 
-        await set.DisposeAsync();
+        await Adapter.DisposeAsync().AsTask().WithWatchdog();
 
-        peripheral.Peripheral.ConnectedCentrals.ShouldHaveSingleItem();
-        await connection.DisposeAsync();
-        (await Should.ThrowAsync<BleConnectException>(() => ConnectAsync(adapter, set))).Kind.ShouldBe(
-            BleConnectErrorKind.Unreachable
-        );
+        set.Restarts.ShouldBe(0);
+        set.Driver.Calls.ShouldBe(["start", "stop", "dispose"]);
     }
 
-    private static Task<ConnectedPeripheral> ConnectAsync(BleAdapter adapter, AdvertisingSet set) =>
-        adapter.Central.ConnectAsync(set.RandomAddress, cancellationToken: Token);
-
-    /// <summary> Scans until an advertisement arrives, moving the clock on by one interval at a time </summary>
-    private async Task<IGapAdvertisement> NextAdvertisementAsync(BleAdapter adapter)
+    [Fact]
+    public async Task ARefusedRestart_IsTriedAgainEvery5Seconds_UntilItSucceeds()
     {
-        await using IAsyncEnumerator<IGapAdvertisement> scan = adapter
-            .Observer.ScanAsync(Token)
-            .GetAsyncEnumerator(Token);
-        ValueTask<bool> next = scan.MoveNextAsync();
-        // The restart runs after the disconnect, off the caller's thread
-        await Watchdog.UntilAsync(() => next.IsCompleted, step: () => _time.Advance(Interval));
-        (await next).ShouldBeTrue();
-        return scan.Current;
+        RestartingSet set = await StartAsync();
+        var tries = new List<DateTimeOffset>();
+        set.OnRestarting = () => tries.Add(_time.GetUtcNow());
+        set.IsRefused = true;
+
+        _peripheral.Leave(Connect(set));
+
+        await PassUntilAsync(restarts: 3);
+        set.IsRefused = false;
+        await PassUntilAsync(restarts: 4);
+        await set.Set.StopAsync(Token);
+        set.Driver.Calls[^2..].ShouldBe(["start", "stop"]);
+        // Never sooner; the clock may have moved on a little before the restart took its turn
+        tries.Zip(tries.Skip(1), (one, next) => next - one).ShouldAllBe(pause => pause >= TimeSpan.FromSeconds(5));
+
+        Task PassUntilAsync(int restarts) =>
+            Watchdog.UntilAsync(
+                () => set.Restarts == restarts,
+                step: () => _time.Advance(TimeSpan.FromMilliseconds(100))
+            );
     }
 
-    private async Task<(BleAdapter Adapter, BleAdapter Peripheral, AdvertisingSet Set)> OpenAsync(
-        bool autoRestart,
-        ILoggerFactory? logger = null
-    )
+    /// <summary> Many controllers with one link refuse to advertise connectable while it is up </summary>
+    [Fact]
+    public async Task AStartOfTheApp_ThatIsRefusedWhileACentralIsConnected_IsTriedAgainOnceItLeft()
     {
-        var advertising = new TaskCompletionSource<(BleAdapter, AdvertisingSet)>();
-        var manager = new BleManager(
-            builder =>
-                builder.AddMock(options =>
-                    options.AddPeripheral(
-                        async (peripheral, _) =>
-                            advertising.SetResult(
-                                (
-                                    peripheral,
-                                    await peripheral.Broadcaster.StartAdvertisingAsync(
-                                        SensorData,
-                                        Interval,
-                                        autoRestart: autoRestart
-                                    )
-                                )
-                            )
-                    )
-                ),
-            loggerFactory: logger,
-            timeProvider: _time
+        RestartingSet set = await StartAsync();
+        TestCentralConnection central = Connect(set);
+        await set.Set.StopAsync(Token);
+        set.IsRefused = true;
+        await Should.ThrowAsync<BleException>(() => set.Set.StartAsync(Token));
+        set.IsRefused = false;
+
+        _peripheral.Leave(central);
+
+        await Watchdog.UntilAsync(() => set.Restarts is 2);
+    }
+
+    private async Task<RestartingSet> StartAsync(bool autoRestart = true)
+    {
+        AdvertisingSet set = await Adapter.Broadcaster.StartAdvertisingAsync(
+            AdvertisingData.Empty,
+            TimeSpan.FromSeconds(1),
+            autoRestart: autoRestart,
+            cancellationToken: Token
         );
-        IReadOnlyList<BleAdapterInfo> adapters = await manager.EnumerateAdaptersAsync(Token);
-        BleAdapter adapter = await adapters[0].OpenAsync(Token);
-        (BleAdapter peripheralAdapter, AdvertisingSet set) = await advertising.Task;
-        return (adapter, peripheralAdapter, set);
+        return new RestartingSet(set, _broadcaster.Sets[^1]);
+    }
+
+    /// <summary> Connects a central, which stops the sets </summary>
+    private TestCentralConnection Connect(params RestartingSet[] sets)
+    {
+        TestCentralConnection central = _peripheral.Connect(1);
+        foreach (RestartingSet set in sets)
+            set.Driver.Sink.OnStoppedByConnection();
+        return central;
+    }
+
+    /// <summary> A set that was started, and how often it was tried to start since </summary>
+    private sealed class RestartingSet
+    {
+        private int _restarts;
+
+        public RestartingSet(AdvertisingSet set, TestAdvertisingSetDriver driver)
+        {
+            Set = set;
+            Driver = driver;
+            driver.OnStarting = OnStarting;
+        }
+
+        public AdvertisingSet Set { get; }
+
+        public TestAdvertisingSetDriver Driver { get; }
+
+        public int Restarts => Volatile.Read(ref _restarts);
+
+        /// <summary> Whether the controller refuses to start the set </summary>
+        public bool IsRefused { get; set; }
+
+        public Action? OnRestarting { get; set; }
+
+        private void OnStarting()
+        {
+            OnRestarting?.Invoke();
+            Interlocked.Increment(ref _restarts);
+            if (IsRefused)
+                throw new BleException("The controller refused");
+        }
     }
 }
