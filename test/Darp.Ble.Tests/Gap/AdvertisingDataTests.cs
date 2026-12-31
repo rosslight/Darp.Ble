@@ -155,6 +155,14 @@ public sealed class AdvertisingDataTests
     }
 
     [Fact]
+    public void From_WithSectionLongerThanItsLengthByteCanDescribe_Throws()
+    {
+        (AdTypes Section, byte[] Bytes)[] sections = [(AdTypes.ManufacturerSpecificData, new byte[255])];
+
+        Should.Throw<ArgumentOutOfRangeException>(() => AdvertisingData.From(sections));
+    }
+
+    [Fact]
     public void TryGetManufacturerSpecificData_OfAnyCompany_NamesTheFirstOne()
     {
         AdvertisingData data = Parse("04FF4C0002" + "04FF060001");
