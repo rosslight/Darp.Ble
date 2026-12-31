@@ -69,7 +69,8 @@ public sealed class RemoteGattCharacteristic
 
     /// <summary> Writes the value with a write command, which the peripheral does not answer </summary>
     /// <remarks> Completes once the backend accepted the packet, so a loop of awaited writes is paced to what the radio can send.
-    /// It keeps the call order of the connection's operations, but does not wait for the answer of a request sent before it </remarks>
+    /// Writes without response keep their call order with one another. They have no order with requests such as reads and writes
+    /// with response: await a request before sending data that depends on it, and the other way round </remarks>
     /// <param name="value"> The value; the caller may reuse the buffer once the task completed </param>
     /// <param name="cancellationToken"> Cancels the write until the backend accepted it </param>
     /// <returns> A task that completes once the backend accepted the write; not when the peripheral got it </returns>

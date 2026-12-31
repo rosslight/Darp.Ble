@@ -9,71 +9,72 @@ public sealed class RequestQueueTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary> Several wait at once, so a turn that goes to anyone but the longest waiting shows </summary>
+    /// <summary> Several of each kind wait at once, so a turn that goes to anyone but the longest waiting shows </summary>
     [Fact]
-    public async Task EveryOperationThatWaits_GetsItsTurnInCallOrder()
+    public async Task RequestsAndWritesWithoutResponse_EachKeepTheirCallOrder()
     {
         await using TestLink link = await TestLink.OpenAsync();
-        Task<byte[]> running = link.Characteristic.ReadAsync(Token);
-        PendingRequest sent = await link.Driver.NextRequestAsync();
-        sent.Send();
-        // A write without response has no answer to wait for, so it may follow a request that waits for its own
-        Task command = WriteAsync(link);
-        (await link.Driver.NextRequestAsync()).Accept();
-        await command.WithWatchdog();
+        Task[] reads = [.. Enumerable.Range(0, 4).Select(_ => link.Characteristic.ReadAsync(Token))];
+        PendingRequest read = await link.Driver.NextRequestAsync();
+        Task[] writes = [.. Enumerable.Range(0, 4).Select(_ => WriteAsync(link))];
 
-        string[] calls = ["read", "command", "read", "command", "command", "read"];
-        Task[] operations =
-        [
-            .. calls.Select(kind => kind is "read" ? link.Characteristic.ReadAsync(Token) : WriteAsync(link)),
-        ];
-        sent.Answer(new byte[] { 0 });
-        await running.WithWatchdog();
+        PendingRequest write = await link.Driver.NextRequestAsync();
 
-        for (var i = 0; i < calls.Length; i++)
+        // The writes do not wait for a request, not even for one that is still to be sent
+        write.Accept();
+        await writes[0].WithWatchdog();
+        write = await link.Driver.NextRequestAsync();
+        // Nor do the requests while one write waits for room and two more behind it
+        for (var i = 0; i < reads.Length; i++)
         {
-            PendingRequest next = await link.Driver.NextRequestAsync();
-            next.Kind.ShouldBe(calls[i]);
-            if (next.Kind is "command")
-            {
-                next.Accept();
-            }
-            else
-            {
-                next.Send();
-                next.Answer(new[] { (byte)i });
-            }
-            await operations[i].WithWatchdog();
-            if (operations[i] is Task<byte[]> read)
-                (await read).ShouldBe([(byte)i]);
+            if (i > 0)
+                read = await link.Driver.NextRequestAsync();
+            read.Kind.ShouldBe("read");
+            read.Send();
+            read.Answer(new byte[] { 0 });
+            await reads[i].WithWatchdog();
+        }
+        for (var i = 1; i < writes.Length; i++)
+        {
+            if (i > 1)
+                write = await link.Driver.NextRequestAsync();
+            write.Kind.ShouldBe("command");
+            write.Accept();
+            await writes[i].WithWatchdog();
         }
     }
 
     [Fact]
-    public async Task ACancelledRequestThatStillWaits_NeverReachesTheBackend_AndLetsTheOnesBehindItGo()
+    public async Task ACancelledOperationThatStillWaits_NeverReachesTheBackend_AndLetsTheOneBehindItGo()
     {
         await using TestLink link = await TestLink.OpenAsync();
-        Task<byte[]> running = link.Characteristic.ReadAsync(Token);
-        PendingRequest sent = await link.Driver.NextRequestAsync();
-        sent.Send();
         using var cancellation = new CancellationTokenSource();
-        Task<byte[]> waiting = link.Characteristic.ReadAsync(cancellation.Token);
-        Task command = WriteAsync(link);
-        Task<byte[]> behind = link.Characteristic.ReadAsync(Token);
+        Task<byte[]> read = link.Characteristic.ReadAsync(Token);
+        PendingRequest running = await link.Driver.NextRequestAsync();
+        running.Send();
+        Task<byte[]> cancelledRead = link.Characteristic.ReadAsync(cancellation.Token);
+        Task<byte[]> readBehind = link.Characteristic.ReadAsync(Token);
+        Task write = WriteAsync(link);
+        PendingRequest unaccepted = await link.Driver.NextRequestAsync();
+        Task cancelledWrite = WriteAsync(link, cancellation.Token);
+        Task writeBehind = WriteAsync(link);
 
         await cancellation.CancelAsync();
 
-        await Should.ThrowAsync<OperationCanceledException>(waiting.WithWatchdog());
+        await Should.ThrowAsync<OperationCanceledException>(cancelledRead.WithWatchdog());
+        await Should.ThrowAsync<OperationCanceledException>(cancelledWrite.WithWatchdog());
+        unaccepted.Accept();
+        await write.WithWatchdog();
         PendingRequest next = await link.Driver.NextRequestAsync();
         next.Kind.ShouldBe("command");
         next.Accept();
-        await command.WithWatchdog();
-        sent.Answer(new byte[] { 1 });
-        (await running.WithWatchdog()).ShouldBe([1]);
+        await writeBehind.WithWatchdog();
+        running.Answer(new byte[] { 1 });
+        (await read.WithWatchdog()).ShouldBe([1]);
         PendingRequest last = await link.Driver.NextRequestAsync();
         last.Send();
         last.Answer(new byte[] { 3 });
-        (await behind.WithWatchdog()).ShouldBe([3]);
+        (await readBehind.WithWatchdog()).ShouldBe([3]);
     }
 
     /// <summary> Whoever cancels does not wait for what the app does next, e.g. when it blocks there </summary>
@@ -180,6 +181,8 @@ public sealed class RequestQueueTests
         link.Connection.Disconnected.IsCompleted.ShouldBeTrue();
     }
 
-    private static Task WriteAsync(TestLink link) =>
-        link.Characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, Token).AsTask();
+    private static Task WriteAsync(TestLink link) => WriteAsync(link, Token);
+
+    private static Task WriteAsync(TestLink link, CancellationToken cancellationToken) =>
+        link.Characteristic.WriteWithoutResponseAsync(new byte[] { 1 }, cancellationToken).AsTask();
 }

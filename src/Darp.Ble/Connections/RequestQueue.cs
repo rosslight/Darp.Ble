@@ -8,18 +8,17 @@ using Microsoft.Extensions.Logging;
 
 namespace Darp.Ble.Connections;
 
-/// <summary> Hands a connection's operations to its driver in call order and ends the connection when the peer stops answering </summary>
+/// <summary> Hands a connection's operations to its driver and ends the connection when the peer stops answering </summary>
 /// <remarks>
-/// Two things are separate: the send order, which every operation keeps, and the one ATT slot, which only requests take.
-/// An operation leaves the send order once it is on its way: a request at its first transaction, a write without response once
-/// the backend accepted it. A request keeps the slot until the driver's task ends, also after its caller gave up, so a write
-/// without response may follow a sent request but never overtakes a request still waiting for the slot
+/// Requests and writes without response wait apart, each kind in call order: a request for the one ATT slot, which it keeps
+/// until the driver's task ends, also after its caller gave up; a write for its turn, which ends once the backend accepted it.
+/// Nothing orders a request and a write whose callers awaited neither, so a backlog of the one never holds up the other
 /// <para/>
 /// The call order rests on an assumption: a turn that is given back goes to the operation that waits longest, and nobody
 /// who comes meanwhile gets it. <see cref="SemaphoreSlim"/> does so on .NET 10 for waits made with WaitAsync, but its
-/// documentation does not promise it. <see cref="ConnectedCentral"/> rests on the same. If a runtime changes it, writes
-/// overtake silently. EveryOperationThatWaits_GetsItsTurnInCallOrder fails when another one that waits is first; no test
-/// covers a newcomer that is
+/// documentation does not promise it. <see cref="ConnectedCentral"/> rests on the same. If a runtime changes it, operations
+/// overtake silently. RequestsAndWritesWithoutResponse_EachKeepTheirCallOrder fails when another one that waits is first;
+/// no test covers a newcomer that is
 /// </remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design",
@@ -41,14 +40,13 @@ internal sealed class RequestQueue
     private readonly OperationTracker _operations = new();
     private readonly OperationTracker _handOffs = new();
 
-    // The send order, which every operation takes in call order, and the one ATT slot, which a request takes while it holds
-    // the send order. So nothing overtakes a request that waits for the slot.
+    // The one ATT slot, for requests, and the turn of the writes without response.
     // Without a maximum of 1, because Close gives each one turn more than it had. So a turn that is given back twice goes
     // unnoticed: each operation has to give its turn back exactly once. Neither has a wait handle, so there is nothing to dispose
-    private readonly SemaphoreSlim _sendOrder = new(1);
     private readonly SemaphoreSlim _slot = new(1);
+    private readonly SemaphoreSlim _writeTurn = new(1);
 
-    // The link's lock. Guards the field below and the phase of each request
+    // The link's lock. Guards the field below
     private readonly Lock _lock;
 
     // Why the connection ended, once it did; queued and new operations fail with it
@@ -109,31 +107,18 @@ internal sealed class RequestQueue
     {
         // From enqueue to the end of the operation; the driver's own spans nest inside
         var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
-        if (!_operations.TryEnter())
-            throw Refuse(span);
-        try
-        {
-            await WaitForTurnAsync(isRequest: true, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            EndOperation(span, Telemetry.OutcomeOf(e), e);
-            throw;
-        }
+        await EnterAsync(_slot, span, cancellationToken).ConfigureAwait(false);
         // Lives until the driver's task ends
         var handOff = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closed.Token);
-        var request = new GattRequest(this, _timeProvider.GetTimestamp(), handOff.Token, cancellationToken);
-        Task<T> answer;
-        try
-        {
-            answer = InvokeAsync(send, request);
-        }
-        finally
-        {
-            _handOffs.Exit();
-        }
+        var request = new GattRequest(
+            _attTimeout,
+            _lock,
+            _timeProvider.GetTimestamp(),
+            handOff.Token,
+            cancellationToken
+        );
         // Owns the end of the operation, also after the caller gave up: the turn first, then telemetry, then the caller
-        Task<T> finished = FinishAsync(answer, span, request, handOff);
+        Task<T> finished = RunToEndAsync(send, request, span, handOff);
         T result;
         try
         {
@@ -148,7 +133,7 @@ internal sealed class RequestQueue
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
-            if (IsSent(request))
+            if (request.IsUnderWay)
                 _logger.LogRequestAbandoned(_peer);
             await LeaveCancellationAsync();
             // The driver may have ended with its hand-off token before the wait saw the caller's
@@ -177,51 +162,41 @@ internal sealed class RequestQueue
         return result;
     }
 
-    /// <summary> Runs a write without response, which leaves the send order once the backend accepted it </summary>
+    /// <summary> Runs a write without response, whose turn ends once the backend accepted it </summary>
     /// <param name="operation"> What the write is, for its span and metric </param>
     /// <param name="driver"> The characteristic to write </param>
     /// <param name="value"> The value </param>
     /// <param name="cancellationToken"> Cancels the write until the backend accepted it </param>
-    /// <remarks> With nothing queued and a driver that accepts at once, this allocates nothing </remarks>
+    /// <remarks> With no write before it and a driver that accepts at once, this allocates nothing </remarks>
     /// <exception cref="BleDisconnectedException"> The connection ended before the backend accepted the write </exception>
-    public ValueTask RunCommandAsync(
+    public async ValueTask RunCommandAsync(
         GattOperation operation,
         IRemoteCharacteristicDriver driver,
         ReadOnlyMemory<byte> value,
         CancellationToken cancellationToken
     )
     {
-        Activity? previous = Activity.Current;
+        var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
+        await EnterAsync(_writeTurn, span, cancellationToken).ConfigureAwait(false);
+        Exception? error = null;
         try
         {
-            var span = new Span(operation, operation.Start(_backend, _peer), _timeProvider.GetTimestamp());
-            return RunCommandCore(span, driver, value, cancellationToken);
+            await Invoke(driver, value, cancellationToken).ConfigureAwait(false);
+            // Accepted once the connection ended does not count, as for a request
+            if (IsClosed)
+                error = Disconnected(innerException: null);
         }
-        finally
+        catch (Exception e)
         {
-            // This method is not async, so the span must not stay current for the caller
-            if (!ReferenceEquals(Activity.Current, previous))
-                Activity.Current = previous;
+            error = Translate(e, cancellationToken);
         }
-    }
-
-    private ValueTask RunCommandCore(
-        Span span,
-        IRemoteCharacteristicDriver driver,
-        ReadOnlyMemory<byte> value,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!_operations.TryEnter())
-            return ValueTask.FromException(Refuse(span));
-        if (cancellationToken.IsCancellationRequested || !_sendOrder.Wait(0, CancellationToken.None))
-            return QueueCommandAsync(span, driver, value, cancellationToken);
-        if (_handOffs.TryEnter())
-            return InvokeCommand(span, driver, value, cancellationToken);
-        _sendOrder.Release();
-        BleDisconnectedException disconnected = Disconnected(innerException: null);
-        EndOperation(span, Telemetry.Disconnected, disconnected);
-        return ValueTask.FromException(disconnected);
+        _writeTurn.Release();
+        EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
+        if (error is null)
+            return;
+        await LeaveCancellationAsync();
+        // Keeps the stack of the driver's failure
+        ExceptionDispatchInfo.Throw(error);
     }
 
     /// <summary> New operations fail with the end of the connection from now on. Called once, before <see cref="Close"/> </summary>
@@ -242,7 +217,7 @@ internal sealed class RequestQueue
         _closed.Cancel();
         // Whoever waits gets a turn now, sees that the connection ended and passes the turn on
         _slot.Release();
-        _sendOrder.Release();
+        _writeTurn.Release();
     }
 
     /// <summary> Waits until every operation ended, then releases the timer. Call after <see cref="Close"/> and once the driver ended its tasks </summary>
@@ -253,50 +228,30 @@ internal sealed class RequestQueue
         _closed.Dispose();
     }
 
-    internal void OnTransactionSent(GattRequest request)
+    /// <summary> Admits an operation, waits for its turn and admits its hand-off to the driver; when it throws, the operation ended and holds nothing </summary>
+    private async Task EnterAsync(SemaphoreSlim turn, Span span, CancellationToken cancellationToken)
     {
-        _attTimeout.Start(request);
-        lock (_lock)
+        if (!_operations.TryEnter())
         {
-            if (request.Phase is not GattRequestPhase.Unsent)
-                return;
-            request.Phase = GattRequestPhase.Sent;
+            BleDisconnectedException refused = Disconnected(innerException: null);
+            End(span, Telemetry.Disconnected, refused);
+            throw refused;
         }
-        // The first transaction puts the request on its way; the next operation may follow
-        _sendOrder.Release();
-    }
-
-    internal void OnTransactionAnswered(GattRequest request) => _attTimeout.Clear(request);
-
-    private BleDisconnectedException Refuse(Span span)
-    {
-        BleDisconnectedException disconnected = Disconnected(innerException: null);
-        End(span, Telemetry.Disconnected, disconnected);
-        return disconnected;
-    }
-
-    /// <summary> Waits for the send order and, for a request, the ATT slot; when it throws, the operation holds neither </summary>
-    private async Task WaitForTurnAsync(bool isRequest, CancellationToken cancellationToken)
-    {
-        await _sendOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (isRequest)
-                await _slot.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Teardown waits for admitted hand-offs, so the driver is not released before it got the operation
+            if (!cancellationToken.IsCancellationRequested && _handOffs.TryEnter())
+                return;
+            turn.Release();
+            cancellationToken.ThrowIfCancellationRequested();
+            throw Disconnected(innerException: null);
         }
-        catch
+        catch (Exception e)
         {
-            _sendOrder.Release();
+            EndOperation(span, Telemetry.OutcomeOf(e), e);
             throw;
         }
-        // Teardown waits for admitted hand-offs, so the driver is not released before it got the operation
-        if (!cancellationToken.IsCancellationRequested && _handOffs.TryEnter())
-            return;
-        if (isRequest)
-            _slot.Release();
-        _sendOrder.Release();
-        cancellationToken.ThrowIfCancellationRequested();
-        throw Disconnected(innerException: null);
     }
 
     /// <summary> Lets the caller of an operation go on outside the cancellation, or the end of the connection, that ended it </summary>
@@ -307,100 +262,18 @@ internal sealed class RequestQueue
     private static ConfiguredTaskAwaitable LeaveCancellationAsync() =>
         Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
-    private async ValueTask QueueCommandAsync(
-        Span span,
-        IRemoteCharacteristicDriver driver,
-        ReadOnlyMemory<byte> value,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await WaitForTurnAsync(isRequest: false, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            EndOperation(span, Telemetry.OutcomeOf(e), e);
-            throw;
-        }
-        await InvokeCommand(span, driver, value, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary> Hands a write without response to the driver; the operation holds the send order until the backend accepted it </summary>
-    private ValueTask InvokeCommand(
-        Span span,
-        IRemoteCharacteristicDriver driver,
-        ReadOnlyMemory<byte> value,
-        CancellationToken cancellationToken
-    )
-    {
-        ValueTask accepted;
-        try
-        {
-            accepted = driver.WriteWithoutResponseAsync(value, cancellationToken, _closed.Token);
-        }
-        catch (Exception e)
-        {
-            _sendOrder.Release();
-            Exception error = Translate(e, cancellationToken);
-            EndOperation(span, Telemetry.OutcomeOf(error), error);
-            return ValueTask.FromException(error);
-        }
-        finally
-        {
-            _handOffs.Exit();
-        }
-        if (!accepted.IsCompletedSuccessfully)
-            return AwaitCommandAsync(span, accepted, cancellationToken);
-        // Consumes the result, so a pooled source behind the task can be reused; it completed, so this never blocks
-#pragma warning disable CA1849
-        accepted.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-        _sendOrder.Release();
-        if (IsClosed)
-        {
-            BleDisconnectedException disconnected = Disconnected(innerException: null);
-            EndOperation(span, Telemetry.Disconnected, disconnected);
-            return ValueTask.FromException(disconnected);
-        }
-        EndOperation(span, Telemetry.Success, exception: null);
-        return ValueTask.CompletedTask;
-    }
-
-    private async ValueTask AwaitCommandAsync(Span span, ValueTask accepted, CancellationToken cancellationToken)
-    {
-        Exception? error = null;
-        try
-        {
-            await accepted.ConfigureAwait(false);
-            if (IsClosed)
-                error = Disconnected(innerException: null);
-        }
-        catch (Exception e)
-        {
-            error = Translate(e, cancellationToken);
-        }
-        _sendOrder.Release();
-        EndOperation(span, error is null ? Telemetry.Success : Telemetry.OutcomeOf(error), error);
-        if (error is null)
-            return;
-        await LeaveCancellationAsync();
-        // Keeps the stack of the driver's failure
-        ExceptionDispatchInfo.Throw(error);
-    }
-
-    /// <summary> Waits for the driver's task, then gives up the request's turn and ends its span, before the caller learns the result </summary>
-    private async Task<T> FinishAsync<T>(
-        Task<T> answer,
-        Span span,
+    /// <summary> Hands a request to the driver, waits for its task, then gives up the request's turn and ends its span, before the caller learns the result </summary>
+    private async Task<T> RunToEndAsync<T>(
+        Func<GattRequest, Task<T>> send,
         GattRequest request,
+        Span span,
         CancellationTokenSource handOff
     )
     {
         Exception? error = null;
         try
         {
-            return await answer.ConfigureAwait(false);
+            return await InvokeAsync(send, request).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -410,14 +283,14 @@ internal sealed class RequestQueue
         finally
         {
             // Read once: the caller may still give up while this ends
-            bool isAbandoned = EndRequest(request) && request.IsAbandoned;
+            bool isAbandoned = request.End() && request.IsAbandoned;
             string outcome =
                 IsClosed ? Telemetry.Disconnected
                 : isAbandoned || error is OperationCanceledException ? Telemetry.Cancelled
                 : error is null ? Telemetry.Success
                 : Telemetry.OutcomeOf(error);
             handOff.Dispose();
-            OnTransactionAnswered(request);
+            _attTimeout.Clear(request);
             _slot.Release();
             try
             {
@@ -469,29 +342,38 @@ internal sealed class RequestQueue
             _ => IsClosed ? Disconnected(exception) : exception,
         };
 
-    private bool IsSent(GattRequest request)
+    /// <summary> Hands a request that got its turn to the driver; the hand-off ends as the driver returns its task </summary>
+    /// <remarks> Async, so what the driver changes in its execution context does not reach the end of the span and the metric </remarks>
+    private async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request)
     {
-        lock (_lock)
-            return request.Phase is GattRequestPhase.Sent;
-    }
-
-    /// <summary> The driver's task ended. A request that was never sent still holds the send order and gives it up here </summary>
-    /// <returns> Whether the request was sent </returns>
-    private bool EndRequest(GattRequest request)
-    {
-        bool wasSent;
-        lock (_lock)
+        Task<T> answer;
+        try
         {
-            wasSent = request.Phase is GattRequestPhase.Sent;
-            request.Phase = GattRequestPhase.Ended;
+            answer = send(request);
         }
-        if (!wasSent)
-            _sendOrder.Release();
-        return wasSent;
+        finally
+        {
+            _handOffs.Exit();
+        }
+        return await answer.ConfigureAwait(false);
     }
 
-    private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
-        await send(request).ConfigureAwait(false);
+    /// <summary> Hands a write without response that got its turn to the driver </summary>
+    private ValueTask Invoke(
+        IRemoteCharacteristicDriver driver,
+        ReadOnlyMemory<byte> value,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return driver.WriteWithoutResponseAsync(value, cancellationToken, _closed.Token);
+        }
+        finally
+        {
+            _handOffs.Exit();
+        }
+    }
 
     private BleDisconnectedException Disconnected(Exception? innerException)
     {

@@ -81,14 +81,15 @@ public abstract class GattScenarios(Backend backend)
 
         Task<byte[]> first = characteristic.ReadAsync(Token);
         Task write = characteristic.WriteAsync(new byte[] { 0x0A, 0x0B }, Token);
-        Task command = characteristic.WriteWithoutResponseAsync(new byte[] { 0x0C }, Token).AsTask();
-        Task<byte[]> last = characteristic.ReadAsync(Token);
-        await Task.WhenAll(first, write, command, last).WithWatchdog();
+        // A write without response has no order with the requests unless the app awaits them
+        await Task.WhenAll(first, write).WithWatchdog();
+        await characteristic.WriteWithoutResponseAsync(new byte[] { 0x0C }, Token);
+        byte[] last = await characteristic.ReadAsync(Token).WithWatchdog();
 
         handled.ShouldBe(["read", "write 0A0B", "write 0C", "read"]);
         centrals.Distinct().ShouldBe([link.Central.RandomAddress]);
         (await first).ShouldBe([1]);
-        (await last).ShouldBe([4]);
+        last.ShouldBe([4]);
     }
 
     [Fact]

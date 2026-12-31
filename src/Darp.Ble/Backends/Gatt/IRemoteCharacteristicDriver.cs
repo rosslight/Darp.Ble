@@ -29,6 +29,10 @@ public interface IRemoteCharacteristicDriver
     Task WriteAsync(ReadOnlyMemory<byte> value, GattRequest request);
 
     /// <summary> Writes the value with a write command, which the peripheral does not answer </summary>
+    /// <remarks>
+    /// The core hands a connection's writes without response over one at a time, in call order, whatever its request does: one may be
+    /// called at the same moment, or not sent yet. The driver may send the two in either order
+    /// </remarks>
     /// <param name="value"> The value; the driver takes what it needs before the task completes </param>
     /// <param name="cancellationToken"> The caller's token, honoured while waiting for buffer space; never once the backend accepted the packet </param>
     /// <param name="connectionClosed"> Cancelled when the connection ends, so a wait for buffer space that never frees up ends too </param>
