@@ -2,10 +2,11 @@ using Darp.Ble.Connections;
 using Darp.Ble.Gap;
 using Darp.Ble.Gatt;
 using Darp.Ble.Mock;
+using Darp.Ble.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
-using Xunit;
 
-namespace Darp.Ble.Testing;
+namespace Darp.Ble.Tests;
 
 /// <summary> A mock adapter and the one simulated peripheral it can reach, which hosts a service and advertises </summary>
 internal sealed class MockHost : IAsyncDisposable
@@ -51,6 +52,7 @@ internal sealed class MockHost : IAsyncDisposable
         bool hasSecondCentral = false,
         bool autoRestart = false,
         bool includeGattService = true,
+        ILoggerFactory? loggerFactory = null,
         Action<BleManagerBuilder>? configure = null
     ) =>
         HostAsync(
@@ -63,6 +65,7 @@ internal sealed class MockHost : IAsyncDisposable
             hasSecondCentral,
             autoRestart,
             includeGattService,
+            loggerFactory,
             configure
         );
 
@@ -72,6 +75,7 @@ internal sealed class MockHost : IAsyncDisposable
         bool hasSecondCentral = false,
         bool autoRestart = false,
         bool includeGattService = true,
+        ILoggerFactory? loggerFactory = null,
         Action<BleManagerBuilder>? configure = null
     )
     {
@@ -111,7 +115,8 @@ internal sealed class MockHost : IAsyncDisposable
                         );
                 });
             },
-            timeProvider: time
+            loggerFactory,
+            time
         );
         BleAdapter adapter = await (await manager.EnumerateAdaptersAsync(token))[0].OpenAsync(token);
         (BleAdapter host, AdvertisingSet advertising) = await hosting.Task.WithWatchdog();

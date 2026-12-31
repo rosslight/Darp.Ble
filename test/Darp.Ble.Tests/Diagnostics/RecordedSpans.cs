@@ -23,8 +23,9 @@ internal sealed class RecordedSpans : IDisposable
 
     public IReadOnlyList<Activity> All => [.. _spans];
 
-    public Activity Single(string displayName) =>
-        All.Single(span => string.Equals(span.DisplayName, displayName, StringComparison.Ordinal));
+    /// <summary> The spans with the name, in the order they ended </summary>
+    public Activity[] Of(string displayName) =>
+        [.. All.Where(span => string.Equals(span.DisplayName, displayName, StringComparison.Ordinal))];
 
     public void Dispose() => _listener.Dispose();
 }

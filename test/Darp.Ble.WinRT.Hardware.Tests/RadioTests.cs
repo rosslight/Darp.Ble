@@ -46,7 +46,7 @@ public sealed class RadioTests
     }
 
     [Fact(Explicit = true)]
-    public async Task AScan_WhenTheRadioTurnsOff_FailsAsTransient()
+    public async Task AScan_FailsAsTransient_WhenTheRadioTurnsOff_AndWhileItIsOff()
     {
         await using RadioSwitch radio = await RadioSwitch.GetAsync();
         await using BleAdapter windows = await OpenWindowsAsync();
@@ -56,21 +56,11 @@ public sealed class RadioTests
         await radio.SetAsync(RadioState.Off);
 
         BleException error = await Should.ThrowAsync<BleException>(scan.WaitAsync(Patience, Token));
-        error.IsTransient.ShouldBeTrue();
-    }
-
-    [Fact(Explicit = true)]
-    public async Task StartingAScan_WhileTheRadioIsOff_FailsAsTransient()
-    {
-        await using RadioSwitch radio = await RadioSwitch.GetAsync();
-        await using BleAdapter windows = await OpenWindowsAsync();
-        await radio.SetAsync(RadioState.Off);
-
-        BleException error = await Should.ThrowAsync<BleException>(
+        BleException whileOff = await Should.ThrowAsync<BleException>(
             ScanToTheEndAsync(windows).WaitAsync(Patience, Token)
         );
-
         error.IsTransient.ShouldBeTrue();
+        whileOff.IsTransient.ShouldBeTrue();
     }
 
     [Fact(Explicit = true)]

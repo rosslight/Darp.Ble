@@ -16,31 +16,13 @@ internal sealed class TestObserverDriver : IObserverDriver
 
     public Exception? StartFailure { get; set; }
 
-    /// <summary> The only settings the radio does not take </summary>
-    public BleScanParameters? RefusedSettings { get; set; }
-
-    /// <summary> Why the radio does not take the <see cref="RefusedSettings"/> </summary>
-    public BleException Refusal { get; } = new("Settings rejected");
-
-    /// <summary> When set, the driver also reports this to the scan before it refuses the settings </summary>
-    public BleException? ReportedWithRefusal { get; set; }
-
     public Exception? StopFailure { get; set; }
-
-    /// <summary> When set, stopping waits until the test completes it </summary>
-    public TaskCompletionSource? HoldStop { get; set; }
 
     /// <summary> The sink of the current or the last run </summary>
     public IScanSink Sink => _sink ?? throw new InvalidOperationException("The radio never scanned");
 
     public Task StartScanAsync(BleScanParameters parameters, IScanSink sink, CancellationToken cancellationToken)
     {
-        if (parameters == RefusedSettings)
-        {
-            if (ReportedWithRefusal is not null)
-                sink.OnFailed(ReportedWithRefusal);
-            return Task.FromException(Refusal);
-        }
         if (StartFailure is not null)
             return Task.FromException(StartFailure);
         Starts.Add(parameters);
@@ -49,14 +31,13 @@ internal sealed class TestObserverDriver : IObserverDriver
         return Task.CompletedTask;
     }
 
-    public async Task StopScanAsync(CancellationToken cancellationToken)
+    public Task StopScanAsync(CancellationToken cancellationToken)
     {
         StopCount++;
-        if (HoldStop is not null)
-            await HoldStop.Task.ConfigureAwait(false);
-        if (StopFailure is { } failure)
-            throw failure;
+        if (StopFailure is not null)
+            return Task.FromException(StopFailure);
         IsScanning = false;
+        return Task.CompletedTask;
     }
 
     public void Report(params IGapAdvertisement[] advertisements)

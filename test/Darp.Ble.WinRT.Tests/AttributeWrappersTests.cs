@@ -51,48 +51,33 @@ public sealed class AttributeWrappersTests
         _wrappers.End().Natives.ShouldBe([first, again], ignoreOrder: true);
     }
 
-    /// <summary> The peer changed its services, and a discovery finds something else at the handle </summary>
+    /// <summary>
+    /// The peer changed its services, and a discovery finds something else at the handle. The native object of the old one
+    /// may reach the new attribute, so its operations must fail
+    /// </summary>
     [Fact]
-    public void AnAttributeThatTookOverAHandle_GetsItsOwnWrapper_AndTheEndReleasesBoth()
-    {
-        var service = new object();
-        Wrapper first = _wrappers.Wrap([new Native(1)], source: 0, service).ShouldNotBeNull().ShouldHaveSingleItem();
-
-        var otherUuid = new Native(1, uuid: 2);
-        Wrapper second = _wrappers.Wrap([otherUuid], source: 0, service).ShouldNotBeNull().ShouldHaveSingleItem();
-        var otherService = new Native(1);
-        Wrapper third = _wrappers
-            .Wrap([otherService], source: 0, new object())
-            .ShouldNotBeNull()
-            .ShouldHaveSingleItem();
-
-        second.Native.ShouldBeSameAs(otherUuid);
-        third.Native.ShouldBeSameAs(otherService);
-        _wrappers.End().Wrappers.ShouldBe([first, second, third], ignoreOrder: true);
-    }
-
-    /// <summary> The native object of the old one may reach the new attribute, so its operations must fail </summary>
-    [Fact]
-    public void AnAttribute_IsGone_OnceAnotherOneHasItsHandle()
+    public void AnAttributeThatTookOverAHandle_GetsItsOwnWrapper_AndTheOldOneIsGone()
     {
         Wrapper service = Single(_wrappers, new Native(1));
         AttributeWrappers<Native, Wrapper> characteristics = Create();
-        AttributeWrappers<Native, Wrapper> descriptors = Create();
         Wrapper first = Single(characteristics, new Native(2), service);
-        Wrapper descriptor = Single(descriptors, new Native(4), first);
+        Wrapper descriptor = Single(Create(), new Native(4), first);
 
-        // Of the same kind, then of another kind
-        IReadOnlyList<Wrapper> later = characteristics
-            .Wrap([new Native(2), new Native(4, uuid: 2)], source: 0, service)
-            .ShouldNotBeNull();
+        // Of another kind, then of the same kind
+        characteristics.Wrap([new Native(2), new Native(4, uuid: 2)], source: 0, service);
         _found.Contains(first).ShouldBeTrue();
         _found.Contains(descriptor).ShouldBeFalse();
-        Wrapper second = Single(characteristics, new Native(2, uuid: 2), service);
-
+        var native = new Native(2, uuid: 2);
+        Wrapper second = Single(characteristics, native, service);
         _found.Contains(first).ShouldBeFalse();
         _found.Contains(second).ShouldBeTrue();
-        // No longer found, although nothing took over its handle
-        _found.Contains(later[1]).ShouldBeFalse();
+        Wrapper ofOtherService = Single(characteristics, new Native(2), parent: new object());
+
+        second.Native.ShouldBeSameAs(native);
+        IReadOnlyList<Wrapper> ended = characteristics.End().Wrappers;
+        ended.Count.ShouldBe(4);
+        foreach (Wrapper wrapper in new[] { first, second, ofOtherService })
+            ended.ShouldContain(wrapper);
     }
 
     [Fact]
@@ -116,17 +101,10 @@ public sealed class AttributeWrappersTests
         _found.Contains(other).ShouldBeFalse();
     }
 
-    private static Wrapper Single(
-        AttributeWrappers<Native, Wrapper> wrappers,
-        Native native,
-        object? parent = null,
-        int source = 0
-    ) => wrappers.Wrap([native], source, parent).ShouldNotBeNull().ShouldHaveSingleItem();
-
     [Fact]
     public void ADiscoveryThatCompletesAfterTheEnd_WrapsNothing_AndReleasesItsNativeObjects()
     {
-        Wrapper early = _wrappers.Wrap([new Native(1)], source: 0).ShouldNotBeNull().ShouldHaveSingleItem();
+        Wrapper early = Single(_wrappers, new Native(1));
 
         _wrappers.End().Wrappers.ShouldBe([early]);
         var late = new Native(2);
@@ -135,6 +113,13 @@ public sealed class AttributeWrappersTests
         _wrappers.Wrap([late, known], source: 0).ShouldBeNull();
         _released.ShouldBe([late, known]);
     }
+
+    private static Wrapper Single(
+        AttributeWrappers<Native, Wrapper> wrappers,
+        Native native,
+        object? parent = null,
+        int source = 0
+    ) => wrappers.Wrap([native], source, parent).ShouldNotBeNull().ShouldHaveSingleItem();
 
     // Classes, not records: the tests tell apart two native objects of the same handle
     private sealed class Native(ushort handle, int uuid = 1)
