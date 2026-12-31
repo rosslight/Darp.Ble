@@ -30,8 +30,9 @@ public interface IRemoteCharacteristicDriver
 
     /// <summary> Writes the value with a write command, which the peripheral does not answer </summary>
     /// <remarks>
-    /// The core hands a connection's writes without response over one at a time, in call order, whatever its request does: one may be
-    /// called at the same moment, or not sent yet. The driver may send the two in either order
+    /// The core hands a connection's writes without response over one at a time, in call order. It does not wait for the
+    /// connection's requests: the driver may get a write while a request is being handed over, or has not been sent yet.
+    /// It may send the two in either order
     /// </remarks>
     /// <param name="value"> The value; the driver takes what it needs before the task completes </param>
     /// <param name="cancellationToken"> The caller's token, honoured while waiting for buffer space; never once the backend accepted the packet </param>
