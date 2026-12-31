@@ -27,17 +27,13 @@ namespace Darp.Ble.Connections;
 )]
 internal sealed class RequestQueue
 {
-    /// <summary> How long a peer may take to answer a transaction (Core spec Vol 3 Part F 3.3.3) </summary>
-    private static readonly TimeSpan AttTimeout = TimeSpan.FromSeconds(30);
-
     private readonly string _backend;
     private readonly object _peer;
     private readonly DiagnosticsSettings _diagnostics;
     private readonly TimeProvider _timeProvider;
-    private readonly Func<DisconnectInfo, Func<bool>, bool> _tryEnd;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _closed = new();
-    private readonly ITimer _timer;
+    private readonly AttTimeout _attTimeout;
 
     // Operations admitted whose span has not ended yet, and calls into the driver in progress. Two lifetimes: the driver is
     // released once nothing calls it, while its tasks may still run; draining waits for the operations. Closed together
@@ -51,15 +47,11 @@ internal sealed class RequestQueue
     private readonly SemaphoreSlim _sendOrder = new(1);
     private readonly SemaphoreSlim _slot = new(1);
 
-    // The link's lock. Guards the fields below: callers, the driver's callbacks and the ATT timer all move operations along
+    // The link's lock. Guards the field below, and which request still holds the send order
     private readonly Lock _lock;
 
     // Why the connection ended, once it did; queued and new operations fail with it
     private DisconnectInfo? _closedInfo;
-
-    // The transaction waiting for its answer, and when it was sent, as a monotonic timestamp of the time provider
-    private GattRequest? _transaction;
-    private long _sentAt;
 
     /// <summary> Creates the queue of one connection </summary>
     /// <param name="address"> The peer, for logging </param>
@@ -83,15 +75,9 @@ internal sealed class RequestQueue
         _peer = diagnostics.Peer(address);
         _diagnostics = diagnostics;
         _timeProvider = timeProvider;
-        _tryEnd = tryEnd;
         _lock = linkLock;
         _logger = logger;
-        _timer = timeProvider.CreateTimer(
-            _ => OnTimer(),
-            state: null,
-            Timeout.InfiniteTimeSpan,
-            Timeout.InfiniteTimeSpan
-        );
+        _attTimeout = new AttTimeout(timeProvider, tryEnd, linkLock, _peer, logger);
     }
 
     /// <summary>
@@ -241,7 +227,7 @@ internal sealed class RequestQueue
         lock (_lock)
         {
             _closedInfo = info;
-            _transaction = null;
+            _attTimeout.Stop();
             _operations.Close();
             _handOffs.Close();
         }
@@ -250,7 +236,6 @@ internal sealed class RequestQueue
     /// <summary> Fails the operations that wait; running ones end with the driver. Called once </summary>
     public void Close()
     {
-        _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _closed.Cancel();
         // Whoever waits gets a turn now, sees that the connection ended and passes the turn on
         _slot.Release();
@@ -261,34 +246,18 @@ internal sealed class RequestQueue
     public async Task DrainAsync()
     {
         await _operations.Drained.ConfigureAwait(false);
-        await _timer.DisposeAsync().ConfigureAwait(false);
+        await _attTimeout.DisposeAsync().ConfigureAwait(false);
         _closed.Dispose();
     }
 
     internal void OnTransactionSent(GattRequest request)
     {
-        lock (_lock)
-        {
-            if (_closedInfo is not null)
-                return;
-            _transaction = request;
-            _sentAt = _timeProvider.GetTimestamp();
-            _timer.Change(AttTimeout, Timeout.InfiniteTimeSpan);
-        }
+        _attTimeout.Start(request);
         // The first transaction puts the request on its way; the next operation may follow
         LeaveSendOrder(request);
     }
 
-    internal void OnTransactionAnswered(GattRequest request)
-    {
-        lock (_lock)
-        {
-            if (!ReferenceEquals(_transaction, request))
-                return;
-            _transaction = null;
-            _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        }
-    }
+    internal void OnTransactionAnswered(GattRequest request) => _attTimeout.Clear(request);
 
     private BleDisconnectedException Refuse(Span span)
     {
@@ -495,30 +464,6 @@ internal sealed class RequestQueue
 
     private static async Task<T> InvokeAsync<T>(Func<GattRequest, Task<T>> send, GattRequest request) =>
         await send(request).ConfigureAwait(false);
-
-    private void OnTimer()
-    {
-        // The link decides, so the operations and Disconnected name the same reason. First: this timer does not fire again,
-        // so nothing else would end the link
-        if (_tryEnd(new DisconnectInfo(DisconnectReason.AttTimeout), IsOverdue))
-            _logger.LogAttTimeout(_peer);
-    }
-
-    /// <summary>
-    /// Whether the peer took too long to answer. The link ends in the same step then: an answer that is late by a moment does
-    /// not count, and nothing follows it. Called under the link's lock
-    /// </summary>
-    private bool IsOverdue()
-    {
-        if (_closedInfo is not null || _transaction is null)
-            return false;
-        TimeSpan remaining = AttTimeout - _timeProvider.GetElapsedTime(_sentAt);
-        if (remaining <= TimeSpan.Zero)
-            return true;
-        // A timer armed for an earlier transaction may fire before the one waiting now is due
-        _timer.Change(remaining, Timeout.InfiniteTimeSpan);
-        return false;
-    }
 
     private BleDisconnectedException Disconnected(Exception? innerException)
     {
