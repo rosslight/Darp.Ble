@@ -10,9 +10,14 @@ internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry
 {
     private readonly Action<Entry>? _onLog = onLog;
 
-    public sealed record Entry(string Category, LogLevel Level, EventId EventId, Exception? Exception, string Message);
+    public sealed record Entry(string Category, LogLevel Level, EventId EventId, Exception? Exception, string Message)
+    {
+        /// <summary> The properties of the scopes the entry was logged in, by their names </summary>
+        public IReadOnlyDictionary<string, object?> ScopeProperties { get; init; } = new Dictionary<string, object?>();
+    }
 
     private readonly List<Entry> _entries = [];
+    private readonly LoggerExternalScopeProvider _scopes = new();
 
     /// <summary> What was logged so far; the library logs from several threads </summary>
     public IReadOnlyList<Entry> Entries
@@ -30,6 +35,22 @@ internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry
 
     public void Dispose() { }
 
+    private Dictionary<string, object?> CurrentScopeProperties()
+    {
+        var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
+        _scopes.ForEachScope(
+            static (scope, properties) =>
+            {
+                if (scope is not IEnumerable<KeyValuePair<string, object?>> entries)
+                    return;
+                foreach ((string name, object? value) in entries)
+                    properties[name] = value;
+            },
+            properties
+        );
+        return properties;
+    }
+
     private sealed class RecordingLogger(string category, RecordingLoggerFactory factory) : ILogger
     {
         private readonly string _category = category;
@@ -43,7 +64,10 @@ internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry
             Func<TState, Exception?, string> formatter
         )
         {
-            var entry = new Entry(_category, logLevel, eventId, exception, formatter(state, exception));
+            var entry = new Entry(_category, logLevel, eventId, exception, formatter(state, exception))
+            {
+                ScopeProperties = _factory.CurrentScopeProperties(),
+            };
             lock (_factory._entries)
                 _factory._entries.Add(entry);
             _factory._onLog?.Invoke(entry);
@@ -52,6 +76,6 @@ internal sealed class RecordingLoggerFactory(Action<RecordingLoggerFactory.Entry
         public bool IsEnabled(LogLevel logLevel) => true;
 
         public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
+            where TState : notnull => _factory._scopes.Push(state);
     }
 }
