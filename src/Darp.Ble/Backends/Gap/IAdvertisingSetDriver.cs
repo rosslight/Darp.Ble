@@ -27,19 +27,19 @@ public interface IAdvertisingSetDriver : IAsyncDisposable
     Task StopAsync(CancellationToken cancellationToken);
 
     /// <summary> Changes the parameters of the stopped set </summary>
-    /// <param name="parameters"> The validated parameters </param>
+    /// <param name="parameters"> The validated parameters; the data of the set fit their type </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the parameters apply </returns>
     Task SetParametersAsync(AdvertisingParameters parameters, CancellationToken cancellationToken);
 
     /// <summary> Changes the advertising data </summary>
-    /// <param name="data"> The new data </param>
+    /// <param name="data"> The new data; at most 31 bytes for a legacy type </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the data apply </returns>
     Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken);
 
     /// <summary> Changes the scan response data </summary>
-    /// <param name="data"> The new data </param>
+    /// <param name="data"> The new data; at most 31 bytes for a legacy type </param>
     /// <param name="cancellationToken"> Cancels the change </param>
     /// <returns> A task that completes once the data apply </returns>
     Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken);

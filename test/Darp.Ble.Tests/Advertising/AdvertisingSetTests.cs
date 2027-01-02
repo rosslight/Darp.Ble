@@ -128,6 +128,43 @@ public sealed class AdvertisingSetTests
     }
 
     [Fact]
+    public async Task DataLongerThan31Bytes_AreRejectedForALegacyType_BeforeTheyReachTheBackend()
+    {
+        AdvertisingParameters extended = Slow with { Type = BleEventType.None };
+        AdvertisingData longest = AdvertisingData.From(new byte[31]);
+        AdvertisingData tooLong = AdvertisingData.From(new byte[32]);
+        await using BleAdapter adapter = await OpenAsync();
+        BleBroadcaster broadcaster = adapter.Broadcaster;
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            broadcaster.CreateAdvertisingSetAsync(Slow, tooLong, cancellationToken: Token)
+        );
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            broadcaster.CreateAdvertisingSetAsync(Slow, longest, tooLong, Token)
+        );
+        AdvertisingSet legacySet = await broadcaster.CreateAdvertisingSetAsync(Slow, longest, longest, Token);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => legacySet.SetAdvertisingDataAsync(tooLong, Token));
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => legacySet.SetScanResponseDataAsync(tooLong, Token));
+        AdvertisingSet extendedSet = await broadcaster.CreateAdvertisingSetAsync(
+            extended,
+            tooLong,
+            cancellationToken: Token
+        );
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            extendedSet.SetAdvertisingParametersAsync(Slow, Token)
+        );
+        await extendedSet.StartAsync(Token);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            extendedSet.SetAdvertisingParametersAndRestartAsync(Slow, Token)
+        );
+
+        _driver.Sets.Count.ShouldBe(2);
+        _driver.Sets[0].Calls.ShouldBeEmpty();
+        // It stays on air
+        _driver.Sets[1].Calls.ShouldBe(["start"]);
+    }
+
+    [Fact]
     public async Task SetRandomAddressAsync_NeedsTheCapability()
     {
         await using BleAdapter fixedAddress = await OpenAsync();

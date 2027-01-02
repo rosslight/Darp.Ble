@@ -156,7 +156,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the parameters apply </returns>
-    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; or the type is a legacy one and the set has more than 31 bytes of data; nothing changed </exception>
     /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
     /// <exception cref="InvalidOperationException"> The set advertises; use <see cref="SetAdvertisingParametersAndRestartAsync"/> </exception>
     /// <exception cref="BleException"> The backend did not take the parameters, or the adapter is lost </exception>
@@ -176,6 +176,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
                         "The parameters of an advertising set cannot change while it advertises"
                     );
                 }
+                ValidateDataFor(parameters);
                 // A start or stop that failed may have left the set on air
                 await StopCoreAsync(closing).ConfigureAwait(false);
                 await _driver.SetParametersAsync(parameters, closing).ConfigureAwait(false);
@@ -194,7 +195,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <param name="parameters"> The new parameters </param>
     /// <param name="cancellationToken"> Cancels waiting for earlier calls; a change that began runs to its end </param>
     /// <returns> A task that completes once the parameters apply and a set that advertised does so again </returns>
-    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; nothing changed </exception>
+    /// <exception cref="ArgumentOutOfRangeException"> An interval is shorter than 20 ms or longer than 10485.759375 s; or the type is a legacy one and the set has more than 31 bytes of data; nothing changed </exception>
     /// <exception cref="ArgumentException"> The maximum interval is shorter than the minimum; nothing changed </exception>
     /// <exception cref="BleException"> The backend did not take the parameters, or did not start with them; or the adapter is lost </exception>
     public Task SetAdvertisingParametersAndRestartAsync(
@@ -207,6 +208,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return ChangeAsync(
             async closing =>
             {
+                ValidateDataFor(parameters);
                 lock (_lock)
                 {
                     _isChanging = _isAdvertising;
@@ -248,6 +250,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return ChangeAsync(
             async closing =>
             {
+                Parameters.ValidateData(data, nameof(data));
                 await _driver.SetDataAsync(data, closing).ConfigureAwait(false);
                 Data = data;
             },
@@ -268,6 +271,7 @@ public sealed class AdvertisingSet : IAsyncDisposable
         return ChangeAsync(
             async closing =>
             {
+                Parameters.ValidateData(data, nameof(data));
                 await _driver.SetScanResponseDataAsync(data, closing).ConfigureAwait(false);
                 ScanResponseData = data;
             },
@@ -308,6 +312,13 @@ public sealed class AdvertisingSet : IAsyncDisposable
     /// <remarks> Only logs when the backend could not stop or remove the set. <see cref="StopAsync"/> throws when the backend fails to stop it </remarks>
     /// <returns> A task that completes once the set is removed </returns>
     public ValueTask DisposeAsync() => new(_disposal.Value);
+
+    /// <summary> The data the set has must fit the new parameters too </summary>
+    private void ValidateDataFor(AdvertisingParameters parameters)
+    {
+        parameters.ValidateData(Data, nameof(parameters));
+        parameters.ValidateData(ScanResponseData, nameof(parameters));
+    }
 
     private async Task DisposeCoreAsync()
     {

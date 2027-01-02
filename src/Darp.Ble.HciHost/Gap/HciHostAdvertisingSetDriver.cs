@@ -18,9 +18,6 @@ internal sealed class HciHostAdvertisingSetDriver(
     Action<byte> freeHandle
 ) : IAdvertisingSetDriver
 {
-    // Legacy advertising carries at most 31 bytes (Core Vol 4 Part E 7.8.54 and 7.8.55)
-    private const int MaxLegacyDataLength = 31;
-
     private readonly int _maxDataLength = maxDataLength;
 
     /// <summary> The controller's handle of the set </summary>
@@ -31,9 +28,6 @@ internal sealed class HciHostAdvertisingSetDriver(
 #pragma warning restore CA2213
     private readonly IAdvertisingSetSink _sink = sink;
     private readonly Action<byte> _freeHandle = freeHandle;
-
-    // The type the controller took last, which limits the data
-    private BleEventType _type;
 
     public BleAddress RandomAddress { get; private set; } = BleAddress.NotAvailable;
 
@@ -61,18 +55,16 @@ internal sealed class HciHostAdvertisingSetDriver(
     public void OnTransportFailed(Exception exception) =>
         OnFailed(new BleException("The HCI transport failed while advertising", exception));
 
-    /// <summary> The data must fit the type of the set, the controller and one command </summary>
-    public static void CheckLength(AdvertisingData data, BleEventType type, int maxLength, string name)
+    /// <summary> The data must fit the controller and one command; the core checked that they fit the type of the set </summary>
+    public static void CheckLength(AdvertisingData data, int maxLength, string name)
     {
-        if (type.HasFlag(BleEventType.Legacy))
-            maxLength = Math.Min(maxLength, MaxLegacyDataLength);
         int length = data.AsReadOnlyMemory().Length;
         if (length > maxLength)
         {
             throw new ArgumentOutOfRangeException(
                 name,
                 length,
-                $"An advertising set of the type {type} takes at most {maxLength} bytes of data on this controller"
+                $"An advertising set takes at most {maxLength} bytes of data on this controller"
             );
         }
     }
@@ -110,12 +102,11 @@ internal sealed class HciHostAdvertisingSetDriver(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        _type = parameters.Type;
     }
 
     public Task SetDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
-        CheckLength(data, _type, _maxDataLength, nameof(data));
+        CheckLength(data, _maxDataLength, nameof(data));
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
         return _device.Host.RunAsync<HciLeSetExtendedAdvertisingDataCommand, HciStatusResult>(
             new HciLeSetExtendedAdvertisingDataCommand
@@ -133,7 +124,7 @@ internal sealed class HciHostAdvertisingSetDriver(
 
     public Task SetScanResponseDataAsync(AdvertisingData data, CancellationToken cancellationToken)
     {
-        CheckLength(data, _type, _maxDataLength, nameof(data));
+        CheckLength(data, _maxDataLength, nameof(data));
         ReadOnlyMemory<byte> bytes = data.AsReadOnlyMemory();
         return _device.Host.RunAsync<HciLeSetExtendedScanResponseDataCommand, HciStatusResult>(
             new HciLeSetExtendedScanResponseDataCommand

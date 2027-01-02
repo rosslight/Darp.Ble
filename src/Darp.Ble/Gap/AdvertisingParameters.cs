@@ -5,6 +5,9 @@ namespace Darp.Ble.Gap;
 /// <summary>Represents configuration parameters for BLE advertising.</summary>
 public sealed record AdvertisingParameters
 {
+    // Legacy advertising carries at most 31 bytes (Core Vol 4 Part E 7.8.54 and 7.8.55)
+    private const int MaxLegacyDataLength = 31;
+
     /// <summary>Gets the default advertising parameters.</summary>
     public static AdvertisingParameters Default { get; } = new();
 
@@ -59,5 +62,19 @@ public sealed record AdvertisingParameters
                 "The maximum advertising interval must not be shorter than the minimum",
                 parameterName
             );
+    }
+
+    /// <summary> The advertising or scan response data must fit the type; a backend may take less </summary>
+    internal void ValidateData(AdvertisingData? data, string parameterName)
+    {
+        int length = data?.AsReadOnlyMemory().Length ?? 0;
+        if (Type.HasFlag(BleEventType.Legacy) && length > MaxLegacyDataLength)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                length,
+                $"Advertising of the legacy type {Type} takes at most {MaxLegacyDataLength} bytes of data"
+            );
+        }
     }
 }
