@@ -339,6 +339,8 @@ setx ANDROID_HOME C:\work\android-sdk\
 dotnet workload install android
 ```
 
+Running the tests of this repository needs the .NET 10 runtime next to the SDK that `global.json` names.
+
 ## About
 
 Darp.Ble is a project by [rosslight GmbH](https://engineering.rosslight.de/), see also [darp.ble Product Page](https://engineering.rosslight.de/ble-suite)
