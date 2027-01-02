@@ -10,7 +10,7 @@
     <PackageProjectUrl>https://github.com/rosslight/Darp.Ble</PackageProjectUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <!-- The PDB travels inside the DLL, so debuggers get the Source Link data from either feed -->
+    <!-- The PDB travels inside the DLL, so debuggers get the Source Link data from the package itself -->
     <DebugType>embedded</DebugType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>BLE,communication,near-field,nordic,nrf52840,hci,windows,android</PackageTags>
