@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0-preview.3](https://github.com/rosslight/Darp.Ble/compare/v2.0.0-preview.2...v2.0.0-preview.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* Reject more than 31 bytes of data for a legacy type on every backend ([#304](https://github.com/rosslight/Darp.Ble/issues/304)) ([88afc79](https://github.com/rosslight/Darp.Ble/commit/88afc795cd01f2354985d8addd187494d2fca1f1))
+
 ## [2.0.0-preview.2](https://github.com/rosslight/Darp.Ble/compare/v2.0.0-preview.1...v2.0.0-preview.2) (2027-01-02)
 
 
