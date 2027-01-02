@@ -1,6 +1,6 @@
 # Examples
 
-Each example is a single C# file that shows one task. Run one from the repository root with the .NET 10 SDK:
+Each example is a single C# file that shows one task. Run one from the repository root with the .NET SDK that `global.json` names:
 
 ```sh
 dotnet run examples/list-adapters.cs
@@ -28,7 +28,7 @@ To run one on a real adapter, swap the backend in three places:
 
 | Mock | HCI dongle on a serial port | Windows |
 | --- | --- | --- |
-| `#:project ../src/Darp.Ble.Mock/Darp.Ble.Mock.csproj` | `#:project ../src/Darp.Ble.HciHost/Darp.Ble.HciHost.csproj` | `#:project ../src/Darp.Ble.WinRT/Darp.Ble.WinRT.csproj` and `#:property TargetFramework=net10.0-windows10.0.19041.0` |
+| `#:project ../src/Darp.Ble.Mock/Darp.Ble.Mock.csproj` | `#:project ../src/Darp.Ble.HciHost/Darp.Ble.HciHost.csproj` | `#:project ../src/Darp.Ble.WinRT/Darp.Ble.WinRT.csproj` and `#:property TargetFramework=net10.0-windows10.0.19041.0`, which also needs the .NET 10 runtime |
 | `using Darp.Ble.Mock;` | `using Darp.Ble.HciHost;` | `using Darp.Ble.WinRT;` |
 | `builder.AddMock(...)` | `builder.AddSerialHciHost()` | `builder.AddWinRT()` |
 
