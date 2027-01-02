@@ -185,6 +185,7 @@ All connections of an HciHost adapter share the send buffers of its controller. 
 
 A characteristic declaration describes what a characteristic supports; `DiscoverCharacteristicAsync(declaration)` returns a characteristic that only offers those operations, typed when the declaration has a value type.
 `WriteWithoutResponseAsync` completes once the backend accepted the packet, so a loop of awaited writes is paced to what the radio can send.
+Writes without response keep their call order with one another, but have no order with requests such as reads and writes with response: await a request before you send data that depends on it, and the other way round.
 
 ```csharp
 var setpoint = CharacteristicDeclaration.Create<ushort, Properties.Read, Properties.Write>(0xFFF1);

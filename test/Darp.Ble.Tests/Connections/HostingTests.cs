@@ -45,11 +45,11 @@ public sealed class HostingTests
             await characteristic.WriteWithoutResponseAsync(new[] { write }, Token);
         await firstRuns.Task.WithWatchdog();
         Task request = characteristic.WriteAsync(new byte[] { 20 }, Token);
-        Task command = characteristic.WriteWithoutResponseAsync(new byte[] { 21 }, Token).AsTask();
-        // Its answer says that every write before it was handled
-        Task last = characteristic.WriteAsync(new byte[] { 22 }, Token);
         release.SetResult();
-        await Task.WhenAll(request, command, last).WithWatchdog();
+        await request.WithWatchdog();
+        await characteristic.WriteWithoutResponseAsync(new byte[] { 21 }, Token);
+        // Its answer says that every write before it was handled
+        await characteristic.WriteAsync(new byte[] { 22 }, Token).WithWatchdog();
 
         events.ShouldBe(Enumerable.Range(0, 23).SelectMany(write => new[] { $"{write} entered", $"{write} returned" }));
     }

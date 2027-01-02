@@ -135,7 +135,7 @@ public sealed class ConnectedPeripheral : IAsyncDisposable
         CancellationToken cancellationToken
     ) => _requests.RunAsync(operation, send, cancellationToken);
 
-    /// <summary> Runs a write without response in this connection's send order </summary>
+    /// <summary> Runs a write without response after the connection's earlier ones </summary>
     internal ValueTask RunCommandAsync(
         GattOperation operation,
         IRemoteCharacteristicDriver characteristic,

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Darp.Ble.Backends;
 using Darp.Ble.Connections;
 using Darp.Ble.Data;
@@ -9,6 +10,11 @@ namespace Darp.Ble.Mock.Connections;
 /// One connection between two mock adapters. It goes down once: when one side ends it, the other side learns it as a
 /// remote disconnect; when it is lost, both sides learn why
 /// </summary>
+[SuppressMessage(
+    "Design",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "The semaphore has no wait handle, so there is nothing to dispose"
+)]
 internal sealed class MockLink
 {
     // The longest value of an attribute; a read over the air ends there too
@@ -26,6 +32,10 @@ internal sealed class MockLink
     // until it ends. The link going down fails it at once
     private Action? _failOutstanding;
     private bool _down;
+
+    // What the central sends arrives one after another: the core may call for a request and a write without response at once.
+    // Without a maximum of 1, because the end of the link gives one turn more, for whoever waits
+    private readonly SemaphoreSlim _arrival = new(1);
 
     private readonly TaskCompletionSource _setStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -122,8 +132,8 @@ internal sealed class MockLink
     public int Mtu { get; set; } = 23;
 
     /// <summary> The central reads; the peripheral's handler answers </summary>
-    public Task<byte[]> ReadAsync(GattAttributeDefinition characteristic) =>
-        CarryAsync(async () =>
+    public Task<byte[]> ReadAsync(GattAttributeDefinition characteristic, GattRequest request) =>
+        RunAsync(request, async () =>
         {
             byte[] value = await _peripheralSink.OnReadRequest(Peripheral, characteristic).ConfigureAwait(false);
             // A transport copies what it sends; the central never shares the peripheral's buffer
@@ -131,23 +141,42 @@ internal sealed class MockLink
         });
 
     /// <summary> The central writes with a write request; the peripheral's handler answers </summary>
-    public Task WriteAsync(GattAttributeDefinition characteristic, ReadOnlyMemory<byte> value) =>
-        CarryAsync<object?>(async () =>
+    public Task WriteAsync(GattAttributeDefinition characteristic, ReadOnlyMemory<byte> value, GattRequest request) =>
+        RunAsync<object?>(request, async () =>
         {
             await _peripheralSink.OnWriteRequest(Peripheral, characteristic, value).ConfigureAwait(false);
             return null;
         });
 
     /// <summary> The central writes with a write command; the peripheral's handler runs on its own, its answer is dropped </summary>
-    public void WriteWithoutResponse(GattCharacteristicDefinition characteristic, ReadOnlyMemory<byte> value)
+    public async ValueTask WriteWithoutResponseAsync(
+        GattCharacteristicDefinition characteristic,
+        ReadOnlyMemory<byte> value,
+        CancellationToken cancellationToken,
+        CancellationToken connectionClosed
+    )
     {
-        EnsureUp();
+        using Turn turn = await WaitForArrivalAsync(cancellationToken, connectionClosed).ConfigureAwait(false);
         // The core copies the value before the handler runs, so the caller's buffer is free once this returns
         _peripheralSink.OnWriteCommand(Peripheral, characteristic, value);
     }
 
     /// <summary> The central writes the CCCD of a characteristic </summary>
-    public void SetSubscribed(GattCharacteristicDefinition characteristic, bool enabled)
+    public async Task SetSubscribedAsync(GattCharacteristicDefinition characteristic, bool enabled, GattRequest request)
+    {
+        using Turn turn = await WaitForArrivalAsync(request.HandOffToken).ConfigureAwait(false);
+        request.OnTransactionSent();
+        try
+        {
+            SetSubscribed(characteristic, enabled);
+        }
+        finally
+        {
+            request.OnTransactionAnswered();
+        }
+    }
+
+    private void SetSubscribed(GattCharacteristicDefinition characteristic, bool enabled)
     {
         lock (_lock)
         {
@@ -183,30 +212,64 @@ internal sealed class MockLink
 
     public void DisconnectFromCentral()
     {
-        if (!TakeDown(out Action? failOutstanding))
+        if (!TakeDown())
             return;
         _peripheralSink.OnCentralDisconnected(Peripheral, new DisconnectInfo(DisconnectReason.RemoteRequest));
-        failOutstanding?.Invoke();
+        FailRunning();
     }
 
     public void DisconnectFromPeripheral()
     {
-        if (!TakeDown(out Action? failOutstanding))
+        if (!TakeDown())
             return;
         // A driver reports the disconnect before it fails what still runs
         _centralSink.OnDisconnected(new DisconnectInfo(DisconnectReason.RemoteRequest));
-        failOutstanding?.Invoke();
+        FailRunning();
     }
 
     /// <summary> The link is lost without either side ending it, e.g. as a device leaves range: both sides learn the reason </summary>
     public void Lose(DisconnectReason reason)
     {
-        if (!TakeDown(out Action? failOutstanding))
+        if (!TakeDown())
             return;
         var info = new DisconnectInfo(reason);
         _centralSink.OnDisconnected(info);
         _peripheralSink.OnCentralDisconnected(Peripheral, info);
-        failOutstanding?.Invoke();
+        FailRunning();
+    }
+
+    /// <summary> Waits until what arrived before is with the peripheral; nothing arrives when it throws </summary>
+    /// <param name="cancellationToken"> Ends the wait; the one of a request is also cancelled when the central closes the connection </param>
+    /// <param name="connectionClosed"> For a write without response: the central closes the connection, a moment before the link is down </param>
+    /// <returns> The turn; the next one arrives once it is disposed </returns>
+    private async ValueTask<Turn> WaitForArrivalAsync(
+        CancellationToken cancellationToken,
+        CancellationToken connectionClosed = default
+    )
+    {
+        await _arrival.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && !connectionClosed.IsCancellationRequested && !IsDown)
+            return new Turn(_arrival);
+        _arrival.Release();
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new IOException("The mock link is down");
+    }
+
+    /// <summary> Runs a request of the central; the next one arrives once the peripheral has it, not once it answered </summary>
+    private async Task<T> RunAsync<T>(GattRequest request, Func<Task<T>> answer)
+    {
+        Task<T> running;
+        using (await WaitForArrivalAsync(request.HandOffToken).ConfigureAwait(false))
+            running = CarryAsync(answer);
+        request.OnTransactionSent();
+        try
+        {
+            return await running.ConfigureAwait(false);
+        }
+        finally
+        {
+            request.OnTransactionAnswered();
+        }
     }
 
     /// <summary> Carries a request to the peripheral; its answer, or the link going down, ends it </summary>
@@ -240,28 +303,33 @@ internal sealed class MockLink
         return outstanding.Task;
     }
 
-    private void EnsureUp()
+    /// <summary> The link goes down; false when it was down already. <see cref="FailRunning"/> follows once the core knows </summary>
+    private bool TakeDown()
     {
         lock (_lock)
         {
             if (_down)
-                throw new IOException("The mock link is down");
+                return false;
+            _down = true;
+            return true;
         }
     }
 
-    private bool TakeDown(out Action? failOutstanding)
+    /// <summary> Fails the request that waits for its answer, and frees whoever waits to arrive </summary>
+    private void FailRunning()
     {
+        Action? failOutstanding;
         lock (_lock)
-        {
-            if (_down)
-            {
-                failOutstanding = null;
-                return false;
-            }
-            _down = true;
             failOutstanding = _failOutstanding;
-            _failOutstanding = null;
-        }
-        return true;
+        failOutstanding?.Invoke();
+        _arrival.Release();
+    }
+
+    /// <summary> What the central sends arrives while it holds this; disposed once </summary>
+    private readonly struct Turn(SemaphoreSlim arrival) : IDisposable
+    {
+        private readonly SemaphoreSlim _arrival = arrival;
+
+        public void Dispose() => _arrival.Release();
     }
 }

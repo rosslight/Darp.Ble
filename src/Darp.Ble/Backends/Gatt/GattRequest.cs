@@ -3,7 +3,7 @@ using Darp.Ble.Connections;
 
 namespace Darp.Ble.Backends;
 
-/// <summary> One request on a connection, as its driver sees it. The core hands a connection's operations to the driver in call order </summary>
+/// <summary> One request on a connection, as its driver sees it. The core hands over one at a time, in call order </summary>
 /// <remarks>
 /// A request takes one or more ATT transactions, e.g. discovery page by page, and reports each one, so the core can time out
 /// a peer that stops answering. A write without response has no transaction and gets its tokens directly
@@ -11,17 +11,23 @@ namespace Darp.Ble.Backends;
 [Experimental(Experiments.Backends)]
 public sealed class GattRequest
 {
-    private readonly RequestQueue _queue;
+    private readonly AttTimeout _timeout;
     private readonly CancellationToken _callerToken;
 
+    // The link's lock. Guards the field below
+    private readonly Lock _lock;
+    private bool _isUnderWay;
+
     internal GattRequest(
-        RequestQueue queue,
+        AttTimeout timeout,
+        Lock linkLock,
         long startedAt,
         CancellationToken handOffToken,
         CancellationToken callerToken
     )
     {
-        _queue = queue;
+        _timeout = timeout;
+        _lock = linkLock;
         StartedAt = startedAt;
         HandOffToken = handOffToken;
         _callerToken = callerToken;
@@ -42,14 +48,38 @@ public sealed class GattRequest
     /// <remarks> The result reaches nobody then. A request with several transactions checks it before each further one </remarks>
     public bool IsAbandoned => _callerToken.IsCancellationRequested;
 
-    /// <summary> Changes under the link's lock </summary>
-    internal GattRequestPhase Phase { get; set; }
+    /// <summary> Whether a transaction of the request was sent and the driver's task still runs </summary>
+    internal bool IsUnderWay
+    {
+        get
+        {
+            lock (_lock)
+                return _isUnderWay;
+        }
+    }
 
     internal long StartedAt { get; }
 
     /// <summary> The backend accepted a transaction of the request; the ATT timeout runs until its answer </summary>
-    public void OnTransactionSent() => _queue.OnTransactionSent(this);
+    public void OnTransactionSent()
+    {
+        _timeout.Start(this);
+        lock (_lock)
+            _isUnderWay = true;
+    }
 
     /// <summary> The answer of the transaction sent last arrived </summary>
-    public void OnTransactionAnswered() => _queue.OnTransactionAnswered(this);
+    public void OnTransactionAnswered() => _timeout.Clear(this);
+
+    /// <summary> The driver's task ended </summary>
+    /// <returns> Whether a transaction was sent </returns>
+    internal bool End()
+    {
+        lock (_lock)
+        {
+            bool wasSent = _isUnderWay;
+            _isUnderWay = false;
+            return wasSent;
+        }
+    }
 }
