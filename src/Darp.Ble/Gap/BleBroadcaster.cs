@@ -61,6 +61,8 @@ public sealed class BleBroadcaster
     {
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate(nameof(parameters));
+        parameters.ValidateData(data, nameof(data));
+        parameters.ValidateData(scanResponseData, nameof(scanResponseData));
         data ??= AdvertisingData.Empty;
         _creations.Enter(typeof(BleBroadcaster), Adapter);
         try

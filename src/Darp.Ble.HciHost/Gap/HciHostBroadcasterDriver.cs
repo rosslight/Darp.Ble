@@ -55,10 +55,9 @@ internal sealed partial class HciHostBroadcasterDriver : IBroadcasterDriver, IDi
         CancellationToken cancellationToken
     )
     {
-        BleEventType type = parameters.Type;
-        HciHostAdvertisingSetDriver.CheckLength(data, type, _maxDataLength, nameof(data));
+        HciHostAdvertisingSetDriver.CheckLength(data, _maxDataLength, nameof(data));
         if (scanResponseData is not null)
-            HciHostAdvertisingSetDriver.CheckLength(scanResponseData, type, _maxDataLength, nameof(scanResponseData));
+            HciHostAdvertisingSetDriver.CheckLength(scanResponseData, _maxDataLength, nameof(scanResponseData));
         HciHostAdvertisingSetDriver set = AddSet(sink);
         try
         {
