@@ -3,9 +3,11 @@ description: Installs everything the solution needs to restore and build, includ
 runs:
   using: composite
   steps:
+    # global.json names the SDK that builds; the tests target net10.0 and need the .NET 10 runtime
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
+        global-json-file: global.json
         dotnet-version: '10.0.x'
 
     - uses: actions/cache@v6

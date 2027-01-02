@@ -1,6 +1,6 @@
 # Examples
 
-Each example is a single C# file that shows one task. Run one from the repository root with the .NET 10 SDK:
+Each example is a single C# file that shows one task. Run one from the repository root with the .NET 11 SDK:
 
 ```sh
 dotnet run examples/list-adapters.cs
